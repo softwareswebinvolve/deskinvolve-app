@@ -21,6 +21,11 @@ ditto "$built" "$app"
 cp "$root/LICENCE" "$root/deskinvolve/NOTICE.txt" "$app/Contents/Resources/"
 ln -s /Applications "$stage/image/Applications"
 
+# Debug notes name the folders of the computer that built the app. Nothing at run time needs them.
+while IFS= read -r -d '' file; do
+  if file -b "$file" | grep -q 'Mach-O'; then strip -S "$file"; fi
+done < <(find "$app/Contents" -type f -print0)
+
 # Ad-hoc signatures have no team, so library validation would refuse the app's own frameworks.
 # The rest of the hardened runtime stays on.
 entitlements="$stage/entitlements.plist"
