@@ -232,6 +232,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                       gFFI.serverModel.sendLoginResponse(waiting, true);
                       return true;
                     },
+                    refused: (words) => pressRefused(words, accept: true),
                     onReject: () => bind.cmCloseConnection(connId: waiting.id),
                   ),
                 ),

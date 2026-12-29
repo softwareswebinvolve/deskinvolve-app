@@ -4,7 +4,7 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/deskinvolve/app.dart' show clickedHere, currentWords;
+import 'package:flutter_hbb/deskinvolve/app.dart' show clickedHere, currentWords, pressRefused;
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/deskinvolve/connection_screen.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
@@ -1078,7 +1078,7 @@ Future<void> checkClickTime(int id, Function() callback) async {
   if (await clickedHere(id)) {
     callback();
   } else {
-    showToast(currentWords().pressAgain);
+    showToast(pressRefused(currentWords()));
   }
 }
 

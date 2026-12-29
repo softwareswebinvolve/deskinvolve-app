@@ -13,6 +13,7 @@ class AcceptView extends StatefulWidget {
     required this.kind,
     this.showLogo = true,
     required this.onAccept,
+    this.refused = _pressAgain,
     required this.onReject,
   });
 
@@ -28,11 +29,16 @@ class AcceptView extends StatefulWidget {
 
   /// False when it did not count, for example because a caller made the click.
   final Future<bool> Function() onAccept;
+
+  /// What to say then.
+  final String Function(Words words) refused;
   final VoidCallback onReject;
 
   @override
   State<AcceptView> createState() => _AcceptViewState();
 }
+
+String _pressAgain(Words words) => words.acceptAgain;
 
 class _AcceptViewState extends State<AcceptView> {
   final _keys = FocusNode();
@@ -146,7 +152,7 @@ class _AcceptViewState extends State<AcceptView> {
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
                   child: Text(
-                    words.acceptAgain,
+                    widget.refused(words),
                     key: const Key('accept-again'),
                     style: Look.body.copyWith(fontWeight: FontWeight.w600),
                   ),

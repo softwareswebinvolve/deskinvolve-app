@@ -6,10 +6,7 @@ use std::{
     time::Duration,
 };
 
-lazy_static::lazy_static! {
-    /// What happened before this process began is unknown, so its start counts as a click.
-    static ref LAST_CLICK: AtomicI64 = AtomicI64::new(now_ms());
-}
+static LAST_CLICK: AtomicI64 = AtomicI64::new(0);
 
 /// Time since the computer was started, sleep included.
 pub fn since_boot() -> Duration {
@@ -21,7 +18,7 @@ pub fn since_boot() -> Duration {
     #[cfg(not(windows))]
     {
         use hbb_common::libc;
-        // `CLOCK_MONOTONIC` and `Instant` stand still while the computer sleeps.
+        // `Instant` stands still while the computer sleeps, and on Linux `CLOCK_MONOTONIC` too.
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC_RAW;
         #[cfg(not(any(target_os = "macos", target_os = "ios")))]
@@ -39,11 +36,6 @@ pub fn now_ms() -> i64 {
     since_boot().as_millis() as i64
 }
 
-/// At the start of the process that carries out callers' clicks.
-pub fn start() {
-    lazy_static::initialize(&LAST_CLICK);
-}
-
 /// A caller clicked or pressed a key just now, or a session has just ended.
 pub fn clicked() {
     clicked_at(now_ms());
@@ -54,20 +46,52 @@ pub fn clicked_at(ms: i64) {
     LAST_CLICK.fetch_max(ms, Ordering::SeqCst);
 }
 
-/// The answer to `ipc::Data::ClickTime`: milliseconds since the last click.
+/// Instead of a time: an old server beside this one has been in the way for so long that only a
+/// restart of the computer helps. Counts as a click just now.
+pub const OLD_SERVER: i64 = i64::MIN / 4;
+
+/// The answer to `ipc::Data::ClickTime`: milliseconds since the last click, or `OLD_SERVER`. Another
+/// server process that still runs may click at any time.
+///
 /// While the elevated process still has a press of the caller to carry out, that press can hit a
 /// window at any moment, so it counts as "just now".
 pub fn since_last_click() -> i64 {
-    // Asked first: `presses_done` notes the time before it takes the press off.
+    // First of all: `presses_done` notes the time before it takes the press off.
     #[cfg(windows)]
     if crate::server::portable_service::client::press_waiting() {
         return 0;
     }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if crate::other_servers::too_long() {
+        return OLD_SERVER;
+    }
     let last = LAST_CLICK.load(Ordering::SeqCst);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let last = last.max(crate::other_servers::last().unwrap_or(0));
     now_ms().saturating_sub(last).max(0)
 }
 
-/// For every test that looks at the last click: it is shared by the whole process.
+/// The same for the main window, which may ask right after the start: first waits until it is known
+/// whether another server runs, about a second at most.
+pub async fn since_last_click_when_known() -> i64 {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    for _ in 0..75 {
+        if crate::other_servers::settled() {
+            break;
+        }
+        hbb_common::sleep(0.02).await;
+    }
+    since_last_click()
+}
+
+/// Other tests in the same process click too.
+#[cfg(test)]
+pub fn forget_clicks() {
+    LAST_CLICK.store(0, Ordering::SeqCst);
+}
+
+/// For every test that looks at the last click or starts a copy of the program: the whole process
+/// shares the click, and a copy can look like another server.
 #[cfg(test)]
 pub static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -76,12 +100,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_start_counts_as_a_click_and_older_ones_change_nothing() {
+    fn an_older_click_changes_nothing() {
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let before = now_ms();
-        start();
-        let last = LAST_CLICK.load(Ordering::SeqCst);
-        assert!(last > 0 && last <= now_ms());
         clicked();
         let first = LAST_CLICK.load(Ordering::SeqCst);
         assert!(first >= before);

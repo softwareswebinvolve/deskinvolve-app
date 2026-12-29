@@ -66,13 +66,29 @@ OwnClick _ownClick(Duration apart) => OwnClick(
 /// Whether the last click or key came from the person here and not from the caller, in the
 /// window beside the session.
 Future<bool> clickedHere(int connection) =>
-    _ownClick(const Duration(seconds: 2)).madeHere(connection);
+    _madeHere(const Duration(seconds: 2), connection);
+
+Future<bool> _madeHere(Duration apart, int? connection) async {
+  final click = _ownClick(apart);
+  final here = await click.madeHere(connection);
+  _restartNeeded = click.restartNeeded;
+  return here;
+}
+
+var _restartNeeded = false;
+
+/// What to say when the latest press did not count.
+String pressRefused(Words words, {bool accept = false}) => _restartNeeded
+    ? words.restartComputer
+    : accept
+        ? words.acceptAgain
+        : words.pressAgain;
 
 /// The same for a button in Support's own window. Says so when the press did not count.
 Future<bool> pressedHere() async {
   // As long as in the core (`AFTER_CALLER`), also after a session has ended.
-  if (await _ownClick(const Duration(seconds: 5)).madeHere(null)) return true;
-  showToast(currentWords().pressAgain);
+  if (await _madeHere(const Duration(seconds: 5), null)) return true;
+  showToast(pressRefused(currentWords()));
   return false;
 }
 

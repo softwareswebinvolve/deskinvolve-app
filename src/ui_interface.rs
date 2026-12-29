@@ -655,67 +655,44 @@ impl ServerSeen {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 lazy_static::lazy_static! {
     static ref SERVER_SEEN: Mutex<ServerSeen> = Default::default();
-    static ref OTHER_SERVER: Mutex<Option<(std::time::Instant, bool)>> = Default::default();
+    static ref OLD_SERVERS: Mutex<OldServers> = Default::default();
 }
 
-/// Takes a while, so never on the window's own thread.
+/// The latest search for processes that can be the server while nothing listens.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn nobody_connected() -> bool {
+#[derive(Default)]
+struct OldServers {
+    searched: Option<std::time::Instant>,
+    run: bool,
+    too_long: bool,
+    blocking: crate::other_servers::Blocking,
+}
+
+/// Without an answer from a server. Takes a while, so never on the window's own thread.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn without_server() -> Option<LastClick> {
     let seen = *SERVER_SEEN.lock().unwrap();
-    seen.nobody(std::time::Instant::now(), || {
-        let mut known = OTHER_SERVER.lock().unwrap();
-        match *known {
-            Some((when, runs)) if when.elapsed().as_millis() < 1000 => runs,
-            _ => {
-                let runs = other_server_runs();
-                *known = Some((std::time::Instant::now(), runs));
-                runs
-            }
-        }
-    })
-}
-
-/// A server process that does not listen (any more) can still have a caller.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn other_server_runs() -> bool {
-    use hbb_common::sysinfo::{ProcessStatus, System};
-    let Ok(own) = std::env::current_exe().and_then(|path| path.canonicalize()) else {
-        return true;
-    };
-    let mut sys = System::new();
-    sys.refresh_processes();
-    let me = std::process::id();
-    let runs = sys.processes().values().any(|process| {
-        if process.pid().as_u32() == me || process.status() == ProcessStatus::Zombie {
-            return false;
-        }
-        let path = process.exe();
-        let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
-        may_serve(&own, &path, process.name(), process.cmd())
-    });
-    runs
-}
-
-/// Our own program as `--server`, or as a window, which can be the server as well. `cmd` is empty
-/// when the system does not show it to us.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn may_serve(own: &std::path::Path, path: &std::path::Path, name: &str, cmd: &[String]) -> bool {
-    let own_name = own.file_name().unwrap_or_default().to_string_lossy();
-    let name = path
-        .file_name()
-        .map_or_else(|| name.into(), |name| name.to_string_lossy());
-    if !name.eq_ignore_ascii_case(&own_name) {
-        return false;
+    if !seen.missing {
+        return None;
     }
-    match cmd.get(1) {
-        Some(arg) if arg.starts_with("--") => arg == "--server",
-        // The downloaded Windows file has the same name as the program that it starts.
-        _ => path == own || path.as_os_str().is_empty(),
+    let mut old = OLD_SERVERS.lock().unwrap();
+    if old.searched.map_or(true, |when| when.elapsed().as_millis() >= 1000) {
+        // A server process that does not listen (any more) can still have a caller.
+        let found = crate::other_servers::find();
+        old.run = found.as_ref().map_or(true, |found| !found.is_empty());
+        let now = crate::click_clock::now_ms();
+        old.too_long = old.blocking.found(now, &found.unwrap_or_default());
+        old.searched = Some(std::time::Instant::now());
     }
+    if old.too_long {
+        return Some(LastClick::OldServer);
+    }
+    seen.nobody(std::time::Instant::now(), || old.run)
+        .then_some(LastClick::Nobody)
 }
 
 /// Asks the process that carries out callers' clicks and keys how long ago the last one was. The
-/// answer comes to `window_click_answer`.
+/// answer comes to `click_answer`.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn ask_click_time() -> i64 {
     let number = crate::ui_cm_interface::new_click_question(None);
@@ -733,17 +710,49 @@ pub enum LastClick {
     Nobody,
     /// So many milliseconds before the question.
     Before(i64),
+    /// An old server is in the way, and only a restart of the computer helps.
+    OldServer,
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+impl From<i64> for LastClick {
+    fn from(before: i64) -> Self {
+        if before == crate::click_clock::OLD_SERVER {
+            Self::OldServer
+        } else {
+            Self::Before(before)
+        }
+    }
 }
 
 /// `None` as long as there is no answer to exactly this question.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn click_answer(number: i64) -> Option<LastClick> {
-    match crate::ui_cm_interface::click_time_answer(number) {
-        Some(before) => Some(LastClick::Before(before)),
-        // Known only after the question when the window has just opened.
-        None => (crate::ui_cm_interface::is_window_question(number) && nobody_connected())
-            .then_some(LastClick::Nobody),
+    let answer = crate::ui_cm_interface::click_time_answer(number).map(LastClick::from);
+    if !crate::ui_cm_interface::is_window_question(number) {
+        return answer;
     }
+    // This process can have been the server itself, or still be it.
+    if !crate::other_servers::settled() {
+        return None;
+    }
+    let own = LastClick::from(crate::click_clock::since_last_click());
+    let lost = SERVER_SEEN.lock().unwrap().lost;
+    window_answer(answer, own, hidden_after_session(lost, std::time::Instant::now()))
+        // Known only after the question when the window has just opened.
+        .or_else(without_server)
+}
+
+/// A new server knows nothing about the one before it, which was lost just now.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn window_answer(answer: Option<LastClick>, own: LastClick, just_lost: bool) -> Option<LastClick> {
+    if !long_after_caller(Some(own)) {
+        return Some(own);
+    }
+    if just_lost && answer != Some(LastClick::OldServer) {
+        return Some(LastClick::Before(0));
+    }
+    answer
 }
 
 /// How long after a caller's last click or key, or the end of a session, the main window's
@@ -774,7 +783,7 @@ fn long_after_caller(answer: Option<LastClick>) -> bool {
     match answer {
         Some(LastClick::Nobody) => true,
         Some(LastClick::Before(ms)) => ms > AFTER_CALLER,
-        None => false,
+        Some(LastClick::OldServer) | None => false,
     }
 }
 
@@ -806,6 +815,22 @@ mod click_question_tests {
     }
 
     #[test]
+    fn the_window_does_not_trust_a_new_server_about_the_old_one() {
+        use LastClick::*;
+        let long_ago = Before(1_000_000);
+        for answer in [None, Some(long_ago), Some(Before(3)), Some(OldServer)] {
+            assert_eq!(window_answer(answer, long_ago, false), answer);
+            for own in [Before(5_000), Before(0), OldServer] {
+                assert_eq!(window_answer(answer, own, false), Some(own), "itself");
+            }
+            assert!(!long_after_caller(window_answer(answer, long_ago, true)));
+        }
+        assert_eq!(window_answer(Some(OldServer), long_ago, true), Some(OldServer));
+        assert!(!long_after_caller(Some(OldServer)));
+        assert_eq!(LastClick::from(crate::click_clock::OLD_SERVER), OldServer);
+    }
+
+    #[test]
     fn nobody_is_connected_only_when_no_server_can_be_there() {
         let start = std::time::Instant::now();
         let at = |ms| start + std::time::Duration::from_millis(ms);
@@ -830,54 +855,17 @@ mod click_question_tests {
     /// The first press on "Install", with the real thread that looks for a server.
     #[test]
     fn on_a_fresh_computer_the_first_press_counts_at_once() {
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::forget_clicks();
         let start = std::time::Instant::now();
         assert!(person_pressed("test"));
         assert!(start.elapsed().as_millis() < 2_000, "{:?}", start.elapsed());
-    }
-
-    #[test]
-    fn which_processes_may_serve() {
-        use std::path::Path;
-        let own = Path::new("/a/Support");
-        let serves = |path: &str, name: &str, cmd: &[&str]| {
-            let cmd: Vec<_> = cmd.iter().map(|arg| arg.to_string()).collect();
-            may_serve(own, Path::new(path), name, &cmd)
-        };
-        assert!(serves("/a/Support", "Support", &["x", "--server"]));
-        assert!(serves("/installed/support", "Support", &["x", "--server"]));
-        assert!(serves("/a/Support", "Support", &["x"]), "a window");
-        assert!(serves("", "Support", &[]), "hidden from us");
-        for arg in ["--tray", "--service", "--cm", "--install"] {
-            assert!(!serves("/a/Support", "Support", &["x", arg]));
-        }
-        assert!(!serves("/downloads/Support", "Support", &["x"]));
-        assert!(!serves("/a/Other", "Other", &["x", "--server"]));
-    }
-
-    const STAY: &str = "DESKINVOLVE_TEST_STAY";
-
-    #[test]
-    fn stays_when_started_by_the_next_test() {
-        if std::env::var(STAY).is_ok() {
-            std::thread::sleep(std::time::Duration::from_secs(20));
-        }
-    }
-
-    #[test]
-    fn another_process_of_this_program_is_found() {
-        assert!(!other_server_runs());
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .arg("stays_when_started_by_the_next_test")
-            .env(STAY, "1")
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        let found = other_server_runs();
-        child.kill().unwrap();
-        child.wait().unwrap();
-        assert!(found);
-        assert!(!other_server_runs());
+        // This process carried out a caller's click itself.
+        crate::click_clock::clicked();
+        assert!(hbb_common::brand::IS_TEAM || !person_pressed("test"));
+        crate::click_clock::forget_clicks();
     }
 
     #[test]

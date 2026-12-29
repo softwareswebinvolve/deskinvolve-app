@@ -676,7 +676,7 @@ pub async fn start_server(is_server: bool, no_server: bool) {
     });
 
     if is_server {
-        crate::click_clock::start();
+        crate::other_servers::watch();
         #[cfg(windows)]
         if !crate::is_server() {
             if let Err(err) = start_gui_ipc().await {
@@ -1048,6 +1048,9 @@ mod windows_gui_startup_tests {
             std::process::exit(CHILD_SUCCESS_EXIT_CODE);
         }
 
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
