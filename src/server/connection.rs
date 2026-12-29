@@ -40,7 +40,7 @@ use hbb_common::{
     sleep, timeout,
     tokio::{
         net::TcpStream,
-        sync::mpsc,
+        sync::{mpsc, watch},
         time::{self, Duration, Instant},
     },
     tokio_util::codec::{BytesCodec, Framed},
@@ -202,17 +202,6 @@ lazy_static::lazy_static! {
     static ref WAKELOCK_KEEP_AWAKE_OPTION: Arc::<Mutex<Option<bool>>> = Default::default();
 }
 
-#[cfg(feature = "flutter")]
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-const SWITCH_SIDES_UUID_TTL: Duration = Duration::from_secs(10);
-
-#[cfg(feature = "flutter")]
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-lazy_static::lazy_static! {
-    static ref SWITCH_SIDES_UUID: Arc::<Mutex<HashMap<String, (Instant, uuid::Uuid)>>> = Default::default();
-    static ref PENDING_SWITCH_SIDES_UUID: Arc::<Mutex<HashMap<String, (Instant, uuid::Uuid, bool)>>> = Default::default();
-}
-
 #[cfg(target_os = "windows")]
 const TERMINAL_OS_LOGIN_FAILED_MSG: &str = "Incorrect username or password.";
 
@@ -309,6 +298,17 @@ struct Session {
 struct StartCmIpcPara {
     rx_to_cm: mpsc::UnboundedReceiver<ipc::Data>,
     tx_from_cm: mpsc::UnboundedSender<ipc::Data>,
+    window_ready: watch::Sender<bool>,
+}
+
+/// How long a new session waits for the connection window before it is refused.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const WINDOW_READY_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// True once the connection window's process answers. False when it failed or took too long.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+async fn wait_window_ready(rx: &mut watch::Receiver<bool>, limit: Duration) -> bool {
+    matches!(time::timeout(limit, rx.wait_for(|ready| *ready)).await, Ok(Ok(_)))
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -339,7 +339,6 @@ enum ConnAuditPrimaryAuth {
     Click = 1,
     TemporaryPassword = 2,
     PermanentPassword = 3,
-    SwitchSides = 4,
 }
 
 impl ConnAuditPrimaryAuth {
@@ -464,6 +463,8 @@ pub struct Connection<'a> {
     sent_final_message: bool,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     start_cm_ipc_para: Option<StartCmIpcPara>,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    window_ready: watch::Receiver<bool>,
     auto_disconnect_timer: Option<(Instant, u64)>,
     authed_conn_id: Option<self::raii::AuthedConnID>,
     file_remove_log_control: FileRemoveLogControl,
@@ -606,6 +607,8 @@ impl Connection<'_> {
         // holding tx_from_cm_holder to avoid cpu burning of rx_from_cm.recv when all sender closed
         let tx_from_cm = tx_from_cm_holder.clone();
         let (tx_to_cm, rx_to_cm) = mpsc::unbounded_channel::<ipc::Data>();
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let (window_ready_tx, window_ready) = watch::channel(false);
         let (tx, mut rx) = mpsc::unbounded_channel::<(Instant, Arc<Message>)>();
         let (tx_video, mut rx_video) = mpsc::unbounded_channel::<(Instant, Arc<Message>)>();
         let (tx_input, _rx_input) = std_mpsc::channel();
@@ -698,7 +701,10 @@ impl Connection<'_> {
             start_cm_ipc_para: Some(StartCmIpcPara {
                 rx_to_cm,
                 tx_from_cm,
+                window_ready: window_ready_tx,
             }),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            window_ready,
             auto_disconnect_timer: None,
             authed_conn_id: None,
             file_remove_log_control: FileRemoveLogControl::new(id),
@@ -1039,15 +1045,6 @@ impl Connection<'_> {
                             if let Err(e) = portable_client::start_portable_service(portable_client::StartPara::Direct) {
                                 log::error!("Failed to start portable service from cm: {:?}", e);
                             }
-                        }
-                        #[cfg(feature = "flutter")]
-                        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                        ipc::Data::SwitchSidesBack => {
-                            let mut misc = Misc::new();
-                            misc.set_switch_back(SwitchBack::default());
-                            let mut msg = Message::new();
-                            msg.set_misc(misc);
-                            conn.send(msg).await;
                         }
                         ipc::Data::VoiceCallResponse(accepted) => {
                             conn.handle_voice_call(accepted).await;
@@ -1872,7 +1869,7 @@ impl Connection<'_> {
     fn normalize_conn_audit_auth_fields(&mut self) {
         if matches!(
             self.conn_audit_primary_auth,
-            ConnAuditPrimaryAuth::Click | ConnAuditPrimaryAuth::SwitchSides
+            ConnAuditPrimaryAuth::Click
         ) {
             self.conn_audit_two_factor = ConnAuditTwoFactor::None;
         }
@@ -1988,6 +1985,16 @@ impl Connection<'_> {
         }
         if let Some(keep_alive) = self.prepare_terminal_login_for_authorization().await {
             return keep_alive;
+        }
+        // Nothing is shared before the person at this computer can see the connection window.
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if !wait_window_ready(&mut self.window_ready, WINDOW_READY_TIMEOUT).await {
+            log::error!("Session refused: the connection window could not be shown");
+            self.send_login_error_before_close(
+                "The other computer could not show its connection window, so the session was not started.",
+            )
+            .await;
+            return false;
         }
         // Lifted here rather than below with the rest of authorization: a multiplexed tunnel
         // narrows it again for its own framing (`port_forward_mux::cap_packet_size`), so that
@@ -3007,18 +3014,12 @@ impl Connection<'_> {
     fn try_start_cm_ipc(&mut self) {
         if let Some(p) = self.start_cm_ipc_para.take() {
             tokio::spawn(async move {
-                #[cfg(windows)]
                 let tx_from_cm_clone = p.tx_from_cm.clone();
-                if let Err(err) = start_ipc(p.rx_to_cm, p.tx_from_cm).await {
+                if let Err(err) = start_ipc(p.rx_to_cm, p.tx_from_cm, p.window_ready).await {
                     log::warn!("ipc to connection manager exit: {}", err);
-                    // https://github.com/rustdesk/rustdesk-server-pro/discussions/382#discussioncomment-10525725, cm may start failed
-                    #[cfg(windows)]
-                    if !crate::platform::is_prelogin()
-                        && !err.to_string().contains(crate::platform::EXPLORER_EXE)
-                        && !crate::hbbs_http::sync::is_pro()
-                    {
-                        allow_err!(tx_from_cm_clone.send(Data::CmErr(err.to_string())));
-                    }
+                    // A session is never hidden: without its window it ends, on every platform
+                    // and without exceptions. Sending fails only when it is already over.
+                    tx_from_cm_clone.send(Data::CmErr(err.to_string())).ok();
                 }
             });
             #[cfg(all(windows, feature = "flutter"))]
@@ -3290,50 +3291,9 @@ impl Connection<'_> {
                     self.network_delay = new_delay;
                 }
             }
-        } else if let Some(message::Union::SwitchSidesResponse(_s)) = msg.union {
-            #[cfg(feature = "flutter")]
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            if let Some(lr) = _s.lr.clone().take() {
-                SWITCH_SIDES_UUID
-                    .lock()
-                    .unwrap()
-                    .retain(|_, v| v.0.elapsed() < SWITCH_SIDES_UUID_TTL);
-                let uuid_old = SWITCH_SIDES_UUID.lock().unwrap().remove(&lr.my_id);
-                if let Ok(uuid) = uuid::Uuid::from_slice(_s.uuid.to_vec().as_ref()) {
-                    if let Some((_instant, uuid_old)) = uuid_old {
-                        if uuid == uuid_old {
-                            if lr.union.is_some() {
-                                log::warn!(
-                                    "Rejected switch sides response for non-remote-desktop session; closing connection"
-                                );
-                                self.send_login_error_before_close("Connection not allowed")
-                                    .await;
-                                return false;
-                            }
-                            self.reset_session_scope_for_login();
-                            self.handle_login_request_without_validation(&lr).await;
-                            // Switching sides authorizes without a password, so it must not bypass
-                            // the whitelist, which can be a locked policy pushed by the server.
-                            if !self.check_id_whitelist().await {
-                                return false;
-                            }
-                            self.from_switch = true;
-                            self.trusted_device = None;
-                            self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::SwitchSides);
-                            if !self.send_logon_response_and_keep_alive().await {
-                                return false;
-                            }
-                            self.try_start_cm(
-                                lr.my_id.clone(),
-                                lr.my_name.clone(),
-                                self.authorized,
-                            );
-                            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                            self.try_start_cm_ipc();
-                        }
-                    }
-                }
-            }
+        } else if let Some(message::Union::SwitchSidesResponse(_)) = msg.union {
+            // It would let the other side in without a password. Removed from DeskInvolve.
+            log::warn!("Refused: switch sides");
         } else if self.authorized {
             if self.port_forward_socket.is_some() {
                 return true;
@@ -4148,25 +4108,8 @@ impl Connection<'_> {
                                 .map(|a| allow_err!(a.send(MediaData::AudioFormat(format))));
                         }
                     }
-                    #[cfg(feature = "flutter")]
-                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                    Some(misc::Union::SwitchSidesRequest(s)) => {
-                        if let Ok(uuid) = uuid::Uuid::from_slice(&s.uuid.to_vec()[..]) {
-                            if crate::server::insert_pending_switch_sides_uuid(
-                                self.lr.my_id.clone(),
-                                uuid.clone(),
-                            ) {
-                                crate::run_me(vec![
-                                    "--connect",
-                                    &self.lr.my_id,
-                                    "--switch_uuid",
-                                    uuid.to_string().as_ref(),
-                                ])
-                                .ok();
-                            }
-                            self.on_close("switch sides", false).await;
-                            return false;
-                        }
+                    Some(misc::Union::SwitchSidesRequest(_)) => {
+                        log::warn!("Refused: switch sides");
                     }
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     Some(misc::Union::ChangeResolution(r)) => {
@@ -6599,67 +6542,19 @@ impl Connection<'_> {
     }
 }
 
-#[cfg(feature = "flutter")]
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn insert_switch_sides_uuid(id: String, uuid: uuid::Uuid) {
-    SWITCH_SIDES_UUID
-        .lock()
-        .unwrap()
-        .insert(id, (tokio::time::Instant::now(), uuid));
-}
-
-#[cfg(feature = "flutter")]
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn insert_pending_switch_sides_uuid(id: String, uuid: uuid::Uuid) -> bool {
-    let mut uuids = PENDING_SWITCH_SIDES_UUID.lock().unwrap();
-    uuids.retain(|_, (instant, _, _)| instant.elapsed() < SWITCH_SIDES_UUID_TTL);
-    if uuids.get(&id).map(|(_, stored_uuid, _)| stored_uuid) == Some(&uuid) {
-        return false;
-    }
-    uuids.insert(id, (tokio::time::Instant::now(), uuid, false));
-    true
-}
-
-#[cfg(feature = "flutter")]
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn has_pending_switch_sides_uuid(id: &str, uuid: &uuid::Uuid) -> bool {
-    let mut uuids = PENDING_SWITCH_SIDES_UUID.lock().unwrap();
-    uuids.retain(|_, (instant, _, _)| instant.elapsed() < SWITCH_SIDES_UUID_TTL);
-    uuids
-        .get(id)
-        .map(|(_, stored_uuid, claimed)| stored_uuid == uuid && !*claimed)
-        == Some(true)
-}
-
-#[cfg(feature = "flutter")]
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn claim_pending_switch_sides_uuid(id: &str, uuid: &uuid::Uuid) -> bool {
-    let mut uuids = PENDING_SWITCH_SIDES_UUID.lock().unwrap();
-    uuids.retain(|_, (instant, _, _)| instant.elapsed() < SWITCH_SIDES_UUID_TTL);
-    // Keep claimed entries until expiry so replaying a request cannot launch another connection.
-    if let Some((_, stored_uuid, claimed)) = uuids.get_mut(id) {
-        if stored_uuid == uuid && !*claimed {
-            *claimed = true;
-            return true;
-        }
-    }
-    false
-}
-
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 // IPC bootstrap summary:
 // - Start CM when missing, then bridge bidirectional messages between this task and CM IPC.
 async fn start_ipc(
     mut rx_to_cm: mpsc::UnboundedReceiver<ipc::Data>,
     tx_from_cm: mpsc::UnboundedSender<ipc::Data>,
+    window_ready: watch::Sender<bool>,
 ) -> ResultType<()> {
     use hbb_common::anyhow::anyhow;
 
-    loop {
-        if !crate::platform::is_prelogin() {
-            break;
-        }
-        sleep(1.).await;
+    // Before anyone has signed in there is no desktop to show the window on.
+    if crate::platform::is_prelogin() {
+        bail!("nobody is signed in, so the connection window cannot be shown");
     }
     let mut stream = None;
     if let Ok(s) = crate::ipc::connect(1000, "_cm").await {
@@ -6714,6 +6609,7 @@ async fn start_ipc(
     }
 
     let mut stream = stream.ok_or(anyhow!("none stream"))?;
+    window_ready.send_replace(true);
     loop {
         tokio::select! {
             res = stream.next() => {
@@ -7746,26 +7642,6 @@ mod test {
         assert_eq!(unauthorized_count(), 0);
     }
 
-    #[cfg(feature = "flutter")]
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    #[test]
-    fn test_pending_switch_sides_uuid_is_claimed_once() {
-        let id = uuid::Uuid::new_v4().to_string();
-        let uuid = uuid::Uuid::new_v4();
-        let other_uuid = uuid::Uuid::new_v4();
-        assert!(insert_pending_switch_sides_uuid(id.clone(), uuid.clone()));
-
-        assert!(!insert_pending_switch_sides_uuid(id.clone(), uuid.clone()));
-        assert!(has_pending_switch_sides_uuid(&id, &uuid));
-        assert!(!has_pending_switch_sides_uuid(&id, &other_uuid));
-        assert!(!claim_pending_switch_sides_uuid("other-peer", &uuid));
-        assert!(!claim_pending_switch_sides_uuid(&id, &other_uuid));
-        assert!(claim_pending_switch_sides_uuid(&id, &uuid));
-        assert!(!has_pending_switch_sides_uuid(&id, &uuid));
-        assert!(!claim_pending_switch_sides_uuid(&id, &uuid));
-        assert!(!insert_pending_switch_sides_uuid(id, uuid));
-    }
-
     #[test]
     fn login_scope_latches_session_scope_across_login_retries() {
         let port_forward = |host: &str| {
@@ -8260,5 +8136,30 @@ mod test {
         // is all three fields, and either of those is someone else's screen to lock.
         assert!(!replaced_by(&conn(3, remote, key(8, "peer")), 2, &mine));
         assert!(!replaced_by(&conn(3, remote, key(7, "other")), 2, &mine));
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[tokio::test]
+    async fn no_window_means_no_session() {
+        let limit = Duration::from_millis(50);
+        // Not answering in time.
+        let (tx, mut rx) = watch::channel(false);
+        assert!(!wait_window_ready(&mut rx, limit).await);
+        // Failed: the task that starts the window has ended.
+        drop(tx);
+        assert!(!wait_window_ready(&mut rx, Duration::from_secs(60)).await);
+        let (tx, mut rx) = watch::channel(false);
+        tx.send_replace(true);
+        assert!(wait_window_ready(&mut rx, limit).await);
+    }
+
+    #[test]
+    fn switching_sides_is_not_a_way_in() {
+        // Upstream answered this message with a session that needed no password.
+        let source = include_str!("connection.rs");
+        let code = &source[..source.find("mod test").unwrap()];
+        assert!(!code.contains("from_switch = true"));
+        assert!(!code.contains("\"--connect\""));
+        assert!(!code.contains("\"--switch_uuid\""));
     }
 }
