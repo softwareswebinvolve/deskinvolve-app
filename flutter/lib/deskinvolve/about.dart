@@ -28,6 +28,14 @@ class AppInfo {
   /// The exact commit this app was built from.
   final String source;
 
+  /// What the Flutter part was built from, when the build says so. Packaging looks for it.
+  static const windowCommit = String.fromEnvironment('DESKINVOLVE_COMMIT');
+
+  /// The two parts of the app must come from the same source.
+  String get mixed => mixedWith(windowCommit);
+  String mixedWith(String commit) =>
+      source.endsWith('/$commit') || commit.isEmpty ? '' : ' (window: $commit)';
+
   /// Goes out with the source code, next to every version.
   String get licence => '${source.replaceFirst('/tree/', '/blob/')}/LICENCE';
 }
@@ -56,7 +64,7 @@ class AboutView extends StatelessWidget {
         const Logo(),
         const SizedBox(height: 14),
         SelectableText(
-          '${info.name}  ·  ${words.version} ${info.version}',
+          '${info.name}  ·  ${words.version} ${info.version}${info.mixed}',
           style: Look.title.copyWith(fontSize: 15),
         ),
         const SizedBox(height: 10),
