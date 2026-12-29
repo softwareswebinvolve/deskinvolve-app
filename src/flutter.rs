@@ -937,6 +937,10 @@ impl InvokeUiSession for FlutterHandler {
             ],
             &[],
         );
+        // The screen shows a picture again only after a new frame, so each must be announced.
+        for h in self.session_handlers.read().unwrap().values() {
+            h.renderer.reset_all_display_render_type();
+        }
     }
 
     fn set_displays(&self, displays: &Vec<DisplayInfo>) {
@@ -991,6 +995,10 @@ impl InvokeUiSession for FlutterHandler {
     }
 
     fn on_connected(&self, _conn_type: ConnType) {}
+
+    fn session_over(&self) {
+        self.push_event::<&str>("session_over", &[], &[]);
+    }
 
     fn msgbox(&self, msgtype: &str, title: &str, text: &str, link: &str, retry: bool) {
         if msgtype == "custom-error-trusted-device" {
