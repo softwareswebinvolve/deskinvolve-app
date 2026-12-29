@@ -73,6 +73,12 @@ pub(crate) async fn ipc_preserves_reg_recovery() -> ResultType<()> {
         };
         assert_eq!(answer, None);
     }
+    // The rest of the test goes on with the password and the devices.
+    #[cfg(windows)]
+    let (config, snapshot) = (
+        Config::get(),
+        snapshot.with_trusted_devices_of(&Config2::get()),
+    );
     assert!(!snapshot.options.contains_key(RECORD));
     for hosting in [true, false] {
         crate::common::set_server_running(hosting);

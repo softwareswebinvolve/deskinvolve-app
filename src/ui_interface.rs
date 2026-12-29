@@ -974,7 +974,11 @@ pub fn is_permanent_password_set() -> bool {
 pub fn is_local_permanent_password_set() -> bool {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     return Config::has_local_permanent_password();
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    // The user's settings never hold it here, see `Data::SyncConfig` in ipc.rs. Only the service
+    // knows.
+    #[cfg(windows)]
+    return ipc::is_permanent_password_set();
+    #[cfg(not(any(windows, target_os = "android", target_os = "ios")))]
     {
         allow_err!(ipc::sync_permanent_password_storage_from_daemon());
         Config::has_local_permanent_password()

@@ -212,6 +212,8 @@ mod tests {
 
     #[test]
     fn request_approval_does_not_save_personal_ab_password() {
+        // Other tests rename the app once, which moves the folder of the settings.
+        crate::trusted_devices::tests::initialize_config();
         if hbb_common::brand::IS_SUPPORT {
             return; // the Support app opens no connections, see `policy::require_team`
         }
@@ -239,6 +241,8 @@ mod tests {
 
     #[tokio::test]
     async fn request_approval_preserves_saved_password() {
+        // Other tests rename the app once, which moves the folder of the settings.
+        crate::trusted_devices::tests::initialize_config();
         if hbb_common::brand::IS_SUPPORT {
             return; // the Support app opens no connections, see `policy::require_team`
         }

@@ -5003,6 +5003,8 @@ mod swap_key_tests {
 
     #[test]
     fn a_choice_made_later_stays() {
+        // Other tests rename the app once, which moves the folder of the settings.
+        crate::trusted_devices::tests::initialize_config();
         PeerConfig::remove("swap-key-test");
         let mut login = LoginConfigHandler::default();
         login.id = "swap-key-test".to_owned();

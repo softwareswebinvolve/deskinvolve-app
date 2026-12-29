@@ -1,4 +1,3 @@
-#[cfg(target_os = "windows")]
 use super::login_failure_check::{
     evaluate_os_credential_policy, record_os_credential_failure, FailureScope,
 };
@@ -587,6 +586,31 @@ fn drm_can_serve_login_screen() -> bool {
     false
 }
 
+/// Whether an unread message ends the session from this side: "Disconnect", the X, a window that is
+/// gone, or "Turn off".
+fn ended_here(
+    from_window: &mut mpsc::UnboundedReceiver<Data>,
+    messages: &mut mpsc::UnboundedReceiver<(Instant, Arc<Message>)>,
+) -> bool {
+    while let Ok(data) = from_window.try_recv() {
+        match data {
+            Data::Close => return true,
+            #[cfg(target_os = "linux")]
+            Data::CmWindowClosed => return true,
+            Data::CmErr(e) if e != "expected" => return true,
+            _ => {}
+        }
+    }
+    while let Ok((_, message)) = messages.try_recv() {
+        if let Some(message::Union::Misc(misc)) = &message.union {
+            if matches!(misc.union, Some(misc::Union::StopService(_))) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 impl Connection<'_> {
     pub async fn start(
         addr: SocketAddr,
@@ -1123,7 +1147,7 @@ impl Connection<'_> {
                     if let Some(res) = res {
                         match res {
                             Err(err) => {
-                                conn.on_network_lost(&err.to_string(), true).await;
+                                conn.on_network_lost(&err.to_string(), true, &mut rx_from_cm, &mut rx).await;
                                 break;
                             },
                             Ok(bytes) => {
@@ -1144,7 +1168,7 @@ impl Connection<'_> {
                             }
                         }
                     } else {
-                        conn.on_network_lost("Reset by the peer", true).await;
+                        conn.on_network_lost("Reset by the peer", true, &mut rx_from_cm, &mut rx).await;
                         break;
                     }
                 },
@@ -1181,7 +1205,7 @@ impl Connection<'_> {
                         }
                     }
                     if let Err(err) = conn.stream.send(&value as &Message).await {
-                        conn.on_network_lost(&err.to_string(), false).await;
+                        conn.on_network_lost(&err.to_string(), false, &mut rx_from_cm, &mut rx).await;
                         break;
                     }
                 },
@@ -1231,7 +1255,7 @@ impl Connection<'_> {
                             #[cfg(not(target_os = "ios"))]
                             if let Some(msg_out) = crate::clipboard::get_msg_if_not_support_multi_clip(&conn.lr.version, &conn.lr.my_platform, _multi_clipboards) {
                                 if let Err(err) = conn.stream.send(&msg_out).await {
-                                    conn.on_network_lost(&err.to_string(), false).await;
+                                    conn.on_network_lost(&err.to_string(), false, &mut rx_from_cm, &mut rx).await;
                                     break;
                                 }
                                 continue;
@@ -1242,7 +1266,7 @@ impl Connection<'_> {
 
                     let msg: &Message = &msg;
                     if let Err(err) = conn.stream.send(msg).await {
-                        conn.on_network_lost(&err.to_string(), false).await;
+                        conn.on_network_lost(&err.to_string(), false, &mut rx_from_cm, &mut rx).await;
                         break;
                     }
                 },
@@ -1306,7 +1330,7 @@ impl Connection<'_> {
                 }
                 _ = test_delay_timer.tick() => {
                     if last_recv_time.elapsed() >= SEC30 {
-                        conn.on_network_lost("Timeout", true).await;
+                        conn.on_network_lost("Timeout", true, &mut rx_from_cm, &mut rx).await;
                         break;
                     }
                     // The control end will jump out of the loop after receiving LoginResponse and will not reply to the TestDelay
@@ -5319,8 +5343,21 @@ impl Connection<'_> {
     }
 
     /// The network failed, so for `SESSION_TIMEOUT` the caller may come back without a new question.
-    async fn on_network_lost(&mut self, reason: &str, lock: bool) {
-        self.may_come_back = true;
+    /// Not if the session was also ended here: a caller who reads nothing more holds up the loop
+    /// for up to `SEND_TIMEOUT_OTHER`, and a press on "Disconnect" waits unread all that time.
+    async fn on_network_lost(
+        &mut self,
+        reason: &str,
+        lock: bool,
+        from_window: &mut mpsc::UnboundedReceiver<Data>,
+        messages: &mut mpsc::UnboundedReceiver<(Instant, Arc<Message>)>,
+    ) {
+        self.may_come_back = !ended_here(from_window, messages);
+        if !self.may_come_back {
+            // The person has seen the window, so nothing of it stays open.
+            self.chat_unanswered = false;
+            self.file_transferred = false;
+        }
         self.on_close(reason, lock).await;
     }
 
@@ -7628,6 +7665,30 @@ mod test {
             calls,
             [error, "\"Reset by the peer\"", error, error, error, "\"Timeout\""]
         );
+    }
+
+    #[test]
+    fn a_caller_who_reads_nothing_cannot_hide_a_press_on_disconnect() {
+        let ended = |data: Option<Data>, misc: Option<Misc>| {
+            let (window, mut from_window) = mpsc::unbounded_channel();
+            let (tx, mut messages) = mpsc::unbounded_channel();
+            // Something harmless is in front.
+            window.send(Data::CmErr("expected".into())).unwrap();
+            tx.send((Instant::now(), Arc::new(Message::new()))).unwrap();
+            data.map(|data| window.send(data).unwrap());
+            misc.map(|misc| {
+                let mut message = Message::new();
+                message.set_misc(misc);
+                tx.send((Instant::now(), Arc::new(message))).unwrap();
+            });
+            ended_here(&mut from_window, &mut messages)
+        };
+        assert!(!ended(None, None), "only the network");
+        assert!(ended(Some(Data::Close), None));
+        assert!(ended(Some(Data::CmErr("broken pipe".into())), None));
+        let mut stop = Misc::new();
+        stop.set_stop_service(true);
+        assert!(ended(None, Some(stop)));
     }
 
     #[test]
