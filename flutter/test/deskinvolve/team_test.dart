@@ -338,4 +338,17 @@ void main() {
       );
     }
   });
+
+  test('About names a window from another source than the core', () {
+    const info = AppInfo(
+      name: 'DeskInvolve',
+      version: '1.0.0',
+      basedOn: '1.5.5',
+      website: 'https://desk.webinvolve.com',
+      source: 'https://github.com/x/y/tree/abc',
+    );
+    expect(info.mixed, '');
+    expect(info.mixedWith('abc'), '');
+    expect(info.mixedWith('def'), ' (window: def)');
+  });
 }

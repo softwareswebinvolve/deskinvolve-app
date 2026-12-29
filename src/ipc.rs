@@ -372,7 +372,7 @@ pub enum Data {
         enabled: bool,
     },
     SystemInfo(Option<String>),
-    /// Number of the question, and when a caller last clicked.
+    /// Number of the question, and in the answer the milliseconds since a caller last clicked.
     ClickTime(i64, i64),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     MouseMoveTime(i64),
@@ -877,7 +877,8 @@ async fn handle(data: Data, stream: &mut Connection) {
             allow_err!(stream.send(&Data::SystemInfo(Some(info))).await);
         }
         Data::ClickTime(question, _) => {
-            allow_err!(stream.send(&crate::server::click_time_reply(question)).await);
+            let since = crate::click_clock::since_last_click();
+            allow_err!(stream.send(&Data::ClickTime(question, since)).await);
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         Data::MouseMoveTime(_) => {

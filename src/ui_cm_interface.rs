@@ -181,6 +181,9 @@ struct ClickQuestion {
     number: i64,
     /// Who was asked: this connection, or in the main window our own server process.
     asked: Option<i32>,
+    /// When, on the clock of `click_clock`.
+    at: i64,
+    /// How many milliseconds before the question the last click was.
     answer: Option<i64>,
 }
 
@@ -188,13 +191,16 @@ impl ClickQuestion {
     fn ask(&mut self, whom: Option<i32>) -> i64 {
         self.number += 1;
         self.asked = whom;
+        self.at = crate::click_clock::now_ms();
         self.answer = None;
         self.number
     }
 
-    fn answered(&mut self, from: Option<i32>, number: i64, time: i64) {
-        if number == self.number && from == self.asked {
-            self.answer = Some(time);
+    /// `since` was right at some moment after the question. The time the answer took is taken off
+    /// as a whole, so the click may only seem later than it was.
+    fn answered(&mut self, from: Option<i32>, number: i64, since: i64, now: i64) {
+        if number == self.number && from == self.asked && since >= 0 {
+            self.answer = Some(since.saturating_sub(now.saturating_sub(self.at)));
         }
     }
 
@@ -415,23 +421,31 @@ pub fn new_click_question(whom: Option<i32>) -> i64 {
     CLICK_QUESTION.lock().unwrap().ask(whom)
 }
 
-pub fn click_time_answered(from: Option<i32>, number: i64, time: i64) {
-    CLICK_QUESTION.lock().unwrap().answered(from, number, time);
+pub fn click_time_answered(from: Option<i32>, number: i64, since: i64) {
+    let now = crate::click_clock::now_ms();
+    CLICK_QUESTION
+        .lock()
+        .unwrap()
+        .answered(from, number, since, now);
 }
 
-/// The answer to exactly this question, once it is there.
+/// The answer to exactly this question, once it is there: how many milliseconds before it a caller
+/// last clicked. Below zero when that was after the question.
 pub fn click_time_answer(number: i64) -> Option<i64> {
     CLICK_QUESTION.lock().unwrap().answer(number)
 }
 
-/// Without an answer the caller counts as having clicked just now.
+/// Whether this is the latest question and went to our own server process, not to a connection.
+pub fn is_window_question(number: i64) -> bool {
+    let question = CLICK_QUESTION.lock().unwrap();
+    question.number == number && question.asked.is_none()
+}
+
+/// In milliseconds since 1970, for the Sciter window. Without an answer the caller counts as having
+/// clicked just now.
 #[inline]
 pub fn get_click_time() -> i64 {
-    CLICK_QUESTION
-        .lock()
-        .unwrap()
-        .answer
-        .unwrap_or_else(hbb_common::get_time)
+    hbb_common::get_time() - CLICK_QUESTION.lock().unwrap().answer.unwrap_or(0)
 }
 
 #[inline]
@@ -641,8 +655,8 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                                     #[cfg(windows)]
                                     cm_inner_send(_id, data);
                                 }
-                                Data::ClickTime(question, ms) => {
-                                    click_time_answered(Some(self.conn_id), question, ms);
+                                Data::ClickTime(question, since) => {
+                                    click_time_answered(Some(self.conn_id), question, since);
                                 }
                                 Data::ChatMessage { text } => {
                                     self.cm.new_message(self.conn_id, text);
@@ -1928,24 +1942,35 @@ mod tests {
         let mut clicks = ClickQuestion::default();
         let first = clicks.ask(Some(7));
         assert_eq!(clicks.answer(first), None, "no answer yet");
-        clicks.answered(Some(7), first, 1000);
+        clicks.answered(Some(7), first, 1000, clicks.at);
         assert_eq!(clicks.answer(first), Some(1000));
         let second = clicks.ask(Some(7));
         assert_eq!(clicks.answer(second), None, "the old answer is gone");
-        clicks.answered(Some(7), first, 0);
+        clicks.answered(Some(7), first, 0, clicks.at);
         assert_eq!(clicks.answer(second), None, "a late answer to the first one");
         assert_eq!(clicks.answer(first), None);
-        clicks.answered(Some(7), second, 2000);
+        clicks.answered(Some(7), second, 2000, clicks.at);
         assert_eq!(clicks.answer(second), Some(2000));
         let window = clicks.ask(None);
-        clicks.answered(Some(7), window, 1);
+        clicks.answered(Some(7), window, 1, clicks.at);
         assert_eq!(clicks.answer(window), None, "a connection answers for another");
-        clicks.answered(None, window, 3000);
+        clicks.answered(None, window, 3000, clicks.at);
         assert_eq!(clicks.answer(window), Some(3000));
         let third = clicks.ask(Some(8));
-        clicks.answered(Some(7), third, 1);
+        clicks.answered(Some(7), third, 1, clicks.at);
         assert_eq!(clicks.answer(third), None, "another connection knows the number");
         assert_eq!(ask_click_time(-1), None, "nobody there to ask");
+
+        // The way of the answer may only make the click seem later.
+        let slow = clicks.ask(None);
+        clicks.answered(None, slow, 6000, clicks.at + 1500);
+        assert_eq!(clicks.answer(slow), Some(4500));
+        let after = clicks.ask(None);
+        clicks.answered(None, after, 10, clicks.at + 200);
+        assert_eq!(clicks.answer(after), Some(-190), "clicked after the question");
+        let nonsense = clicks.ask(None);
+        clicks.answered(None, nonsense, -1, clicks.at);
+        assert_eq!(clicks.answer(nonsense), None);
     }
 
     #[test]

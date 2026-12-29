@@ -13,13 +13,13 @@ class OwnClick {
   });
 
   /// Asks when a caller last clicked or pressed a key: the caller of this connection, or in the
-  /// main window any caller. The number of the question, empty when it cannot be asked, or
-  /// [nobody] when no caller can be connected at all.
+  /// main window any caller. The number of the question, or empty when it cannot be asked.
   final Future<String> Function(int? connection) ask;
-  static const nobody = 'nobody';
 
-  /// The answer to that question in milliseconds since 1970, or empty while there is none.
+  /// How many milliseconds before that question it was, [nobody] when no caller can be connected at
+  /// all, or empty while there is no answer.
   final Future<String> Function(String number) answer;
+  static const nobody = 'nobody';
   final Duration limit;
   final Duration every;
 
@@ -31,16 +31,17 @@ class OwnClick {
 
   Future<bool> madeHere(int? connection) async {
     if (heldUp()) return false;
-    final pressed = DateTime.now().millisecondsSinceEpoch;
     final waiting = Stopwatch()..start();
     try {
       final number = await ask(connection).timeout(limit);
-      if (number == nobody) return true;
       if (number.isEmpty) return false;
+      // The question was asked at most so long after the press.
+      final asked = waiting.elapsedMilliseconds;
       while (waiting.elapsed < limit) {
-        final time = await answer(number).timeout(limit);
-        if (time.isNotEmpty) {
-          return pressed - int.parse(time) > apart.inMilliseconds;
+        final before = await answer(number).timeout(limit);
+        if (before == nobody) return true;
+        if (before.isNotEmpty) {
+          return int.parse(before) - asked > apart.inMilliseconds;
         }
         await Future.delayed(every);
       }

@@ -1,6 +1,8 @@
 #!/bin/bash
 # Turns a built release app into a disk image: licence, free ad-hoc signature, checks.
 #   deskinvolve/mac_package.sh <built .app> <output folder>
+# Run it from the clean checkout of the commit that the app was built from, with
+# DESKINVOLVE_SOURCE_COMMIT and flutter's --dart-define=DESKINVOLVE_COMMIT set to that commit.
 # The image is named <app>-<version>-<first 12 characters of the commit>-<arm64 or x86_64>.dmg, so
 # an old file cannot be taken for a new one. The version is RELEASE in src/our_update.rs.
 # An ad-hoc signature needs no Apple account. macOS therefore warns when the app is first opened.
@@ -15,10 +17,15 @@ version=$(sed -n 's/^pub const RELEASE: &str = "\([0-9]*\.[0-9]*\.[0-9]*\)";$/\1
   { echo "the app was not built as version $version"; exit 1; }
 [ -z "$(git -C "$root" status --porcelain)" ] || { echo "commit first: the name carries the commit"; exit 1; }
 commit=$(git -C "$root" rev-parse HEAD)
-grep -aqF -- "$commit" "$built/Contents/Frameworks/liblibrustdesk.dylib" ||
-  { echo "the app was not built from $commit"; exit 1; }
 arch=$(lipo -archs "$built/Contents/MacOS/$name")
 case "$arch" in arm64|x86_64) ;; *) echo "unexpected architecture: $arch"; exit 1 ;; esac
+# Each part is built on its own, so an old one could have been left over.
+for part in Frameworks/liblibrustdesk.dylib Frameworks/App.framework/App MacOS/service; do
+  LC_ALL=C grep -aqF -- "$commit" "$built/Contents/$part" ||
+    { echo "$part was not built from $commit"; exit 1; }
+  lipo "$built/Contents/$part" -verify_arch "$arch" ||
+    { echo "$part is not for $arch: $(lipo -archs "$built/Contents/$part")"; exit 1; }
+done
 image="$2/$name-$version-${commit:0:12}-$arch.dmg"
 stage=$(mktemp -d)
 mount="$stage/mounted"

@@ -1427,7 +1427,7 @@ pub mod client {
 
     pub(super) fn presses_done(count: usize) {
         // The time first: in between, the press must count one way or the other.
-        crate::server::CLICK_TIME.store(hbb_common::get_time(), Ordering::SeqCst);
+        crate::click_clock::clicked();
         WAITING_PRESSES
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
                 Some(n.saturating_sub(count))
@@ -1574,7 +1574,10 @@ pub mod client {
 
         #[test]
         fn a_press_counts_as_now_until_the_elevated_process_reports_it() {
-            let clock = || crate::server::click_time();
+            let _alone = crate::click_clock::ONE_AT_A_TIME
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let since = || crate::click_clock::since_last_click();
             let key = || Ok(DataPortableService::Key(vec![]));
             let (tx, mut rx) = mpsc::unbounded_channel();
             *SENDER.lock().unwrap() = Some(tx);
@@ -1586,18 +1589,12 @@ pub mod client {
             assert!(!press_waiting(), "moving the mouse is not a press");
             assert!(send_input(true, key));
             std::thread::sleep(Duration::from_millis(30));
-            let later = hbb_common::get_time();
-            assert!(clock() >= later, "a waiting press can still happen");
-            assert!(
-                matches!(crate::server::click_time_reply(7), Data::ClickTime(7, t) if t >= later),
-                "every answer says so"
-            );
+            assert_eq!(since(), 0, "a waiting press can still happen");
             presses_done(1);
             assert!(!press_waiting());
-            assert!(clock() >= later, "it happened just now");
-            let done = clock();
-            std::thread::sleep(Duration::from_millis(30));
-            assert_eq!(clock(), done, "from here on it gets older");
+            assert!(since() < 30, "it happened just now");
+            std::thread::sleep(Duration::from_millis(60));
+            assert!(since() >= 40, "from here on it gets older");
 
             assert!(send_input(true, key));
             stop_sending(&mut rx);

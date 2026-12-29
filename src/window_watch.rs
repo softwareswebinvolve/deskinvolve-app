@@ -12,29 +12,7 @@ const LIMIT: u32 = 10;
 /// Returns when the window, once shown, has not said for 10 seconds that it is on the screen.
 /// Until it is shown for the first time, `WINDOW_READY_TIMEOUT` applies instead.
 pub async fn went_silent(shown: watch::Receiver<bool>) {
-    went_silent_after(shown, TICK, running_time).await
-}
-
-/// Time since some fixed moment, sleep included. Setting the computer's clock does not change it.
-fn running_time() -> Duration {
-    // `Instant` stands still on a Mac while it sleeps, so waking up could not be noticed.
-    #[cfg(target_os = "macos")]
-    {
-        use hbb_common::libc;
-        let mut now = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC_RAW, &mut now) };
-        Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        lazy_static::lazy_static! {
-            static ref START: std::time::Instant = std::time::Instant::now();
-        }
-        START.elapsed()
-    }
+    went_silent_after(shown, TICK, crate::click_clock::since_boot).await
 }
 
 async fn went_silent_after(
@@ -146,9 +124,9 @@ mod tests {
 
     #[test]
     fn the_clock_runs_forward() {
-        let before = running_time();
+        let before = crate::click_clock::since_boot();
         std::thread::sleep(FAST);
-        let passed = running_time() - before;
+        let passed = crate::click_clock::since_boot() - before;
         assert!(passed >= FAST && passed < Duration::from_secs(10), "{passed:?}");
     }
 

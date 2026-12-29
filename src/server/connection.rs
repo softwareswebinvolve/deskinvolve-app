@@ -249,24 +249,6 @@ fn should_use_terminal_os_login_scope(is_terminal: bool, os_login_username: &str
 lazy_static::lazy_static! {
     static ref WALLPAPER_REMOVER: Arc<Mutex<Option<WallPaperRemover>>> = Default::default();
 }
-/// Only for the server's own code: everything that asks uses `click_time_reply`.
-pub(super) static CLICK_TIME: AtomicI64 = AtomicI64::new(0);
-
-/// When a caller last clicked or typed. The connection window accepts nothing close to it.
-pub fn click_time() -> i64 {
-    #[cfg(windows)]
-    if super::portable_service::client::press_waiting() {
-        return get_time();
-    }
-    CLICK_TIME.load(Ordering::SeqCst)
-}
-
-/// The one answer to a question of the window, also while the elevated process still has a
-/// click or key of the caller to carry out.
-pub fn click_time_reply(question: i64) -> ipc::Data {
-    ipc::Data::ClickTime(question, click_time())
-}
-
 /// Why a request for administrator rights is refused, if it is. Only Windows' own question, on the
 /// screen of the person here, gives them. An administrator's name and password would do it without
 /// that question for the built-in Administrator account.
@@ -1416,7 +1398,7 @@ impl Connection<'_> {
                         if press {
                             msg.down = true;
                         }
-                        CLICK_TIME.store(get_time(), Ordering::SeqCst);
+                        crate::click_clock::clicked();
                         handle_key(&msg);
                         if press {
                             msg.down = false;
@@ -2716,7 +2698,7 @@ impl Connection<'_> {
         key_event.set_seq(password);
         self.input_key(key_event.clone(), false);
         key_event.set_control_key(ControlKey::Return);
-        CLICK_TIME.store(get_time(), Ordering::SeqCst);
+        crate::click_clock::clicked();
         MOUSE_MOVE_TIME.store(get_time(), Ordering::SeqCst);
         self.input_key(key_event, true);
     }
@@ -3400,7 +3382,7 @@ impl Connection<'_> {
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     if self.peer_keyboard_enabled() {
                         if is_left_up(&me) {
-                            CLICK_TIME.store(get_time(), Ordering::SeqCst);
+                            crate::click_clock::clicked();
                         } else {
                             MOUSE_MOVE_TIME.store(get_time(), Ordering::SeqCst);
                         }
@@ -6672,7 +6654,8 @@ async fn start_ipc(
                                 window_ready.send_replace(shown);
                             }
                             ipc::Data::ClickTime(question, _)=> {
-                                let data = click_time_reply(question);
+                                let since = crate::click_clock::since_last_click();
+                                let data = ipc::Data::ClickTime(question, since);
                                 stream.send(&data).await?;
                             }
                             // FileBlockFromCM: data is always sent separately via send_raw.
@@ -7276,7 +7259,7 @@ mod raii {
     impl Drop for AuthedConnID {
         fn drop(&mut self) {
             // Clicks and keys that are still on their way do not count as the person's.
-            super::CLICK_TIME.store(get_time(), Ordering::SeqCst);
+            crate::click_clock::clicked();
             if self.1 == AuthConnType::Remote || self.1 == AuthConnType::ViewCamera {
                 scrap::codec::Encoder::update(scrap::codec::EncodingUpdate::Remove(self.0));
                 video_service::VIDEO_QOS

@@ -623,22 +623,127 @@ pub fn check_mouse_time() {
     }
 }
 
+/// What the thread that talks to our server process knows about it.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-static NO_SERVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[derive(Clone, Copy, Default)]
+struct ServerSeen {
+    /// The last try found that nothing listens there.
+    missing: bool,
+    /// When the connection to it ended.
+    lost: Option<std::time::Instant>,
+}
 
-/// Asks the process that carries out callers' clicks and keys when the last one was. The answer
-/// comes to `click_time_answer`. `None` when there is no such process, so nobody can be connected.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn ask_click_time() -> Option<i64> {
-    if NO_SERVER.load(std::sync::atomic::Ordering::SeqCst) {
-        return None;
+impl ServerSeen {
+    /// `last_session` ended shortly before, or `turned_off` was the reason.
+    fn lose(
+        &mut self,
+        now: std::time::Instant,
+        turned_off: bool,
+        last_session: Option<std::time::Instant>,
+    ) {
+        // Turned off with nobody connected: "Turn on" must work at the first press.
+        self.lost = (!turned_off || hidden_after_session(last_session, now)).then_some(now);
     }
+
+    /// Nobody can be connected, and no click of an earlier caller is still on its way.
+    fn nobody(&self, now: std::time::Instant, may_serve: impl FnOnce() -> bool) -> bool {
+        self.missing && !hidden_after_session(self.lost, now) && !may_serve()
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+lazy_static::lazy_static! {
+    static ref SERVER_SEEN: Mutex<ServerSeen> = Default::default();
+    static ref OTHER_SERVER: Mutex<Option<(std::time::Instant, bool)>> = Default::default();
+}
+
+/// Takes a while, so never on the window's own thread.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn nobody_connected() -> bool {
+    let seen = *SERVER_SEEN.lock().unwrap();
+    seen.nobody(std::time::Instant::now(), || {
+        let mut known = OTHER_SERVER.lock().unwrap();
+        match *known {
+            Some((when, runs)) if when.elapsed().as_millis() < 1000 => runs,
+            _ => {
+                let runs = other_server_runs();
+                *known = Some((std::time::Instant::now(), runs));
+                runs
+            }
+        }
+    })
+}
+
+/// A server process that does not listen (any more) can still have a caller.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn other_server_runs() -> bool {
+    use hbb_common::sysinfo::{ProcessStatus, System};
+    let Ok(own) = std::env::current_exe().and_then(|path| path.canonicalize()) else {
+        return true;
+    };
+    let mut sys = System::new();
+    sys.refresh_processes();
+    let me = std::process::id();
+    let runs = sys.processes().values().any(|process| {
+        if process.pid().as_u32() == me || process.status() == ProcessStatus::Zombie {
+            return false;
+        }
+        let path = process.exe();
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+        may_serve(&own, &path, process.name(), process.cmd())
+    });
+    runs
+}
+
+/// Our own program as `--server`, or as a window, which can be the server as well. `cmd` is empty
+/// when the system does not show it to us.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn may_serve(own: &std::path::Path, path: &std::path::Path, name: &str, cmd: &[String]) -> bool {
+    let own_name = own.file_name().unwrap_or_default().to_string_lossy();
+    let name = path
+        .file_name()
+        .map_or_else(|| name.into(), |name| name.to_string_lossy());
+    if !name.eq_ignore_ascii_case(&own_name) {
+        return false;
+    }
+    match cmd.get(1) {
+        Some(arg) if arg.starts_with("--") => arg == "--server",
+        // The downloaded Windows file has the same name as the program that it starts.
+        _ => path == own || path.as_os_str().is_empty(),
+    }
+}
+
+/// Asks the process that carries out callers' clicks and keys how long ago the last one was. The
+/// answer comes to `window_click_answer`.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn ask_click_time() -> i64 {
     let number = crate::ui_cm_interface::new_click_question(None);
     allow_err!(SENDER
         .lock()
         .unwrap()
         .send(ipc::Data::ClickTime(number, 0)));
-    Some(number)
+    number
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LastClick {
+    /// Nobody can be connected.
+    Nobody,
+    /// So many milliseconds before the question.
+    Before(i64),
+}
+
+/// `None` as long as there is no answer to exactly this question.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn click_answer(number: i64) -> Option<LastClick> {
+    match crate::ui_cm_interface::click_time_answer(number) {
+        Some(before) => Some(LastClick::Before(before)),
+        // Known only after the question when the window has just opened.
+        None => (crate::ui_cm_interface::is_window_question(number) && nobody_connected())
+            .then_some(LastClick::Nobody),
+    }
 }
 
 /// How long after a caller's last click or key, or the end of a session, the main window's
@@ -646,28 +751,31 @@ pub fn ask_click_time() -> Option<i64> {
 const AFTER_CALLER: i64 = 5_000;
 
 /// Asked by the core itself before what a caller must not do in Support's own window. The buttons
-/// ask as well, and tell the person to press again.
+/// ask as well, and tell the person to press again. Waits, so never on the window's own thread.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn person_pressed(what: &str) -> bool {
     if !hbb_common::brand::IS_SUPPORT {
         return true;
     }
-    let pressed = hbb_common::get_time();
-    let ok = match ask_click_time() {
-        None => true,
-        Some(number) => (0..150).any(|_| {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            crate::ui_cm_interface::click_time_answer(number).is_some()
-        }) && long_after_caller(pressed, crate::ui_cm_interface::click_time_answer(number)),
-    };
+    let number = ask_click_time();
+    let answer = (0..150).find_map(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        click_answer(number)
+    });
+    let ok = long_after_caller(answer);
     if !ok {
         log::warn!("Refused, a caller may have pressed it: {what}");
     }
     ok
 }
 
-fn long_after_caller(pressed: i64, last: Option<i64>) -> bool {
-    last.map_or(false, |last| pressed.saturating_sub(last) > AFTER_CALLER)
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn long_after_caller(answer: Option<LastClick>) -> bool {
+    match answer {
+        Some(LastClick::Nobody) => true,
+        Some(LastClick::Before(ms)) => ms > AFTER_CALLER,
+        None => false,
+    }
 }
 
 /// Only a clear "nothing is there" counts. A process that is slow or refuses us does exist.
@@ -689,12 +797,87 @@ mod click_question_tests {
 
     #[test]
     fn nothing_sensitive_soon_after_a_caller_or_without_an_answer() {
-        assert!(!long_after_caller(100_000, None));
-        assert!(!long_after_caller(100_000, Some(99_000)));
-        assert!(!long_after_caller(100_000, Some(95_000)));
-        assert!(!long_after_caller(100_000, Some(101_000)));
-        assert!(long_after_caller(100_000, Some(94_999)));
-        assert!(long_after_caller(100_000, Some(0)));
+        assert!(!long_after_caller(None));
+        for before in [-1_000, 0, 1_000, 5_000] {
+            assert!(!long_after_caller(Some(LastClick::Before(before))));
+        }
+        assert!(long_after_caller(Some(LastClick::Before(5_001))));
+        assert!(long_after_caller(Some(LastClick::Nobody)));
+    }
+
+    #[test]
+    fn nobody_is_connected_only_when_no_server_can_be_there() {
+        let start = std::time::Instant::now();
+        let at = |ms| start + std::time::Duration::from_millis(ms);
+        let mut seen = ServerSeen::default();
+        assert!(!seen.nobody(at(0), || false), "not looked yet");
+        seen.missing = true;
+        assert!(seen.nobody(at(0), || false), "a fresh computer: at once");
+        assert!(!seen.nobody(at(0), || true), "it runs but does not listen");
+        // It ended by itself.
+        seen.lose(at(10_000), false, None);
+        assert!(!seen.nobody(at(14_999), || false));
+        assert!(seen.nobody(at(15_000), || false));
+        // Turned off with nobody connected.
+        seen.lose(at(20_000), true, Some(at(14_000)));
+        assert!(seen.nobody(at(20_001), || false));
+        // Turned off during a session, perhaps by the caller.
+        seen.lose(at(30_000), true, Some(at(29_000)));
+        assert!(!seen.nobody(at(34_999), || false));
+        assert!(seen.nobody(at(35_000), || false));
+    }
+
+    /// The first press on "Install", with the real thread that looks for a server.
+    #[test]
+    fn on_a_fresh_computer_the_first_press_counts_at_once() {
+        let start = std::time::Instant::now();
+        assert!(person_pressed("test"));
+        assert!(start.elapsed().as_millis() < 2_000, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn which_processes_may_serve() {
+        use std::path::Path;
+        let own = Path::new("/a/Support");
+        let serves = |path: &str, name: &str, cmd: &[&str]| {
+            let cmd: Vec<_> = cmd.iter().map(|arg| arg.to_string()).collect();
+            may_serve(own, Path::new(path), name, &cmd)
+        };
+        assert!(serves("/a/Support", "Support", &["x", "--server"]));
+        assert!(serves("/installed/support", "Support", &["x", "--server"]));
+        assert!(serves("/a/Support", "Support", &["x"]), "a window");
+        assert!(serves("", "Support", &[]), "hidden from us");
+        for arg in ["--tray", "--service", "--cm", "--install"] {
+            assert!(!serves("/a/Support", "Support", &["x", arg]));
+        }
+        assert!(!serves("/downloads/Support", "Support", &["x"]));
+        assert!(!serves("/a/Other", "Other", &["x", "--server"]));
+    }
+
+    const STAY: &str = "DESKINVOLVE_TEST_STAY";
+
+    #[test]
+    fn stays_when_started_by_the_next_test() {
+        if std::env::var(STAY).is_ok() {
+            std::thread::sleep(std::time::Duration::from_secs(20));
+        }
+    }
+
+    #[test]
+    fn another_process_of_this_program_is_found() {
+        assert!(!other_server_runs());
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("stays_when_started_by_the_next_test")
+            .env(STAY, "1")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let found = other_server_runs();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(found);
+        assert!(!other_server_runs());
     }
 
     #[test]
@@ -1528,10 +1711,7 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
 
     loop {
         let connected = ipc::connect(1000, "").await;
-        NO_SERVER.store(
-            connected.as_ref().err().map_or(false, nothing_there),
-            std::sync::atomic::Ordering::SeqCst,
-        );
+        SERVER_SEEN.lock().unwrap().missing = connected.as_ref().err().map_or(false, nothing_there);
         if let Ok(mut c) = connected {
             let mut timer = crate::rustdesk_interval(time::interval(time::Duration::from_secs(1)));
             loop {
@@ -1550,8 +1730,8 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
                                 mouse_time = v;
                                 UI_STATUS.lock().unwrap().mouse_time = v;
                             }
-                            Ok(Some(ipc::Data::ClickTime(question, time))) => {
-                                crate::ui_cm_interface::click_time_answered(None, question, time);
+                            Ok(Some(ipc::Data::ClickTime(question, since))) => {
+                                crate::ui_cm_interface::click_time_answered(None, question, since);
                             }
                             Ok(Some(ipc::Data::Options(Some(v)))) => {
                                 *OPTIONS.lock().unwrap() = v;
@@ -1629,6 +1809,18 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
                     }
                 }
             }
+            let turned_off = OPTIONS
+                .lock()
+                .unwrap()
+                .get("stop-service")
+                .map_or(false, |value| value == "Y")
+                || Config::get_option("stop-service") == "Y";
+            let last_session = *LAST_SESSION.lock().unwrap();
+            SERVER_SEEN.lock().unwrap().lose(
+                std::time::Instant::now(),
+                turned_off,
+                last_session,
+            );
         }
         if !reconnect {
             OPTIONS
