@@ -2416,7 +2416,13 @@ pub fn main_is_installed_lower_version() -> SyncReturn<bool> {
 
 pub fn main_is_installed_daemon(prompt: bool) -> SyncReturn<bool> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    if prompt && !crate::ui_interface::person_pressed("install the service") {
+    if prompt {
+        // The window waits for this function, and the question can take seconds.
+        std::thread::spawn(|| {
+            if crate::ui_interface::person_pressed("install the service") {
+                is_installed_daemon(true);
+            }
+        });
         return SyncReturn(is_installed_daemon(false));
     }
     SyncReturn(is_installed_daemon(prompt))
@@ -2444,11 +2450,20 @@ pub fn main_set_share_rdp(enable: bool) {
 
 pub fn main_goto_install() -> SyncReturn<bool> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    if !crate::ui_interface::person_pressed("install") {
-        return SyncReturn(false);
+    {
+        // The window waits for this function, and the question can take seconds.
+        std::thread::spawn(|| {
+            if crate::ui_interface::person_pressed("install") {
+                goto_install();
+            }
+        });
+        return SyncReturn(true);
     }
-    goto_install();
-    SyncReturn(true)
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        goto_install();
+        SyncReturn(true)
+    }
 }
 
 pub fn main_get_new_version() -> SyncReturn<String> {
@@ -2845,19 +2860,23 @@ fn deskinvolve_common(key: &str) -> String {
         }
         // See `own_click.dart`.
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        "click-ask:window" => crate::ui_interface::ask_click_time()
-            .map_or_else(|| "nobody".to_owned(), |number| number.to_string()),
+        "click-ask:window" => crate::ui_interface::ask_click_time().to_string(),
         #[cfg(not(any(target_os = "ios")))]
         key if key.starts_with("click-ask:") => key["click-ask:".len()..]
             .parse()
             .ok()
             .and_then(crate::ui_cm_interface::ask_click_time)
             .map_or_else(String::new, |number| number.to_string()),
-        key if key.starts_with("click-answer:") => key["click-answer:".len()..]
-            .parse()
-            .ok()
-            .and_then(crate::ui_cm_interface::click_time_answer)
-            .map_or_else(String::new, |time| time.to_string()),
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        key if key.starts_with("click-answer:") => {
+            use crate::ui_interface::LastClick;
+            let number = key["click-answer:".len()..].parse().ok();
+            match number.and_then(crate::ui_interface::click_answer) {
+                Some(LastClick::Nobody) => "nobody".to_owned(),
+                Some(LastClick::Before(ms)) => ms.to_string(),
+                None => String::new(),
+            }
+        }
         _ => match key.strip_prefix("name-allowed:") {
             Some(name) => crate::policy::caller_name(name)
                 .map_or(false, |name| !name.is_empty())

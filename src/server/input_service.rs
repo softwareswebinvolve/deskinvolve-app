@@ -900,7 +900,7 @@ fn by_caller(press: bool, action: impl FnOnce()) -> impl FnOnce() {
     move || {
         let mark = || {
             if press {
-                super::CLICK_TIME.store(hbb_common::get_time(), Ordering::SeqCst)
+                crate::click_clock::clicked()
             }
         };
         // Before, in case the window reacts at once, and after, in case it took long.
@@ -919,13 +919,12 @@ mod by_caller_tests {
         let waiting = by_caller(true, || std::thread::sleep(time::Duration::from_millis(30)));
         let other = by_caller(false, || {});
         // What happened on receipt.
-        super::super::CLICK_TIME.store(hbb_common::get_time(), Ordering::SeqCst);
+        crate::click_clock::clicked();
         std::thread::sleep(time::Duration::from_millis(300));
-        let start = hbb_common::get_time();
         other();
-        assert!(super::super::CLICK_TIME.load(Ordering::SeqCst) < start);
+        assert!(crate::click_clock::since_last_click() >= 300);
         waiting();
-        assert!(super::super::CLICK_TIME.load(Ordering::SeqCst) >= start + 30);
+        assert!(crate::click_clock::since_last_click() < 30);
     }
 }
 

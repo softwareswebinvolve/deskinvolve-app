@@ -38,6 +38,7 @@ pub mod our_update;
 pub mod policy;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod window_watch;
+mod click_clock;
 mod version;
 pub use version::*;
 #[cfg(any(target_os = "android", target_os = "ios", feature = "flutter"))]

@@ -10,8 +10,8 @@ class _Connection {
   int? answer;
   bool heldUp = false;
 
-  void answered(int question, int time) {
-    if (question == number) answer = time;
+  void answered(int question, int before) {
+    if (question == number) answer = before;
   }
 
   OwnClick get guard => OwnClick(
@@ -28,30 +28,27 @@ class _Connection {
 }
 
 void main() {
-  int ago(int milliseconds) =>
-      DateTime.now().millisecondsSinceEpoch - milliseconds;
-
   test('normal: a click here counts, one of the caller does not', () async {
-    for (final (time, here) in [
-      (0, true),
-      (ago(5000), true),
-      (ago(3), false)
+    for (final (before, here) in [
+      (1000000, true),
+      (5000, true),
+      (3, false),
+      (-200, false),
     ]) {
       final connection = _Connection();
       final result = connection.guard.madeHere(1);
       await Future.delayed(const Duration(milliseconds: 10));
-      connection.answered(1, time);
+      connection.answered(1, before);
       expect(await result, here);
     }
   });
 
   test('a late answer is waited for', () async {
     final connection = _Connection();
-    final click = ago(3);
     final result = connection.guard.madeHere(1);
     // Upstream looked after 120 ms and then trusted what was there.
     await Future.delayed(const Duration(milliseconds: 300));
-    connection.answered(1, click);
+    connection.answered(1, 3);
     expect(await result, isFalse);
   });
 
@@ -60,7 +57,7 @@ void main() {
     expect(await connection.guard.madeHere(1), isFalse);
     final result = connection.guard.madeHere(1);
     await Future.delayed(const Duration(milliseconds: 10));
-    connection.answered(2, 0);
+    connection.answered(2, 9000);
     expect(await result, isTrue);
   });
 
@@ -69,7 +66,7 @@ void main() {
     expect(await connection.guard.madeHere(1), isFalse);
     final result = connection.guard.madeHere(1);
     await Future.delayed(const Duration(milliseconds: 10));
-    connection.answered(1, 0);
+    connection.answered(1, 9000);
     expect(await result, isFalse);
   });
 
@@ -90,7 +87,7 @@ void main() {
 
     final connection = _Connection()
       ..heldUp = true
-      ..answer = 0;
+      ..answer = 9000;
     expect(await connection.guard.madeHere(1), isFalse);
     expect(connection.number, 0);
 
@@ -117,12 +114,32 @@ void main() {
           heldUp: () => false,
           limit: const Duration(milliseconds: 50),
         ).madeHere(1);
-    expect(await made(() async => '', '0'), isFalse);
-    expect(await made(() async => throw 'gone', '0'), isFalse);
-    expect(await made(() => Completer<String>().future, '0'), isFalse);
+    expect(await made(() async => '', '9000'), isFalse);
+    expect(await made(() async => throw 'gone', '9000'), isFalse);
+    expect(await made(() => Completer<String>().future, '9000'), isFalse);
     expect(await made(() async => '1', 'nonsense'), isFalse);
     // Without the process that serves callers nobody can be connected.
-    expect(await made(() async => OwnClick.nobody, ''), isTrue);
+    expect(await made(() async => '1', OwnClick.nobody), isTrue);
+  });
+
+  test('a question that was asked late makes the click seem later', () async {
+    Future<bool> made(String before) => OwnClick(
+          ask: (_) async {
+            await Future.delayed(const Duration(milliseconds: 300));
+            return '1';
+          },
+          answer: (_) async => before,
+          heldUp: () => false,
+        ).madeHere(1);
+    expect(await made('2200'), isFalse);
+    expect(await made('9000'), isTrue);
+  });
+
+  test('the install page finds out whether a server runs', () {
+    final main = File('lib/main.dart').readAsStringSync();
+    final page = main.substring(main.indexOf('void runInstallPage()'));
+    expect(page.substring(0, page.indexOf('_runApp(')),
+        contains('await bind.mainCheckConnectStatus();'));
   });
 
   test('no setting switches the guard off', () {
