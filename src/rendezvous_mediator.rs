@@ -838,7 +838,7 @@ impl RendezvousMediator {
             )
             .await;
         }
-        if is_ipv4(&self.addr) && !relay && !config::is_disable_tcp_listen() {
+        if is_ipv4(&self.addr) && !relay && !config::is_disable_tcp_listen() && may_listen() {
             if let Err(err) = self
                 .handle_intranet_(
                     fla.clone(),
@@ -1419,6 +1419,17 @@ fn get_direct_port() -> i32 {
     port
 }
 
+/// Windows Firewall asks the person at the computer about every program that listens for TCP
+/// connections without a firewall rule. The installer adds a rule; the portable Support app has
+/// none, and its only question must be our own. It still connects outwards, or uses the relay.
+fn may_listen() -> bool {
+    #[cfg(windows)]
+    if hbb_common::brand::IS_SUPPORT {
+        return crate::platform::is_cur_exe_the_installed();
+    }
+    true
+}
+
 async fn direct_server(server: ServerPtr) {
     if let Err(err) = crate::policy::require_support("listen for direct connections") {
         log::error!("{err}");
@@ -1627,14 +1638,18 @@ async fn punch_tcp_until_connected(
 
     // Not fatal on its own - the punch below can still meet the controller's SYN without it, and
     // that half is the one a listener the OS refused to bind could not have covered anyway.
-    let listener = match new_listener(local_addr, true).await {
-        Ok(listener) => {
-            log::info!("Server listening on: {local_addr}");
-            Some(listener)
-        }
-        Err(err) => {
-            log::warn!("Failed to listen on {local_addr} after punching: {err}");
-            None
+    let listener = if !may_listen() {
+        None
+    } else {
+        match new_listener(local_addr, true).await {
+            Ok(listener) => {
+                log::info!("Server listening on: {local_addr}");
+                Some(listener)
+            }
+            Err(err) => {
+                log::warn!("Failed to listen on {local_addr} after punching: {err}");
+                None
+            }
         }
     };
     // Bounds both halves: the punch keeps the mapping open only while the accept is still
