@@ -90,6 +90,17 @@ pub fn state() -> State {
     RUNNING.lock().unwrap().state
 }
 
+/// Our website, always over https. Debug builds can use a copy on this computer instead, so that
+/// tests never reach the real waiting list; release builds do not contain that code.
+fn website() -> (String, bool) {
+    #[cfg(debug_assertions)]
+    if let Ok(port) = std::env::var("DESKINVOLVE_LOCAL_WEBSITE_PORT") {
+        let port: u16 = port.parse().unwrap_or(0);
+        return (format!("http://127.0.0.1:{port}"), false);
+    }
+    (WEBSITE.to_owned(), true)
+}
+
 /// Called by the button and by nothing else.
 pub fn start(name: &str) {
     if !IS_SUPPORT {
@@ -113,7 +124,8 @@ pub fn start(name: &str) {
                 running.state = state;
             }
         };
-        let (end, done) = Api::new(WEBSITE, true).map_or((State::Offline, None), |api| {
+        let (website, https_only) = website();
+        let (end, done) = Api::new(&website, https_only).map_or((State::Offline, None), |api| {
             ask_and_wait(&api, &Config::get_id(), name, &set, |wait| {
                 match stopped.recv_timeout(wait) {
                     Err(RecvTimeoutError::Timeout) => None,

@@ -36,5 +36,13 @@ end
 post_install do |installer|
   installer.pods_project.targets.each do |target|
     flutter_additional_macos_build_settings(target)
+    # Newer Xcode versions refuse plugins that ask for an older macOS than the app itself.
+    target.build_configurations.each do |config|
+      wanted = config.build_settings['MACOSX_DEPLOYMENT_TARGET'] || '0'
+      app = installer.podfile.target_definitions['Runner'].platform.deployment_target.to_s
+      if Gem::Version.new(wanted) < Gem::Version.new(app)
+        config.build_settings['MACOSX_DEPLOYMENT_TARGET'] = app
+      end
+    end
   end
 end
