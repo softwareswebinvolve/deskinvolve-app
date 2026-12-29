@@ -48,7 +48,7 @@ class AcceptView extends StatelessWidget {
                     ),
                     SizedBox(height: 12),
                   ],
-                  Text(words.wantsToConnect, style: Look.title),
+                  Text(words.wantsTo(kind), style: Look.title),
                   const SizedBox(height: 10),
                   Panel(
                     child: Column(

@@ -71,10 +71,10 @@ void main() {
 
   testWidgets('says what they want', (tester) async {
     for (final entry in {
-      'file': 'files',
-      'camera': 'camera',
-      'terminal': 'commands',
-      'port': 'network',
+      'file': 'send or fetch files',
+      'camera': 'Someone wants to use your camera',
+      'terminal': 'Someone wants to type commands on this computer',
+      'port': 'Someone wants to use your network',
     }.entries) {
       await show(tester, accept(kind: entry.key), size: question);
       expect(find.textContaining(entry.value), findsOneWidget);

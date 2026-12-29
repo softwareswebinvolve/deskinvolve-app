@@ -142,8 +142,22 @@ class Words {
 
   // Support: someone wants in, someone is in. Nobody's name or ID is proven, and the texts
   // must never suggest that it is.
-  String get wantsToConnect =>
-      _('Someone wants to connect', 'कोई जुड़ना चाहता है');
+  String wantsTo(String kind) {
+    switch (kind) {
+      case 'camera':
+        return _('Someone wants to use your camera',
+            'कोई आपका कैमरा इस्तेमाल करना चाहता है');
+      case 'terminal':
+        return _('Someone wants to type commands on this computer',
+            'कोई इस कंप्यूटर पर कमांड चलाना चाहता है');
+      case 'port':
+        return _('Someone wants to use your network',
+            'कोई आपका नेटवर्क इस्तेमाल करना चाहता है');
+      default:
+        return _('Someone wants to connect', 'कोई जुड़ना चाहता है');
+    }
+  }
+
   String wants(String kind) {
     switch (kind) {
       case 'file':
@@ -153,18 +167,18 @@ class Words {
         );
       case 'camera':
         return _(
-          'They want to see your camera.',
-          'वे आपका कैमरा देखना चाहते हैं।',
+          'They will see and may record what your camera shows.',
+          'कैमरे में जो दिखता है, वे उसे देखेंगे और रिकॉर्ड भी कर सकते हैं।',
         );
       case 'terminal':
         return _(
-          'They want to type commands on this computer.',
-          'वे इस कंप्यूटर पर कमांड चलाना चाहते हैं।',
+          'With commands they can change or delete anything on it.',
+          'कमांड से वे इसमें कुछ भी बदल या मिटा सकते हैं।',
         );
       case 'port':
         return _(
-          'They want to use a network connection of this computer.',
-          'वे इस कंप्यूटर का नेटवर्क कनेक्शन इस्तेमाल करना चाहते हैं।',
+          'They can reach other devices and services through this computer.',
+          'वे इस कंप्यूटर के ज़रिए दूसरे डिवाइस और सेवाओं तक पहुंच सकते हैं।',
         );
       default:
         return _(
@@ -346,6 +360,12 @@ class Words {
       );
     }
     if (has('Please use your own name')) return nameNotAllowed;
+    if (has('Nobody at the other computer accepted')) {
+      return _(
+        'Nobody pressed Accept on the other computer. Ask them to stay there and try again.',
+        'दूसरे कंप्यूटर पर किसी ने “स्वीकार करें” नहीं दबाया। उनसे वहीं रहने को कहें और फिर कोशिश करें।',
+      );
+    }
     if (has('could not show its connection window')) {
       return _(
         'The other computer could not show its connection window. Please try again.',
