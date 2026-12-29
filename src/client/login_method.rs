@@ -59,6 +59,9 @@ mod tests {
 
     #[test]
     fn session_creation_initializes_login_method() {
+        if hbb_common::brand::IS_SUPPORT {
+            return; // the Support app creates no sessions, see `flutter::session_add`
+        }
         let remote_id = hbb_common::config::LocalConfig::get_remote_id();
         for method in ["", "request-approval"] {
             let session_id = uuid::Uuid::new_v4();
@@ -70,7 +73,6 @@ mod tests {
                 false,
                 false,
                 false,
-                String::new(),
                 false,
                 String::new(),
                 false,

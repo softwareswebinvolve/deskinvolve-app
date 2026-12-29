@@ -1,5 +1,4 @@
 use std::{
-    collections::HashMap,
     future::Future,
     net::SocketAddr,
     sync::{Arc, Mutex, RwLock},
@@ -12,7 +11,6 @@ use base::{config::keys, message_proto::*};
 #[cfg(not(target_os = "ios"))]
 use hbb_common::whoami;
 use hbb_common::{
-    allow_err,
     anyhow::{anyhow, Context},
     async_recursion::async_recursion,
     bail, base64,
@@ -20,7 +18,7 @@ use hbb_common::{
     config::{self, use_ws, Config, LocalConfig, CONNECT_TIMEOUT, READ_TIMEOUT, RENDEZVOUS_PORT},
     futures::future::join_all,
     futures_util::future::poll_fn,
-    get_version_number, log,
+    log,
     protobuf::{Enum, Message as _},
     rendezvous_proto::*,
     socket_client,
@@ -797,17 +795,12 @@ async fn test_nat_type_() -> ResultType<bool> {
     Ok(ok)
 }
 
-pub async fn get_rendezvous_server(ms_timeout: u64) -> (String, Vec<String>, bool) {
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    let (mut a, mut b) = get_rendezvous_server_(ms_timeout);
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let (mut a, mut b) = get_rendezvous_server_(ms_timeout).await;
-    #[cfg(windows)]
-    if let Ok(lic) = crate::platform::get_license_from_exe_name() {
-        if !lic.host.is_empty() {
-            a = lic.host;
-        }
-    }
+pub async fn get_rendezvous_server(_ms_timeout: u64) -> (String, Vec<String>, bool) {
+    // Fixed when the app is built. Nothing on this computer can change it.
+    let (mut a, mut b) = (
+        Config::get_rendezvous_server(),
+        Config::get_rendezvous_servers(),
+    );
     let mut b: Vec<String> = b
         .drain(..)
         .map(|x| socket_client::check_port(x, config::RENDEZVOUS_PORT))
@@ -820,21 +813,6 @@ pub async fn get_rendezvous_server(ms_timeout: u64) -> (String, Vec<String>, boo
         false
     };
     (a, b, c)
-}
-
-#[inline]
-#[cfg(any(target_os = "android", target_os = "ios"))]
-fn get_rendezvous_server_(_ms_timeout: u64) -> (String, Vec<String>) {
-    (
-        Config::get_rendezvous_server(),
-        Config::get_rendezvous_servers(),
-    )
-}
-
-#[inline]
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-async fn get_rendezvous_server_(ms_timeout: u64) -> (String, Vec<String>) {
-    crate::ipc::get_rendezvous_server(ms_timeout).await
 }
 
 #[inline]
@@ -1066,169 +1044,10 @@ pub fn is_modifier(evt: &KeyEvent) -> bool {
     }
 }
 
+/// Upstream's updater is removed. `our_update` reads our own signed update file.
 pub fn check_software_update() {
-    if is_custom_client() {
-        return;
-    }
-    let opt = LocalConfig::get_option(keys::OPTION_ENABLE_CHECK_UPDATE);
-    if config::option2bool(keys::OPTION_ENABLE_CHECK_UPDATE, &opt) {
-        std::thread::spawn(move || allow_err!(do_check_software_update()));
-    }
-}
-
-pub(crate) fn release_id_from_update_url(update_url: &str) -> ResultType<String> {
-    let url = url::Url::parse(update_url)?;
-    if url.scheme() != "https" || url.host_str() != Some("github.com") {
-        bail!(
-            "Update URL is not a GitHub HTTPS release URL: {}",
-            update_url
-        );
-    }
-    if url_has_explicit_port(update_url)
-        || url.port().is_some()
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
-        bail!(
-            "Update URL must not contain credentials or an explicit port: {}",
-            update_url
-        );
-    }
-    if url.query().is_some() || url.fragment().is_some() {
-        bail!(
-            "Update URL must not contain query or fragment: {}",
-            update_url
-        );
-    }
-
-    let Some(segments) = url.path_segments() else {
-        bail!("Update URL has no path: {}", update_url);
-    };
-    let segments = segments.collect::<Vec<_>>();
-    let release_id = match segments.as_slice() {
-        ["rustdesk", "rustdesk", "releases", "tag", release_id] => *release_id,
-        ["rustdesk", "rustdesk", "releases", "tag", release_id, ""] => *release_id,
-        _ => bail!(
-            "Update URL is not a RustDesk release tag URL: {}",
-            update_url
-        ),
-    };
-    if release_id.is_empty()
-        || release_id == "."
-        || release_id == ".."
-        || release_id.contains([' ', '/', '\\', '?', '#'])
-        || release_id.contains('%')
-    {
-        bail!("Update URL has no release id: {}", update_url);
-    }
-    Ok(release_id.to_owned())
-}
-
-pub(crate) fn url_has_explicit_port(raw_url: &str) -> bool {
-    let Some((_, rest)) = raw_url.split_once("://") else {
-        return false;
-    };
-    let authority = rest
-        .split(|c| matches!(c, '/' | '?' | '#'))
-        .next()
-        .unwrap_or_default();
-    let host_port = authority.rsplit('@').next().unwrap_or(authority);
-    host_port.rsplit_once(':').is_some()
-}
-
-pub(crate) fn display_version_from_release_id(release_id: &str) -> ResultType<String> {
-    let display_version = release_id.strip_prefix('v').unwrap_or(release_id);
-    let segments = display_version.split('.').collect::<Vec<_>>();
-    if segments.len() != 3
-        || segments.iter().any(|segment| {
-            segment.is_empty()
-                || !segment.chars().all(|c| c.is_ascii_digit())
-                || segment.parse::<u16>().is_err()
-        })
-    {
-        bail!("Release id is not a stable display version: {}", release_id);
-    }
-    if get_version_number(display_version) <= 0 {
-        bail!("Release id has invalid display version: {}", release_id);
-    }
-    Ok(display_version.to_owned())
-}
-
-fn clear_software_update_url() {
-    let mut update_url = SOFTWARE_UPDATE_URL.lock().unwrap();
-    *update_url = String::new();
-}
-
-fn process_software_update_check_response(bytes: Bytes) -> ResultType<()> {
-    let resp: hbb_common::VersionCheckResponse = serde_json::from_slice(&bytes)?;
-    let response_url = resp.url;
-    let release_id = release_id_from_update_url(&response_url)?;
-    let latest_release_version = display_version_from_release_id(&release_id)?;
-
-    if get_version_number(&latest_release_version) > get_version_number(crate::VERSION) {
-        #[cfg(feature = "flutter")]
-        {
-            let mut m = HashMap::new();
-            m.insert("name", "check_software_update_finish");
-            m.insert("url", &response_url);
-            if let Ok(data) = serde_json::to_string(&m) {
-                let _ = crate::flutter::push_global_event(crate::flutter::APP_TYPE_MAIN, data);
-            }
-        }
-        *SOFTWARE_UPDATE_URL.lock().unwrap() = response_url;
-    } else {
-        clear_software_update_url();
-    }
-    Ok(())
-}
-
-// No need to check `danger_accept_invalid_cert` for now.
-// Because the url is always `https://api.rustdesk.com/version/latest`.
-#[tokio::main(flavor = "current_thread")]
-pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
-    let (request, url) =
-        hbb_common::version_check_request(hbb_common::VER_TYPE_RUSTDESK_CLIENT.to_string());
-    let proxy_conf = Config::get_socks();
-    let tls_url = get_url_for_tls(&url, &proxy_conf);
-    let tls_type = get_cached_tls_type(tls_url);
-    let is_tls_not_cached = tls_type.is_none();
-    let tls_type = tls_type.unwrap_or(TlsType::Rustls);
-    let client = create_http_client_async(tls_type, false);
-    let latest_release_response: ResultType<_> = match client.post(&url).json(&request).send().await
-    {
-        Ok(resp) => Ok((tls_type, resp)),
-        Err(err) => {
-            if is_tls_not_cached && err.is_request() {
-                let tls_type = TlsType::NativeTls;
-                let client = create_http_client_async(tls_type, false);
-                match client.post(&url).json(&request).send().await {
-                    Ok(resp) => Ok((tls_type, resp)),
-                    Err(err) => Err(err.into()),
-                }
-            } else {
-                Err(err.into())
-            }
-        }
-    };
-    let response_bytes = match latest_release_response {
-        Ok((used_tls_type, response)) => {
-            upsert_tls_cache(tls_url, used_tls_type, false);
-            let status = response.status();
-            if !status.is_success() {
-                Err(anyhow!(
-                    "Software update check failed with HTTP status: {status}"
-                ))
-            } else {
-                response.bytes().await.map_err(|err| err.into())
-            }
-        }
-        Err(err) => Err(err),
-    };
-    let result = response_bytes.and_then(process_software_update_check_response);
-    if result.is_err() {
-        clear_software_update_url();
-    }
-    result
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    crate::our_update::check_in_background();
 }
 
 #[inline]
@@ -1259,65 +1078,16 @@ pub fn is_setup(name: &str) -> bool {
     !config::is_disable_installation() && name.to_lowercase().ends_with("install.exe")
 }
 
-pub fn get_custom_rendezvous_server(custom: String) -> String {
-    #[cfg(windows)]
-    if let Ok(lic) = crate::platform::windows::get_license_from_exe_name() {
-        if !lic.host.is_empty() {
-            return lic.host.clone();
-        }
-    }
-    if !custom.is_empty() {
-        return custom;
-    }
-    if !config::PROD_RENDEZVOUS_SERVER.read().unwrap().is_empty() {
-        return config::PROD_RENDEZVOUS_SERVER.read().unwrap().clone();
-    }
-    "".to_owned()
+/// The server is fixed when the app is built, see `hbb_common::brand`.
+pub fn get_custom_rendezvous_server(_custom: String) -> String {
+    hbb_common::brand::SERVER.to_owned()
 }
 
+/// Upstream's API server (heartbeat, remote settings, accounts, address book, audit) is not
+/// used. With no address, none of that code has anything to contact.
 #[inline]
-pub fn get_api_server(api: String, custom: String) -> String {
-    if Config::no_register_device() {
-        return "".to_owned();
-    }
-    let mut res = get_api_server_(api, custom);
-    if res.ends_with('/') {
-        res.pop();
-    }
-    if res.starts_with("https")
-        && res.ends_with(":21114")
-        && get_builtin_option(keys::OPTION_ALLOW_HTTPS_21114) != "Y"
-    {
-        return res.replace(":21114", "");
-    }
-    res
-}
-
-fn get_api_server_(api: String, custom: String) -> String {
-    #[cfg(windows)]
-    if let Ok(lic) = crate::platform::windows::get_license_from_exe_name() {
-        if !lic.api.is_empty() {
-            return lic.api.clone();
-        }
-    }
-    if !api.is_empty() {
-        return api.to_owned();
-    }
-    let s0 = get_custom_rendezvous_server(custom);
-    if !s0.is_empty() {
-        let s = crate::increase_port(&s0, -2);
-        if s == s0 {
-            let s = if hbb_common::is_ipv6_str(&s) && !s.starts_with('[') {
-                format!("[{s}]")
-            } else {
-                s
-            };
-            return format!("http://{}:{}", s, config::RENDEZVOUS_PORT - 2);
-        } else {
-            return format!("http://{}", s);
-        }
-    }
-    "https://admin.rustdesk.com".to_owned()
+pub fn get_api_server(_api: String, _custom: String) -> String {
+    String::new()
 }
 
 #[inline]
@@ -1363,15 +1133,10 @@ pub fn get_webrtc_enabled() -> bool {
 
 pub fn get_local_option(key: &str) -> String {
     let v = LocalConfig::get_option(key);
-    if key == keys::OPTION_ENABLE_UDP_PUNCH
-        || key == keys::OPTION_ENABLE_IPV6_PUNCH
-        || key == keys::OPTION_ENABLE_WEBRTC
-    {
-        if v.is_empty() {
-            if !is_public(&Config::get_rendezvous_server()) {
-                return "N".to_owned();
-            }
-        }
+    // UDP and IPv6 hole punching stay on: direct connections are faster, and the relay is still
+    // the fallback. WebRTC stays off because it needs STUN servers of other companies.
+    if key == keys::OPTION_ENABLE_WEBRTC && v.is_empty() {
+        return "N".to_owned();
     }
     if key == "lang" && (v == "pt" || v == "br") {
         return "pt-br".to_owned();
@@ -2164,26 +1929,8 @@ pub fn decode64<T: AsRef<[u8]>>(input: T) -> Result<Vec<u8>, base64::DecodeError
     base64::decode(input)
 }
 
-pub async fn get_key(sync: bool) -> String {
-    #[cfg(windows)]
-    if let Ok(lic) = crate::platform::windows::get_license_from_exe_name() {
-        if !lic.key.is_empty() {
-            return lic.key;
-        }
-    }
-    #[cfg(target_os = "ios")]
-    let mut key = Config::get_option("key");
-    #[cfg(not(target_os = "ios"))]
-    let mut key = if sync {
-        Config::get_option("key")
-    } else {
-        let mut options = crate::ipc::get_options_async().await;
-        options.remove("key").unwrap_or_default()
-    };
-    if key.is_empty() {
-        key = config::RS_PUB_KEY.to_owned();
-    }
-    key
+pub async fn get_key(_sync: bool) -> String {
+    config::RS_PUB_KEY.to_owned()
 }
 
 pub fn pk_to_fingerprint(pk: Vec<u8>) -> String {
@@ -2466,7 +2213,7 @@ pub fn create_symmetric_key_msg(their_pk_b: [u8; 32]) -> (Bytes, Bytes, secretbo
 
 #[inline]
 pub fn using_public_server() -> bool {
-    crate::get_custom_rendezvous_server(get_option("custom-rendezvous-server")).is_empty()
+    false
 }
 
 pub struct ThrottledInterval {
@@ -2515,86 +2262,6 @@ pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
     ThrottledInterval::new(i)
 }
 
-pub fn load_custom_client() {
-    #[cfg(debug_assertions)]
-    if let Ok(data) = std::fs::read_to_string("./custom.txt") {
-        read_custom_client(data.trim());
-        return;
-    }
-    let Some(path) = std::env::current_exe().map_or(None, |x| x.parent().map(|x| x.to_path_buf()))
-    else {
-        return;
-    };
-    #[cfg(target_os = "macos")]
-    let path = path.join("../Resources");
-    let path = path.join("custom.txt");
-    if path.is_file() {
-        let Ok(data) = std::fs::read_to_string(&path) else {
-            log::error!("Failed to read custom client config");
-            return;
-        };
-        read_custom_client(&data.trim());
-    }
-}
-
-fn read_custom_client_advanced_settings(
-    settings: serde_json::Value,
-    map_display_settings: &HashMap<String, &&str>,
-    map_local_settings: &HashMap<String, &&str>,
-    map_settings: &HashMap<String, &&str>,
-    map_buildin_settings: &HashMap<String, &&str>,
-    is_override: bool,
-) {
-    let mut display_settings = if is_override {
-        config::OVERWRITE_DISPLAY_SETTINGS.write().unwrap()
-    } else {
-        config::DEFAULT_DISPLAY_SETTINGS.write().unwrap()
-    };
-    let mut local_settings = if is_override {
-        config::OVERWRITE_LOCAL_SETTINGS.write().unwrap()
-    } else {
-        config::DEFAULT_LOCAL_SETTINGS.write().unwrap()
-    };
-    let mut server_settings = if is_override {
-        config::OVERWRITE_SETTINGS.write().unwrap()
-    } else {
-        config::DEFAULT_SETTINGS.write().unwrap()
-    };
-    let mut buildin_settings = config::BUILTIN_SETTINGS.write().unwrap();
-
-    if let Some(settings) = settings.as_object() {
-        for (k, v) in settings {
-            let Some(v) = v.as_str() else {
-                continue;
-            };
-            if let Some(k2) = map_display_settings.get(k) {
-                display_settings.insert(k2.to_string(), v.to_owned());
-            } else if let Some(k2) = map_local_settings.get(k) {
-                local_settings.insert(k2.to_string(), v.to_owned());
-            } else if let Some(k2) = map_settings.get(k) {
-                server_settings.insert(k2.to_string(), v.to_owned());
-            } else if let Some(k2) = map_buildin_settings.get(k) {
-                buildin_settings.insert(k2.to_string(), v.to_owned());
-            } else {
-                let k2 = k.replace("_", "-");
-                let k = k2.replace("-", "_");
-                // display
-                display_settings.insert(k.clone(), v.to_owned());
-                display_settings.insert(k2.clone(), v.to_owned());
-                // local
-                local_settings.insert(k.clone(), v.to_owned());
-                local_settings.insert(k2.clone(), v.to_owned());
-                // server
-                server_settings.insert(k.clone(), v.to_owned());
-                server_settings.insert(k2.clone(), v.to_owned());
-                // buildin
-                buildin_settings.insert(k.clone(), v.to_owned());
-                buildin_settings.insert(k2.clone(), v.to_owned());
-            }
-        }
-    }
-}
-
 #[inline]
 #[cfg(target_os = "macos")]
 pub fn get_dst_align_rgba() -> usize {
@@ -2611,79 +2278,6 @@ pub fn get_dst_align_rgba() -> usize {
 #[cfg(not(target_os = "macos"))]
 pub fn get_dst_align_rgba() -> usize {
     1
-}
-
-pub fn read_custom_client(config: &str) {
-    let Ok(data) = decode64(config) else {
-        log::error!("Failed to decode custom client config");
-        return;
-    };
-    const KEY: &str = "5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=";
-    let Some(pk) = get_rs_pk(KEY) else {
-        log::error!("Failed to parse public key of custom client");
-        return;
-    };
-    let Ok(data) = sign::verify(&data, &pk) else {
-        log::error!("Failed to dec custom client config");
-        return;
-    };
-    let Ok(mut data) =
-        serde_json::from_slice::<std::collections::HashMap<String, serde_json::Value>>(&data)
-    else {
-        log::error!("Failed to parse custom client config");
-        return;
-    };
-
-    if let Some(app_name) = data.remove("app-name") {
-        if let Some(app_name) = app_name.as_str() {
-            *config::APP_NAME.write().unwrap() = app_name.to_owned();
-        }
-    }
-
-    let mut map_display_settings = HashMap::new();
-    for s in keys::KEYS_DISPLAY_SETTINGS {
-        map_display_settings.insert(s.replace("_", "-"), s);
-    }
-    let mut map_local_settings = HashMap::new();
-    for s in keys::KEYS_LOCAL_SETTINGS {
-        map_local_settings.insert(s.replace("_", "-"), s);
-    }
-    let mut map_settings = HashMap::new();
-    for s in keys::KEYS_SETTINGS {
-        map_settings.insert(s.replace("_", "-"), s);
-    }
-    let mut buildin_settings = HashMap::new();
-    for s in keys::KEYS_BUILDIN_SETTINGS {
-        buildin_settings.insert(s.replace("_", "-"), s);
-    }
-    if let Some(default_settings) = data.remove("default-settings") {
-        read_custom_client_advanced_settings(
-            default_settings,
-            &map_display_settings,
-            &map_local_settings,
-            &map_settings,
-            &buildin_settings,
-            false,
-        );
-    }
-    if let Some(overwrite_settings) = data.remove("override-settings") {
-        read_custom_client_advanced_settings(
-            overwrite_settings,
-            &map_display_settings,
-            &map_local_settings,
-            &map_settings,
-            &buildin_settings,
-            true,
-        );
-    }
-    for (k, v) in data {
-        if let Some(v) = v.as_str() {
-            config::HARD_SETTINGS
-                .write()
-                .unwrap()
-                .insert(k, v.to_owned());
-        };
-    }
 }
 
 #[inline]
@@ -3127,40 +2721,25 @@ mod tests {
         }
     }
 
-    #[test]
-    fn parses_stable_rustdesk_release_url() {
-        let update_url = "https://github.com/rustdesk/rustdesk/releases/tag/v1.4.6";
-
-        assert_eq!(release_id_from_update_url(update_url).unwrap(), "v1.4.6");
-        assert_eq!(display_version_from_release_id("v1.4.6").unwrap(), "1.4.6");
-        assert_eq!(
-            release_id_from_update_url(&format!("{update_url}/")).unwrap(),
-            "v1.4.6"
-        );
+    #[tokio::test]
+    async fn server_key_and_api_are_fixed() {
+        let custom = "evil.example".to_owned();
+        assert_eq!(get_api_server("http://evil.example".into(), custom.clone()), "");
+        assert_eq!(get_audit_server("http://evil.example".into(), custom.clone(), "conn".into()), "");
+        assert_eq!(get_custom_rendezvous_server(custom), hbb_common::brand::SERVER);
+        assert_eq!(get_key(true).await, hbb_common::brand::SERVER_KEY);
+        assert_eq!(get_key(false).await, hbb_common::brand::SERVER_KEY);
+        let (server, others, _) = get_rendezvous_server(1).await;
+        assert_eq!(server, format!("{}:21116", hbb_common::brand::SERVER));
+        assert!(others.is_empty());
     }
 
     #[test]
-    fn rejects_untrusted_release_urls_and_unstable_versions() {
-        for update_url in [
-            "http://github.com/rustdesk/rustdesk/releases/tag/v1.4.6",
-            "https://github.com:8443/rustdesk/rustdesk/releases/tag/v1.4.6",
-            "https://github.com:443/rustdesk/rustdesk/releases/tag/v1.4.6",
-            "https://user@github.com/rustdesk/rustdesk/releases/tag/v1.4.6",
-            "https://example.com/rustdesk/rustdesk/releases/tag/v1.4.6",
-            "https://github.com/other/rustdesk/releases/tag/v1.4.6",
-            "https://github.com/rustdesk/other/releases/tag/v1.4.6",
-            "https://github.com/rustdesk/rustdesk/releases/download/v1.4.6/rustdesk.exe",
-            "https://github.com/rustdesk/rustdesk/releases/tag/v1.4.6?x=1",
-            "https://github.com/rustdesk/rustdesk/releases/tag/v1.4.6#asset",
-            "https://github.com/rustdesk/rustdesk/releases/tag/v1.4.6/extra",
-            "https://github.com/rustdesk/rustdesk/releases/tag/v1%2F4%2F6",
-            "https://github.com/rustdesk/rustdesk/releases/tag/%2e%2e",
-        ] {
-            assert!(release_id_from_update_url(update_url).is_err());
-        }
-        for release_id in ["v1.4.6-rc1", "nightly", "v9223372036854775807.1.1"] {
-            assert!(display_version_from_release_id(release_id).is_err());
-        }
+    fn hole_punching_is_on_and_foreign_stun_is_off() {
+        assert!(get_udp_punch_enabled());
+        assert!(get_ipv6_punch_enabled());
+        assert!(get_tcp_punch_enabled());
+        assert!(!get_webrtc_enabled());
     }
 
     #[test]
@@ -3281,14 +2860,6 @@ mod tests {
         assert!(!is_public("hello-rustdesk.com"));
         assert!(!is_public("api.rustdesk.com.evil.test"));
         assert!(!is_public("https://rustdesk.com@evil.test"));
-    }
-
-    #[test]
-    fn test_api_server_from_bare_ipv6_rendezvous_server() {
-        assert_eq!(
-            get_api_server_("".to_owned(), "2001:db8::1".to_owned()),
-            "http://[2001:db8::1]:21114"
-        );
     }
 
     #[test]

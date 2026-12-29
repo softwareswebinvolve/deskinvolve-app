@@ -374,7 +374,6 @@ impl InvokeUiSession for SciterHandler {
         self.call("updateBlockInputState", &make_args!(on));
     }
 
-    fn switch_back(&self, _id: &str) {}
 
     fn portable_service_running(&self, _running: bool) {}
 

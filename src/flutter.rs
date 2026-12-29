@@ -1076,10 +1076,6 @@ impl InvokeUiSession for FlutterHandler {
         self.push_event("clipboard", &[("content", &content)], &[]);
     }
 
-    fn switch_back(&self, peer_id: &str) {
-        self.push_event("switch_back", &[("peer_id", peer_id)], &[]);
-    }
-
     fn portable_service_running(&self, running: bool) {
         self.push_event(
             "portable_service_running",
@@ -1311,13 +1307,13 @@ pub fn session_add(
     is_port_forward: bool,
     is_rdp: bool,
     is_terminal: bool,
-    switch_uuid: &str,
     force_relay: bool,
     password: String,
     is_shared_password: bool,
     conn_token: Option<String>,
     login_method: &str,
 ) -> ResultType<FlutterSession> {
+    crate::policy::require_team("connect to another computer")?;
     let conn_type = if is_file_transfer {
         ConnType::FILE_TRANSFER
     } else if is_view_camera {
@@ -1363,16 +1359,10 @@ pub fn session_add(
         ..Default::default()
     };
 
-    let switch_uuid = if switch_uuid.is_empty() {
-        None
-    } else {
-        Some(switch_uuid.to_string())
-    };
-
     session.lc.write().unwrap().initialize(
         id.to_owned(),
         conn_type,
-        switch_uuid,
+        None,
         force_relay,
         get_adapter_luid(),
         shared_password,

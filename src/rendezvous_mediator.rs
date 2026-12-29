@@ -319,11 +319,6 @@ impl RendezvousMediator {
                 sleep(1.).await;
             }
         }
-        crate::hbbs_http::sync::start();
-        #[cfg(target_os = "windows")]
-        if crate::platform::is_installed() && crate::is_server() {
-            crate::updater::start_auto_update();
-        }
         check_zombie();
         let server = new_server();
         if config::option2bool("stop-service", &Config::get_option("stop-service")) {
@@ -693,6 +688,7 @@ impl RendezvousMediator {
     }
 
     pub async fn start(server: ServerPtr, host: String) -> ResultType<()> {
+        crate::policy::require_support("register with the server")?;
         log::info!("start rendezvous mediator of {}", host);
         //If the investment agent type is http or https, then tcp forwarding is enabled.
         if (cfg!(debug_assertions) && option_env!("TEST_TCP").is_some())
@@ -1409,6 +1405,10 @@ fn get_direct_port() -> i32 {
 }
 
 async fn direct_server(server: ServerPtr) {
+    if let Err(err) = crate::policy::require_support("listen for direct connections") {
+        log::error!("{err}");
+        return;
+    }
     let mut listener = None;
     let mut port = 0;
     loop {
@@ -1794,6 +1794,27 @@ mod tests {
         SHOULD_EXIT, TCP_PUNCHES, UDP_PUNCHES,
     };
     use hbb_common::protobuf::Message as _;
+
+    #[tokio::test]
+    async fn team_app_never_registers_or_listens() {
+        if !hbb_common::brand::IS_TEAM {
+            return;
+        }
+        let limit = Duration::from_secs(2);
+        // A server that would see any attempt to register, over UDP or TCP.
+        let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let port = udp.local_addr().unwrap().port();
+        let host = format!("127.0.0.1:{port}");
+        let server = crate::server::new_for_test();
+        assert!(RendezvousMediator::start(server.clone(), host).await.is_err());
+        // Returns instead of listening, whatever the settings are.
+        assert!(hbb_common::timeout(2000, super::direct_server(server)).await.is_ok());
+        assert!(crate::lan::start_listening().is_err());
+        // The app's own start: nothing arrives at the server and it never gets to registering.
+        assert!(tokio::time::timeout(limit, RendezvousMediator::start_all()).await.is_err());
+        assert!(udp.try_recv(&mut [0; 16]).is_err());
+        assert!(!super::SENT_REGISTER_PK.load(Ordering::SeqCst));
+    }
 
     #[tokio::test]
     async fn manual_restart_interrupts_retry_wait() {

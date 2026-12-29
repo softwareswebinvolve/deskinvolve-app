@@ -38,7 +38,7 @@ use hbb_common::{sysinfo::Pid, ResultType};
 use std::sync::{Arc, Mutex};
 
 // Restrict names because installers interpolate them into privileged scripts and paths.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, all(test, target_os = "macos")))]
 fn validate_install_app_name(app_name: &str) -> ResultType<()> {
     let mut bytes = app_name.bytes();
     let Some(first) = bytes.next() else {

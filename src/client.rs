@@ -130,7 +130,7 @@ pub const SCRAP_OTHER_VERSION_OR_X11_REQUIRED: &str =
 pub const SCRAP_XDP_PORTAL_UNAVAILABLE: &str =
     "xdp-portal-unavailable";
 pub const SCRAP_X11_REQUIRED: &str = "x11 expected";
-pub const SCRAP_X11_REF_URL: &str = "https://rustdesk.com/docs/en/manual/linux/#x11-required";
+pub const SCRAP_X11_REF_URL: &str = "https://desk.webinvolve.com";
 
 #[cfg(not(target_os = "linux"))]
 pub const AUDIO_BUFFER_MS: usize = 3000;
@@ -433,37 +433,13 @@ impl Client {
         (i32, String),
         bool,
     )> {
-        if config::is_incoming_only() && !is_switch_sides_back(conn_type, &interface).await {
-            bail!("Incoming only mode");
-        }
-        // to-do: remember the port for each peer, so that we can retry easier
-        if hbb_common::is_ip_str(peer) {
-            return Ok((
-                (
-                    connect_tcp_local(check_port(peer, RELAY_PORT + 1), None, CONNECT_TIMEOUT)
-                        .await?,
-                    true,
-                    None,
-                    None,
-                    "TCP",
-                ),
-                (0, "".to_owned()),
-                false,
-            ));
-        }
-        // Allow connect to {domain}:{port}
-        if hbb_common::is_domain_port_str(peer) {
-            return Ok((
-                (
-                    connect_tcp_local(peer, None, CONNECT_TIMEOUT).await?,
-                    true,
-                    None,
-                    None,
-                    "TCP",
-                ),
-                (0, "".to_owned()),
-                false,
-            ));
+        crate::policy::require_team("connect to another computer")?;
+        // Only a DeskInvolve number, looked up on our own server: no IP address, no host name,
+        // no other server.
+        if crate::policy::computer_id(peer).is_none()
+            || interface.get_lch().read().unwrap().other_server.is_some()
+        {
+            bail!("{}", crate::policy::NOT_A_COMPUTER_ID);
         }
 
         let other_server = interface.get_lch().read().unwrap().other_server.clone();
@@ -2872,7 +2848,6 @@ pub struct LoginConfigHandler {
     switch_uuid: Option<String>,
     #[cfg(feature = "flutter")]
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    switch_back_allowed: bool,
     pub save_ab_password_to_recent: bool, // true: connected with ab password
     pub other_server: Option<(String, String, String)>,
     pub custom_fps: Arc<Mutex<Option<usize>>>,
@@ -3000,11 +2975,6 @@ impl LoginConfigHandler {
 
         self.direct = None;
         self.received = false;
-        #[cfg(feature = "flutter")]
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        {
-            self.switch_back_allowed = false;
-        }
         self.switch_uuid = switch_uuid;
         self.adapter_luid = adapter_luid;
         self.selected_windows_session_id = None;
@@ -3016,23 +2986,6 @@ impl LoginConfigHandler {
         let is_terminal_admin = conn_type == ConnType::TERMINAL
             && std::env::var("IS_TERMINAL_ADMIN").map_or(false, |v| v == "Y");
         self.is_terminal_admin = is_terminal_admin;
-    }
-
-    #[cfg(feature = "flutter")]
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    pub fn allow_switch_back_once(&mut self) {
-        self.switch_back_allowed = true;
-    }
-
-    #[cfg(feature = "flutter")]
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    pub fn consume_switch_back_permission(&mut self) -> bool {
-        if self.switch_back_allowed {
-            self.switch_back_allowed = false;
-            true
-        } else {
-            false
-        }
     }
 
     /// Check if the client should auto login.
@@ -4501,7 +4454,7 @@ lazy_static::lazy_static! {
             msgtype: "error",
             title: "Login Error",
             text: "Login screen using Wayland is not supported",
-            link: "https://rustdesk.com/docs/en/manual/linux/#login-screen",
+            link: "https://desk.webinvolve.com",
             try_again: true,
         }), (LOGIN_MSG_NO_PASSWORD_ACCESS, LoginErrorMsgBox{
             msgtype: "wait-remote-accept-nook",
@@ -4561,84 +4514,6 @@ pub fn handle_login_error(
     }
 }
 
-// "Switch sides" requires the incoming-only client to connect back to its
-// controlling peer; verify the local pending uuid before opening the connection.
-#[cfg(feature = "flutter")]
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-async fn is_switch_sides_back(conn_type: ConnType, interface: &impl Interface) -> bool {
-    if conn_type != ConnType::DEFAULT_CONN {
-        return false;
-    }
-    let (id, uuid) = {
-        let lch = interface.get_lch();
-        let lc = lch.read().unwrap();
-        let Some(uuid) = lc.switch_uuid.as_deref() else {
-            return false;
-        };
-        let Ok(uuid) = Uuid::parse_str(uuid) else {
-            return false;
-        };
-        (lc.id.clone(), uuid)
-    };
-    if !request_local_switch_sides_uuid(
-        &id,
-        &uuid,
-        crate::ipc::SwitchSidesUuidAction::Check,
-    )
-    .await
-    {
-        return false;
-    }
-    let lch = interface.get_lch();
-    let lc = lch.read().unwrap();
-    let current_uuid = lc
-        .switch_uuid
-        .as_deref()
-        .and_then(|value| Uuid::parse_str(value).ok());
-    lc.id == id && current_uuid.as_ref() == Some(&uuid)
-}
-
-#[cfg(not(all(feature = "flutter", not(any(target_os = "android", target_os = "ios")))))]
-async fn is_switch_sides_back(_conn_type: ConnType, _interface: &impl Interface) -> bool {
-    false
-}
-
-#[cfg(feature = "flutter")]
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-async fn request_local_switch_sides_uuid(
-    id: &str,
-    uuid: &Uuid,
-    action: crate::ipc::SwitchSidesUuidAction,
-) -> bool {
-    let Ok(mut conn) = crate::ipc::connect(1000, "").await else {
-        return false;
-    };
-    let uuid = uuid.to_string();
-    if conn
-        .send(&crate::ipc::Data::SwitchSidesUuid(
-            uuid.clone(),
-            id.to_owned(),
-            action,
-            None,
-        ))
-        .await
-        .is_err()
-    {
-        return false;
-    }
-    match conn.next_timeout(1000).await {
-        Ok(Some(crate::ipc::Data::SwitchSidesUuid(
-            returned_uuid,
-            returned_id,
-            returned_action,
-            Some(true),
-        ))) => {
-            returned_uuid == uuid && returned_id == id && returned_action == action
-        }
-        _ => false,
-    }
-}
-
 /// Handle hash message sent by peer.
 /// Hash will be used for login.
 ///
@@ -4659,43 +4534,9 @@ pub async fn handle_hash(
     lc.write().unwrap().hash = hash.clone();
     // Take care of password application order
 
-    // switch_uuid
-    #[cfg(feature = "flutter")]
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    {
-        let uuid = lc.write().unwrap().switch_uuid.take();
-        if let Some(uuid) = uuid {
-            if let Ok(uuid) = uuid::Uuid::from_str(&uuid) {
-                let id = lc.read().unwrap().id.clone();
-                if !request_local_switch_sides_uuid(
-                    &id,
-                    &uuid,
-                    crate::ipc::SwitchSidesUuidAction::Consume,
-                )
-                .await
-                {
-                    log::warn!("Ignored untrusted switch_uuid");
-                } else {
-                    lc.write().unwrap().allow_switch_back_once();
-                    send_switch_login_request(lc.clone(), peer, uuid).await;
-                    lc.write().unwrap().password_source = Default::default();
-                    return true;
-                }
-            }
-        }
-        // Incoming-only may connect out solely for a verified switch-back;
-        // never fall through to password login, including on repeated hashes.
-        if config::is_incoming_only() {
-            interface.msgbox("error", "Connection Error", "Incoming only mode", "");
-            let mut misc = Misc::new();
-            misc.set_close_reason(
-                "Connection not allowed in incoming-only mode".to_owned(),
-            );
-            let mut msg = Message::new();
-            msg.set_misc(misc);
-            allow_err!(peer.send(&msg).await);
-            return false;
-        }
+    if config::is_incoming_only() {
+        interface.msgbox("error", "Connection Error", "Incoming only mode", "");
+        return false;
     }
     // last password
     let mut password = lc.read().unwrap().password.clone();
@@ -4906,26 +4747,6 @@ pub async fn handle_login_from_ui(
         peer,
     )
     .await
-}
-
-async fn send_switch_login_request(
-    lc: Arc<RwLock<LoginConfigHandler>>,
-    peer: &mut Stream,
-    uuid: Uuid,
-) {
-    let mut msg_out = Message::new();
-    msg_out.set_switch_sides_response(SwitchSidesResponse {
-        uuid: Bytes::from(uuid.as_bytes().to_vec()),
-        lr: hbb_common::protobuf::MessageField::some(
-            lc.read()
-                .unwrap()
-                .create_login_msg("".to_owned(), "".to_owned(), vec![])
-                .login_request()
-                .to_owned(),
-        ),
-        ..Default::default()
-    });
-    allow_err!(peer.send(&msg_out).await);
 }
 
 /// Interface for client to send data and commands.
@@ -5458,6 +5279,49 @@ pub mod peer_online {
     mod tests {
         use crate::client::Client;
         use hbb_common::rendezvous_proto::IceCandidate;
+
+        #[cfg(feature = "flutter")]
+        #[tokio::test]
+        async fn connects_only_from_team_and_only_to_a_number() {
+            use crate::client::{ConnType, Interface};
+            type Session = crate::ui_session_interface::Session<crate::flutter::FlutterHandler>;
+            let connect = |id: &'static str| async move {
+                let session = Session::default();
+                session.get_lch().write().unwrap().initialize(
+                    id.to_owned(),
+                    ConnType::DEFAULT_CONN,
+                    None,
+                    false,
+                    None,
+                    None,
+                    None,
+                    "",
+                );
+                let peer = session.get_id();
+                match Client::start(&peer, "", "", ConnType::DEFAULT_CONN, session).await {
+                    Ok(_) => panic!("connected to {id}"),
+                    Err(err) => err.to_string(),
+                }
+            };
+            for id in [
+                "127.0.0.1",
+                "127.0.0.1:21118",
+                "evil.example:21118",
+                "123456789@evil.example?key=x",
+                "123456789@public",
+                "abcdef",
+            ] {
+                let err = connect(id).await;
+                if hbb_common::brand::IS_TEAM {
+                    assert_eq!(err, crate::policy::NOT_A_COMPUTER_ID, "{id}");
+                } else {
+                    assert!(err.contains("does not connect"), "{id}: {err}");
+                }
+            }
+            if hbb_common::brand::IS_SUPPORT {
+                assert!(connect("123456789").await.contains("does not connect"));
+            }
+        }
 
         #[test]
         fn accepts_webrtc_ice_by_session_key_only() {
