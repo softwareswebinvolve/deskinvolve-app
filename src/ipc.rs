@@ -1536,7 +1536,13 @@ pub async fn connect(ms_timeout: u64, postfix: &str) -> ResultType<ConnectionTmp
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let path = Config::ipc_path(postfix);
-        connect_with_path(ms_timeout, &path).await
+        let conn = connect_with_path(ms_timeout, &path).await?;
+        // This window answers for the person here, so it must be ours.
+        #[cfg(windows)]
+        if postfix == "_cm" {
+            ipc_windows::ensure_connection_window(&conn.inner.get_ref())?;
+        }
+        Ok(conn)
     }
 }
 

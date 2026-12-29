@@ -109,24 +109,49 @@ pub(super) async fn connect(path: &str, postfix: &str) -> ResultType<ConnectionC
     Ok(client)
 }
 
-fn ensure_server(client: &ConnectionClient, require_system: bool) -> ResultType<()> {
+/// The connection window shows who is connected and answers "Accept" for the person here. Any
+/// program can create its pipe first, so the other end must be our own program in our session.
+/// Unlike [`ensure_server`], it may have fewer rights than we have: it runs as the signed-in user.
+pub(super) fn ensure_connection_window(client: &ConnectionClient) -> ResultType<()> {
     let pipe = HANDLE(client.as_raw_handle());
+    ensure_own_program_in_session(pipe, server_pid(pipe)?).map_err(|error| {
+        hbb_common::throttled_log!(
+            AUTH_LOG_INTERVAL,
+            warn,
+            "Rejected a connection window that is not ours: {}",
+            error
+        );
+        error
+    })
+}
+
+fn server_pid(pipe: HANDLE) -> ResultType<u32> {
     let mut pid = 0;
     unsafe { GetNamedPipeServerProcessId(pipe, &mut pid) }
         .context("Failed to resolve IPC server process")?;
     if pid == 0 {
         bail!("IPC server process is unavailable");
     }
-    if ensure_pipe_security(pipe, require_system)? {
-        return Ok(());
-    }
+    Ok(pid)
+}
+
+fn ensure_own_program_in_session(pipe: HANDLE, pid: u32) -> ResultType<()> {
     let mut session = 0;
     unsafe { GetNamedPipeServerSessionId(pipe, &mut session) }
         .context("Failed to resolve IPC server session")?;
     if platform::get_current_process_session_id() != Some(session) {
         bail!("IPC server belongs to a different session");
     }
-    super::ipc_auth::ensure_peer_executable_matches_current_by_pid_opt(Some(pid), "")?;
+    super::ipc_auth::ensure_peer_executable_matches_current_by_pid_opt(Some(pid), "")
+}
+
+fn ensure_server(client: &ConnectionClient, require_system: bool) -> ResultType<()> {
+    let pipe = HANDLE(client.as_raw_handle());
+    let pid = server_pid(pipe)?;
+    if ensure_pipe_security(pipe, require_system)? {
+        return Ok(());
+    }
+    ensure_own_program_in_session(pipe, pid)?;
     if platform::is_elevated(None)? && !platform::is_elevated(Some(pid))? {
         bail!("IPC server is less privileged than the client");
     }

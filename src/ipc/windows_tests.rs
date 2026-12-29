@@ -135,3 +135,40 @@ async fn windows_ipc_allows_client_communication() {
     .await
     .expect("Windows IPC client communication test timed out");
 }
+
+#[tokio::test]
+async fn connection_window_must_be_our_own_program() {
+    let (path, _incoming) = listener(SecurityAttributes::empty());
+    let own = Endpoint::connect(&path).await.unwrap();
+    super::ensure_connection_window(&own).expect("our own program was refused");
+
+    // Another program of the same user in the same session creates the pipe first.
+    let name = format!("deskinvolve-test-cm-{}", std::process::id());
+    let script = format!(
+        "$p = New-Object IO.Pipes.NamedPipeServerStream '{name}'; $p.WaitForConnection(); \
+         Start-Sleep 20"
+    );
+    let mut other = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-Command", &script])
+        .spawn()
+        .unwrap();
+    let path = format!(r"\\.\pipe\{name}");
+    let mut client = None;
+    for _ in 0..100 {
+        if let Ok(connected) = Endpoint::connect(&path).await {
+            client = Some(connected);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let result = client.map(|client| super::ensure_connection_window(&client));
+    other.kill().ok();
+    other.wait().ok();
+    let error = result
+        .expect("the other program made no pipe")
+        .expect_err("a window of another program was trusted");
+    assert!(
+        error.to_string().contains("executable"),
+        "refused for another reason: {error}"
+    );
+}
