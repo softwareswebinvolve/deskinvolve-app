@@ -6,10 +6,7 @@ use std::{
     time::Duration,
 };
 
-lazy_static::lazy_static! {
-    /// What happened before this process began is unknown, so its start counts as a click.
-    static ref LAST_CLICK: AtomicI64 = AtomicI64::new(now_ms());
-}
+static LAST_CLICK: AtomicI64 = AtomicI64::new(0);
 
 /// Time since the computer was started, sleep included.
 pub fn since_boot() -> Duration {
@@ -39,11 +36,6 @@ pub fn now_ms() -> i64 {
     since_boot().as_millis() as i64
 }
 
-/// At the start of the process that carries out callers' clicks.
-pub fn start() {
-    lazy_static::initialize(&LAST_CLICK);
-}
-
 /// A caller clicked or pressed a key just now, or a session has just ended.
 pub fn clicked() {
     clicked_at(now_ms());
@@ -54,10 +46,26 @@ pub fn clicked_at(ms: i64) {
     LAST_CLICK.fetch_max(ms, Ordering::SeqCst);
 }
 
-/// The answer to `ipc::Data::ClickTime`: milliseconds since the last click.
+/// The answer to `ipc::Data::ClickTime`: milliseconds since the last click. Another server process
+/// that still runs may click at any time.
 pub fn since_last_click() -> i64 {
     let last = LAST_CLICK.load(Ordering::SeqCst);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let last = last.max(crate::other_servers::last().unwrap_or(0));
     now_ms().saturating_sub(last).max(0)
+}
+
+/// The same for the main window, which may ask right after the start: first waits until it is known
+/// whether another server runs, about a second at most.
+pub async fn since_last_click_when_known() -> i64 {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    for _ in 0..75 {
+        if crate::other_servers::settled() {
+            break;
+        }
+        hbb_common::sleep(0.02).await;
+    }
+    since_last_click()
 }
 
 #[cfg(test)]
@@ -66,11 +74,8 @@ mod tests {
 
     // One test, because the last click is shared by the whole process.
     #[test]
-    fn the_start_counts_as_a_click_and_older_ones_change_nothing() {
+    fn an_older_click_changes_nothing() {
         let before = now_ms();
-        start();
-        let last = LAST_CLICK.load(Ordering::SeqCst);
-        assert!(last > 0 && last <= now_ms());
         clicked();
         let first = LAST_CLICK.load(Ordering::SeqCst);
         assert!(first >= before);

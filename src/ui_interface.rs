@@ -667,7 +667,8 @@ fn nobody_connected() -> bool {
         match *known {
             Some((when, runs)) if when.elapsed().as_millis() < 1000 => runs,
             _ => {
-                let runs = other_server_runs();
+                // A server process that does not listen (any more) can still have a caller.
+                let runs = crate::other_servers::find().map_or(true, |found| !found.is_empty());
                 *known = Some((std::time::Instant::now(), runs));
                 runs
             }
@@ -675,47 +676,8 @@ fn nobody_connected() -> bool {
     })
 }
 
-/// A server process that does not listen (any more) can still have a caller.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn other_server_runs() -> bool {
-    use hbb_common::sysinfo::{ProcessStatus, System};
-    let Ok(own) = std::env::current_exe().and_then(|path| path.canonicalize()) else {
-        return true;
-    };
-    let mut sys = System::new();
-    sys.refresh_processes();
-    let me = std::process::id();
-    let runs = sys.processes().values().any(|process| {
-        if process.pid().as_u32() == me || process.status() == ProcessStatus::Zombie {
-            return false;
-        }
-        let path = process.exe();
-        let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
-        may_serve(&own, &path, process.name(), process.cmd())
-    });
-    runs
-}
-
-/// Our own program as `--server`, or as a window, which can be the server as well. `cmd` is empty
-/// when the system does not show it to us.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn may_serve(own: &std::path::Path, path: &std::path::Path, name: &str, cmd: &[String]) -> bool {
-    let own_name = own.file_name().unwrap_or_default().to_string_lossy();
-    let name = path
-        .file_name()
-        .map_or_else(|| name.into(), |name| name.to_string_lossy());
-    if !name.eq_ignore_ascii_case(&own_name) {
-        return false;
-    }
-    match cmd.get(1) {
-        Some(arg) if arg.starts_with("--") => arg == "--server",
-        // The downloaded Windows file has the same name as the program that it starts.
-        _ => path == own || path.as_os_str().is_empty(),
-    }
-}
-
 /// Asks the process that carries out callers' clicks and keys how long ago the last one was. The
-/// answer comes to `window_click_answer`.
+/// answer comes to `click_answer`.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn ask_click_time() -> i64 {
     let number = crate::ui_cm_interface::new_click_question(None);
@@ -833,51 +795,6 @@ mod click_question_tests {
         let start = std::time::Instant::now();
         assert!(person_pressed("test"));
         assert!(start.elapsed().as_millis() < 2_000, "{:?}", start.elapsed());
-    }
-
-    #[test]
-    fn which_processes_may_serve() {
-        use std::path::Path;
-        let own = Path::new("/a/Support");
-        let serves = |path: &str, name: &str, cmd: &[&str]| {
-            let cmd: Vec<_> = cmd.iter().map(|arg| arg.to_string()).collect();
-            may_serve(own, Path::new(path), name, &cmd)
-        };
-        assert!(serves("/a/Support", "Support", &["x", "--server"]));
-        assert!(serves("/installed/support", "Support", &["x", "--server"]));
-        assert!(serves("/a/Support", "Support", &["x"]), "a window");
-        assert!(serves("", "Support", &[]), "hidden from us");
-        for arg in ["--tray", "--service", "--cm", "--install"] {
-            assert!(!serves("/a/Support", "Support", &["x", arg]));
-        }
-        assert!(!serves("/downloads/Support", "Support", &["x"]));
-        assert!(!serves("/a/Other", "Other", &["x", "--server"]));
-    }
-
-    const STAY: &str = "DESKINVOLVE_TEST_STAY";
-
-    #[test]
-    fn stays_when_started_by_the_next_test() {
-        if std::env::var(STAY).is_ok() {
-            std::thread::sleep(std::time::Duration::from_secs(20));
-        }
-    }
-
-    #[test]
-    fn another_process_of_this_program_is_found() {
-        assert!(!other_server_runs());
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .arg("stays_when_started_by_the_next_test")
-            .env(STAY, "1")
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        let found = other_server_runs();
-        child.kill().unwrap();
-        child.wait().unwrap();
-        assert!(found);
-        assert!(!other_server_runs());
     }
 
     #[test]

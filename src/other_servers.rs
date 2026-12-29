@@ -1,0 +1,300 @@
+//! Other processes of this app that can carry out a caller's clicks. Normally there is none when a
+//! server starts, and then its start says nothing about callers. But a second one can start while
+//! the first still has a caller, for example when the first one's socket was deleted.
+
+use hbb_common::sysinfo::{ProcessStatus, System};
+use std::{path::Path, sync::Mutex, time::Duration};
+
+/// An old process that is just ending gets this long.
+const ENDING: i64 = 1_000;
+
+/// What runs beside this process, or `None` when that cannot be found out.
+pub fn find() -> Option<Vec<u32>> {
+    let own = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let mut sys = System::new();
+    sys.refresh_processes();
+    let me = std::process::id();
+    // This process is always there, so without it the list is not to be trusted.
+    let _own_user = sys
+        .processes()
+        .values()
+        .find(|process| process.pid().as_u32() == me)?
+        .user_id();
+    // A server of the installed service does not count windows: they talk to it.
+    let windows_serve = !crate::is_server();
+    let found = sys.processes().values().filter(|process| {
+        if process.pid().as_u32() == me || process.status() == ProcessStatus::Zombie {
+            return false;
+        }
+        // On a Mac each logged-in person has a server for their own screen.
+        #[cfg(target_os = "macos")]
+        if process.user_id().is_some() && process.user_id() != _own_user {
+            return false;
+        }
+        let path = process.exe();
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+        may_serve(&own, &path, process.name(), process.cmd(), windows_serve)
+    });
+    Some(found.map(|process| process.pid().as_u32()).collect())
+}
+
+/// Our own program as `--server`, or as a window that can be the server as well. `cmd` is empty when
+/// the system does not show it to us.
+fn may_serve(own: &Path, path: &Path, name: &str, cmd: &[String], windows_serve: bool) -> bool {
+    let own_name = own.file_name().unwrap_or_default().to_string_lossy();
+    let name = path
+        .file_name()
+        .map_or_else(|| name.into(), |name| name.to_string_lossy());
+    if !name.eq_ignore_ascii_case(&own_name) {
+        return false;
+    }
+    // The downloaded Windows file has the same name as the program that it starts.
+    let same = path == own || path.as_os_str().is_empty();
+    match cmd.get(1).map(|arg| arg.as_str()) {
+        Some("--server") => true,
+        Some("--elevate" | "--run-as-system" | "--quick_support" | "--noinstall") => {
+            same && windows_serve
+        }
+        Some(arg) if arg.starts_with("--") => false,
+        // Hidden from us, so it can be anything.
+        None if cmd.is_empty() => same,
+        _ => same && windows_serve,
+    }
+}
+
+/// What a server process found out about the others since its own start.
+#[derive(Default)]
+struct Others {
+    started: Option<i64>,
+    /// Enough is known to answer.
+    settled: bool,
+    /// Processes and when they were last there, and `None` for a search that failed.
+    seen: Vec<(Option<u32>, i64)>,
+}
+
+impl Others {
+    fn start(&mut self, now: i64) {
+        *self = Self {
+            started: Some(now),
+            ..Default::default()
+        };
+    }
+
+    /// Returns whether to go on looking.
+    fn searched(&mut self, now: i64, found: Option<Vec<u32>>) -> bool {
+        let ending = now - self.started.unwrap_or(now) < ENDING;
+        match found {
+            Some(found) if found.is_empty() => {
+                self.settled = true;
+                return false;
+            }
+            _ if ending => return true,
+            Some(found) => {
+                for pid in found {
+                    self.seen.retain(|(seen, _)| *seen != Some(pid));
+                    self.seen.push((Some(pid), now));
+                }
+            }
+            // One search that fails after others is no reason to stop looking.
+            None => {
+                let again = !self.seen.is_empty();
+                self.seen.iter_mut().for_each(|(_, last)| *last = now);
+                if !again {
+                    self.seen.push((None, now));
+                }
+                self.settled = true;
+                return again;
+            }
+        }
+        self.settled = true;
+        true
+    }
+
+    /// When one of them could last have carried out a click.
+    fn last(&self, now: i64) -> Option<i64> {
+        if self.started.is_some() && !self.settled {
+            return Some(now);
+        }
+        self.seen.iter().map(|(_, last)| *last).max()
+    }
+}
+
+lazy_static::lazy_static! {
+    static ref OTHERS: Mutex<Others> = Default::default();
+}
+
+/// At the start of a server process. Goes on as long as another one lives.
+pub fn watch() {
+    OTHERS.lock().unwrap().start(crate::click_clock::now_ms());
+    std::thread::spawn(|| loop {
+        let found = find();
+        let settled = {
+            let mut others = OTHERS.lock().unwrap();
+            if !others.searched(crate::click_clock::now_ms(), found) {
+                return;
+            }
+            others.settled
+        };
+        std::thread::sleep(Duration::from_millis(if settled { 1_000 } else { 100 }));
+    });
+}
+
+pub fn settled() -> bool {
+    let others = OTHERS.lock().unwrap();
+    others.started.is_none() || others.settled
+}
+
+pub fn last() -> Option<i64> {
+    let now = crate::click_clock::now_ms();
+    OTHERS.lock().unwrap().last(now)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn started() -> Others {
+        let mut others = Others::default();
+        others.start(10_000);
+        assert_eq!(others.last(10_020), Some(10_020), "not known yet");
+        others
+    }
+
+    #[test]
+    fn a_normal_start_is_no_click() {
+        let mut others = started();
+        assert!(!others.searched(10_050, Some(vec![])));
+        assert!(others.settled);
+        assert_eq!(others.last(10_051), None);
+    }
+
+    #[test]
+    fn an_old_process_that_is_just_ending_is_waited_for() {
+        let mut others = started();
+        assert!(others.searched(10_050, Some(vec![7])));
+        assert!(others.searched(10_600, Some(vec![7])));
+        assert!(!others.settled, "the window waits for the answer");
+        assert!(!others.searched(10_900, Some(vec![])));
+        assert_eq!(others.last(10_901), None);
+    }
+
+    #[test]
+    fn a_second_server_counts_as_long_as_it_lives() {
+        let mut others = started();
+        assert!(others.searched(10_050, Some(vec![7])));
+        for now in [11_000, 12_000, 60_000] {
+            assert!(others.searched(now, Some(vec![7])));
+            assert!(others.settled);
+            assert_eq!(others.last(now + 900), Some(now));
+        }
+        assert!(!others.searched(61_000, Some(vec![])));
+        assert_eq!(others.last(61_000), Some(60_000), "then 5 seconds more");
+    }
+
+    #[test]
+    fn a_search_that_fails_counts_as_a_click_once() {
+        let mut others = started();
+        assert!(others.searched(10_050, None), "tried again");
+        assert!(!others.searched(11_000, None));
+        assert_eq!(others.last(90_000), Some(11_000));
+        // It worked before, so the other one may still be there.
+        let mut others = started();
+        assert!(others.searched(11_000, Some(vec![7])));
+        assert!(others.searched(12_000, None));
+        assert_eq!(others.last(12_500), Some(12_000));
+        assert!(!others.searched(13_000, Some(vec![])));
+    }
+
+    #[test]
+    fn which_processes_may_serve() {
+        let own = Path::new("/a/Support");
+        let serves = |path: &str, cmd: &[&str], windows_serve| {
+            let cmd: Vec<_> = cmd.iter().map(|arg| arg.to_string()).collect();
+            let name = path.rsplit('/').next().filter(|name| !name.is_empty());
+            let name = name.unwrap_or("Support");
+            may_serve(own, Path::new(path), name, &cmd, windows_serve)
+        };
+        for windows_serve in [true, false] {
+            assert!(serves("/a/Support", &["x", "--server"], windows_serve));
+            assert!(serves(
+                "/installed/support",
+                &["x", "--server"],
+                windows_serve
+            ));
+            assert!(serves("", &[], windows_serve), "hidden from us");
+            for arg in ["--tray", "--service", "--cm", "--install", "--no-server"] {
+                assert!(!serves("/a/Support", &["x", arg], windows_serve));
+            }
+            assert!(!serves("/downloads/Support", &["x"], windows_serve));
+            assert!(!serves("/a/Other", &["x", "--server"], windows_serve));
+        }
+        for window in [&["x"][..], &["x", "--elevate"], &["x", "--run-as-system"]] {
+            assert!(serves("/a/Support", window, true));
+            assert!(
+                !serves("/a/Support", window, false),
+                "the installed service"
+            );
+        }
+    }
+
+    const STAY: &str = "DESKINVOLVE_TEST_STAY";
+
+    #[test]
+    fn stays_when_started_by_the_next_test() {
+        if std::env::var(STAY).is_ok() {
+            std::thread::sleep(Duration::from_secs(20));
+        }
+    }
+
+    /// With real processes, as the server does it.
+    #[test]
+    fn a_real_start_alone_and_beside_another_process() {
+        let wait = || {
+            let start = std::time::Instant::now();
+            while !settled() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            start.elapsed().as_millis()
+        };
+        let second = || {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("stays_when_started_by_the_next_test")
+                .env(STAY, "1")
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        watch();
+        assert!(wait() < 900);
+        assert_eq!(last(), None, "alone");
+
+        // It ends while we wait.
+        let mut child = second();
+        std::thread::sleep(Duration::from_millis(300));
+        let pid = child.id();
+        assert_eq!(find(), Some(vec![pid]));
+        watch();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!settled());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(wait() < 900);
+        assert_eq!(last(), None, "it was just ending");
+
+        // It lives on.
+        let mut child = second();
+        std::thread::sleep(Duration::from_millis(300));
+        watch();
+        assert!(wait() >= 900);
+        std::thread::sleep(Duration::from_millis(1_500));
+        let ago = crate::click_clock::since_last_click();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(ago < 1_500, "{ago}");
+        std::thread::sleep(Duration::from_millis(2_500));
+        assert!(crate::click_clock::since_last_click() > ago);
+        assert_eq!(find(), Some(vec![]));
+        // Nothing of this for the other tests.
+        *OTHERS.lock().unwrap() = Others::default();
+    }
+}

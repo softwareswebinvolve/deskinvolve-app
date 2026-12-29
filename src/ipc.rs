@@ -875,7 +875,7 @@ async fn handle(data: Data, stream: &mut Connection) {
             allow_err!(stream.send(&Data::SystemInfo(Some(info))).await);
         }
         Data::ClickTime(question, _) => {
-            let since = crate::click_clock::since_last_click();
+            let since = crate::click_clock::since_last_click_when_known().await;
             allow_err!(stream.send(&Data::ClickTime(question, since)).await);
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
