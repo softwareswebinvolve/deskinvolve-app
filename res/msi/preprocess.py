@@ -252,7 +252,7 @@ def gen_pre_vars(args, dist_dir):
             f'{indent}<?define Product="{args.app_name}" ?>\n',
             f'{indent}<?define Description="{args.app_name} Installer" ?>\n',
             f'{indent}<?define ProductLower="{args.app_name.lower()}" ?>\n',
-            f'{indent}<?define HasPrinter="{"no" if args.conn_type == "outgoing" else "yes"}" ?>\n',
+            f'{indent}<?define HasPrinter="{"no" if args.conn_type else "yes"}" ?>\n',
             f'{indent}<?define RegisterLinks="{"no" if args.conn_type == "incoming" else "yes"}" ?>\n',
             f'{indent}<?define RegKeyRoot=".$(var.ProductLower)" ?>\n',
             f'{indent}<?define RegKeyInstall="$(var.RegKeyRoot)\\Install" ?>\n',
