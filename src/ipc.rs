@@ -2489,7 +2489,6 @@ mod test {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     use super::*;
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn one_way_password_refresh_reports_listener_disconnect() {
         const TIMEOUT_MS: u64 = 1_000;
