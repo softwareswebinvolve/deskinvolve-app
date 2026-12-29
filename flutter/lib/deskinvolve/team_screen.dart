@@ -68,14 +68,31 @@ class _TeamScreenState extends State<TeamScreen> with WindowListener {
 
   List<RecentComputer> _recent() => gFFI.recentPeersModel.peers
       .where((peer) => typedComputerId(peer.id) != null)
-      .map((peer) => RecentComputer(
-          id: peer.id, name: _name(peer), online: peer.online))
+      .map(
+        (peer) =>
+            RecentComputer(id: peer.id, name: _name(peer), online: peer.online),
+      )
       .toList();
 
-  static String _name(Peer peer) =>
-      [peer.alias, peer.hostname, peer.username].firstWhere(
-          (name) => name.trim().isNotEmpty,
-          orElse: () => '');
+  static String _name(Peer peer) => [
+        peer.alias,
+        peer.hostname,
+        peer.username,
+      ].firstWhere((name) => name.trim().isNotEmpty, orElse: () => '');
+
+  Future<void> _remove(RecentComputer computer) async {
+    final yes = await showOurDialog<bool>(
+      context,
+      currentWords(),
+      (context) => RemoveView(
+        name: computer.name.isEmpty ? Look.grouped(computer.id) : computer.name,
+        onAnswer: (yes) => Navigator.of(context).pop(yes),
+      ),
+    );
+    if (yes != true) return;
+    await bind.mainRemovePeer(id: computer.id);
+    await bind.mainLoadRecentPeers();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -84,58 +101,78 @@ class _TeamScreenState extends State<TeamScreen> with WindowListener {
       words: words,
       child: AnimatedBuilder(
         animation: gFFI.recentPeersModel,
-        builder: (_, __) => Obx(() => TeamHomeView(
-              recent: _recent(),
-              quality: Quality.fromImageQuality(
-                  bind.mainGetUserDefaultOption(key: 'image_quality')),
-              staffName: bind.mainGetLocalOption(key: _staffName),
-              hindi: words.hindi,
-              updateReady: stateGlobal.updateUrl.value.isNotEmpty,
-              needsPermission: _allowed.values.contains(false),
-              onConnect: (id) => connect(context, id),
-              onFiles: (id) => connect(context, id, isFileTransfer: true),
-              onForget: (id) async {
-                await bind.mainRemovePeer(id: id);
-                await bind.mainLoadRecentPeers();
-              },
-              onQuality: (quality) async {
-                for (final option in quality.options.entries) {
-                  await bind.mainSetUserDefaultOption(
-                      key: option.key, value: option.value);
-                }
-                if (mounted) setState(() {});
-              },
-              onStaffName: (name) =>
-                  bind.mainSetLocalOption(key: _staffName, value: name),
-              onLanguage: (hindi) async {
-                await chooseLanguage(hindi);
-                if (mounted) setState(() {});
-              },
-              onFixPermission: () =>
-                  showMacPermissions(context, support: false),
-              onAbout: () => showAbout(context),
-              onUpdate: () => openUrl(stateGlobal.updateUrl.value),
-            )),
+        builder: (_, __) => Obx(
+          () => TeamHomeView(
+            recent: _recent(),
+            quality: Quality.fromImageQuality(
+              bind.mainGetUserDefaultOption(key: 'image_quality'),
+            ),
+            staffName: bind.mainGetLocalOption(key: _staffName),
+            hindi: words.hindi,
+            updateReady: stateGlobal.updateUrl.value.isNotEmpty,
+            needsPermission: _allowed.values.contains(false),
+            onConnect: (id) => connect(context, id),
+            onFiles: (id) => connect(context, id, isFileTransfer: true),
+            onRemove: _remove,
+            nameAllowed: nameAllowed,
+            onQuality: (quality) async {
+              for (final option in quality.options.entries) {
+                await bind.mainSetUserDefaultOption(
+                  key: option.key,
+                  value: option.value,
+                );
+              }
+              if (mounted) setState(() {});
+            },
+            onStaffName: (name) =>
+                bind.mainSetLocalOption(key: _staffName, value: name),
+            onLanguage: (hindi) async {
+              await chooseLanguage(hindi);
+              if (mounted) setState(() {});
+            },
+            onFixPermission: () => showMacPermissions(context, support: false),
+            onAbout: () => showAbout(context),
+            onUpdate: () => openUrl(stateGlobal.updateUrl.value),
+          ),
+        ),
       ),
     );
   }
 }
 
+/// The same rule the other computer applies (`src/policy.rs`).
+bool nameAllowed(String name) =>
+    bind.mainGetCommonSync(key: 'name-allowed:$name') == 'true';
+
 var _asking = false;
 
-/// For links: nothing happens until the person using this app presses Connect.
+/// For links: nothing happens until the person using this app chooses how to connect. A
+/// password never comes from the link; it is typed in the session window.
 Future<void> askToConnect(String id) async {
   final context = globalKey.currentContext;
   if (context == null || _asking) return;
   _asking = true;
   try {
-    final yes = await showOurDialog<bool>(
-        context,
-        currentWords(),
-        (context) => AskToConnectView(
-            id: id, onAnswer: (yes) => Navigator.of(context).pop(yes)));
-    if (yes == true) {
+    final answer = await showOurDialog<LinkAnswer>(
+      context,
+      currentWords(),
+      (context) => AskToConnectView(
+        id: id,
+        name: bind.mainGetLocalOption(key: _staffName),
+        nameAllowed: nameAllowed,
+        onAnswer: (answer, name) async {
+          if (answer != LinkAnswer.cancel) {
+            await bind.mainSetLocalOption(key: _staffName, value: name);
+          }
+          if (context.mounted) Navigator.of(context).pop(answer);
+        },
+      ),
+    );
+    if (answer == LinkAnswer.askThem) {
       connect(context, id, loginMethod: 'request-approval');
+    } else if (answer == LinkAnswer.password) {
+      await askPasswordFirst();
+      connect(context, id);
     }
   } finally {
     _asking = false;

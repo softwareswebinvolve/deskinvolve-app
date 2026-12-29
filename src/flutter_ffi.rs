@@ -2815,14 +2815,14 @@ fn deskinvolve_common(key: &str) -> String {
         // Makes a new random password, stores it and returns it this one time. It is never
         // logged and never sent anywhere. Empty when it could not be stored.
         "new-permanent-password" if brand::IS_SUPPORT => {
-            let password = brand::generate_permanent_password();
-            if ui_interface::set_permanent_password_with_result(password.clone()) {
-                password
-            } else {
-                "".to_owned()
-            }
+            crate::ipc::new_permanent_password().unwrap_or_default()
         }
-        _ => "".to_owned(),
+        _ => match key.strip_prefix("name-allowed:") {
+            Some(name) => crate::policy::caller_name(name)
+                .map_or(false, |name| !name.is_empty())
+                .to_string(),
+            None => "".to_owned(),
+        },
     }
 }
 
@@ -2843,6 +2843,7 @@ pub fn main_get_common_sync(key: String) -> SyncReturn<String> {
 pub fn main_set_common(_key: String, _value: String) {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     match _key.as_str() {
+        "connection-window-shown" => return crate::ui_cm_interface::window_shown(),
         "help-request-start" => return crate::help_request::start(&_value),
         "help-request-cancel" => {
             return crate::help_request::cancel(std::time::Duration::from_secs(3))
@@ -2905,15 +2906,7 @@ pub fn main_set_common(_key: String, _value: String) {
     }
 }
 
-pub fn session_set_common(session_id: SessionID, key: String, value: String) {
-    if let Some(s) = sessions::get_session_by_session_id(&session_id) {
-        if key == "continue-insecure-connection"
-        {
-            s.continue_insecure_connection(value == "Y");
-            return;
-        }
-    }
-}
+pub fn session_set_common(_session_id: SessionID, _key: String, _value: String) {}
 
 pub fn session_get_common_sync(
     session_id: SessionID,

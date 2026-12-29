@@ -125,6 +125,9 @@ fn main() {
     if target_os == "macos" {
         #[cfg(target_os = "macos")]
         build_mac();
+        // Otherwise the app remembers the library's place on the computer that built it and loads
+        // it from there instead of from its own folder.
+        println!("cargo:rustc-cdylib-link-arg=-Wl,-install_name,@rpath/liblibrustdesk.dylib");
         println!("cargo:rustc-link-lib=framework=ApplicationServices");
     }
     if target_os == "android" {

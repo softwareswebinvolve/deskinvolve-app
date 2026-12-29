@@ -22,8 +22,15 @@ use std::{
     time::Duration,
 };
 
-/// The server forgets a request 10 minutes after its last heartbeat.
-const HEARTBEAT: Duration = Duration::from_secs(60);
+/// How often to look whether someone took the request: quickly while the person watches, then
+/// slower. The server allows 60 calls in 5 minutes and forgets a request after 10 minutes.
+const HEARTBEAT: Duration = Duration::from_secs(10);
+const LATER: Duration = Duration::from_secs(30);
+const QUICK_BEATS: u32 = 60;
+/// After "too many calls" (429).
+const PAUSE: Duration = Duration::from_secs(60);
+/// Someone took the request but no question appeared.
+const CONNECT_LIMIT: Duration = Duration::from_secs(120);
 /// After a failed heartbeat, for example while the network is away.
 const RETRY: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -40,6 +47,8 @@ pub enum State {
     Waiting,
     /// Someone from the team took the request.
     Connecting,
+    /// They took it, but did not connect in time.
+    Missed,
     /// Nobody took it in time, or the team closed it.
     Ended,
     /// The site cannot be reached: the ID and password are the way to get help.
@@ -90,6 +99,17 @@ pub fn state() -> State {
     RUNNING.lock().unwrap().state
 }
 
+/// Our website, always over https. Debug builds can use a copy on this computer instead, so that
+/// tests never reach the real waiting list; release builds do not contain that code.
+fn website() -> (String, bool) {
+    #[cfg(debug_assertions)]
+    if let Ok(port) = std::env::var("DESKINVOLVE_LOCAL_WEBSITE_PORT") {
+        let port: u16 = port.parse().unwrap_or(0);
+        return (format!("http://127.0.0.1:{port}"), false);
+    }
+    (WEBSITE.to_owned(), true)
+}
+
 /// Called by the button and by nothing else.
 pub fn start(name: &str) {
     if !IS_SUPPORT {
@@ -113,14 +133,24 @@ pub fn start(name: &str) {
                 running.state = state;
             }
         };
-        let (end, done) = Api::new(WEBSITE, true).map_or((State::Offline, None), |api| {
-            ask_and_wait(&api, &Config::get_id(), name, &set, |wait| {
+        let (website, https_only) = website();
+        let (end, done) = Api::new(&website, https_only).map_or((State::Offline, None), |api| {
+            let stopped = |wait| {
                 match stopped.recv_timeout(wait) {
                     Err(RecvTimeoutError::Timeout) => None,
                     Ok(done) => Some(Some(done)),
                     Err(RecvTimeoutError::Disconnected) => Some(None),
                 }
-            })
+            };
+            let (end, done) = ask_and_wait(&api, &Config::get_id(), name, &set, stopped);
+            if end != State::Connecting {
+                return (end, done);
+            }
+            set(end);
+            match stopped(CONNECT_LIMIT) {
+                Some(done) => (State::Idle, done),
+                None => (State::Missed, None),
+            }
         });
         let mut running = RUNNING.lock().unwrap();
         if running.number == number {
@@ -165,16 +195,20 @@ fn ask_and_wait(
     };
     set(State::Waiting);
     let mut wait = HEARTBEAT;
+    let mut beats = 0;
     loop {
+        beats += 1;
+        let next = if beats < QUICK_BEATS { HEARTBEAT } else { LATER };
         if let Some(done) = stopped(wait) {
             api.cancel(&asked);
             return (State::Idle, done);
         }
         wait = match api.heartbeat(&asked) {
             Ok(beat) if beat.status == "handled" => return (State::Connecting, None),
-            Ok(_) => HEARTBEAT,
+            Ok(_) => next,
             Err(Failure::Status(401)) | Err(Failure::Status(404)) => return (State::Ended, None),
-            Err(Failure::Status(_)) => HEARTBEAT,
+            Err(Failure::Status(429)) => PAUSE,
+            Err(Failure::Status(_)) => LATER,
             Err(Failure::Network) => RETRY,
         };
     }
@@ -351,6 +385,26 @@ mod tests {
         assert_eq!(body["deviceId"], "123456789");
         assert!(seen[1].starts_with("POST /api/v1/help-requests/r-1/heartbeat"));
         assert!(seen[1].to_lowercase().contains("authorization: bearer tok_1"));
+    }
+
+    #[test]
+    fn looks_every_ten_seconds_then_slower_and_obeys_too_many_calls() {
+        const WAITING: (&str, &str) = ("200 OK", r#"{"status":"waiting","expiresAt":"x"}"#);
+        let mut answers = vec![CREATED, ("429 Too Many Requests", "{}")];
+        answers.extend(vec![WAITING; QUICK_BEATS as usize]);
+        answers.push(HANDLED);
+        let (base, _) = server(answers);
+        let api = Api::new(&base, false).unwrap();
+        let waits = Mutex::new(vec![]);
+        ask_and_wait(&api, "123456789", "".into(), &|_| {}, |wait| {
+            waits.lock().unwrap().push(wait);
+            None
+        });
+        let waits = waits.into_inner().unwrap();
+        assert_eq!(waits[..3], [HEARTBEAT, PAUSE, HEARTBEAT]);
+        assert_eq!(waits.last(), Some(&LATER));
+        // The server's limit for one request.
+        assert!(300 / HEARTBEAT.as_secs() < 60);
     }
 
     #[test]

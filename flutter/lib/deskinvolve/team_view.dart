@@ -6,8 +6,11 @@ import 'quality.dart';
 import 'words.dart';
 
 class RecentComputer {
-  const RecentComputer(
-      {required this.id, required this.name, required this.online});
+  const RecentComputer({
+    required this.id,
+    required this.name,
+    required this.online,
+  });
 
   final String id;
 
@@ -27,9 +30,10 @@ class TeamHomeView extends StatefulWidget {
     required this.needsPermission,
     required this.onConnect,
     required this.onFiles,
-    required this.onForget,
+    required this.onRemove,
     required this.onQuality,
     required this.onStaffName,
+    required this.nameAllowed,
     required this.onLanguage,
     required this.onFixPermission,
     required this.onAbout,
@@ -46,9 +50,14 @@ class TeamHomeView extends StatefulWidget {
   /// Always called with a checked, digits-only ID.
   final void Function(String id) onConnect;
   final void Function(String id) onFiles;
-  final void Function(String id) onForget;
+
+  /// Asks before it removes anything.
+  final void Function(RecentComputer computer) onRemove;
   final ValueChanged<Quality> onQuality;
   final ValueChanged<String> onStaffName;
+
+  /// The other computer refuses some names; better to say so here.
+  final bool Function(String name) nameAllowed;
   final ValueChanged<bool> onLanguage;
   final VoidCallback onFixPermission;
   final VoidCallback onAbout;
@@ -61,19 +70,39 @@ class TeamHomeView extends StatefulWidget {
 class _TeamHomeViewState extends State<TeamHomeView> {
   final _id = TextEditingController();
   late final _staffName = TextEditingController(text: widget.staffName);
+  final _nameFocus = FocusNode();
   var _wrong = false;
+  String? _nameProblem;
 
   @override
   void dispose() {
     _id.dispose();
     _staffName.dispose();
+    _nameFocus.dispose();
     super.dispose();
+  }
+
+  /// Nobody connects without a name: it is what the other person sees before Accept.
+  void _withName(VoidCallback go) {
+    final words = Words.of(context);
+    final name = _staffName.text.trim();
+    final problem = name.isEmpty
+        ? words.nameFirst
+        : widget.nameAllowed(name)
+            ? null
+            : words.nameNotAllowed;
+    setState(() => _nameProblem = problem);
+    if (problem == null) {
+      go();
+    } else {
+      _nameFocus.requestFocus();
+    }
   }
 
   void _connect() {
     final id = typedComputerId(_id.text);
     setState(() => _wrong = id == null);
-    if (id != null) widget.onConnect(id);
+    if (id != null) _withName(() => widget.onConnect(id));
   }
 
   @override
@@ -91,9 +120,11 @@ class _TeamHomeViewState extends State<TeamHomeView> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Logo(under: 'Team'),
+                  const Logo(),
                   LanguageSwitch(
-                      hindi: widget.hindi, onChanged: widget.onLanguage),
+                    hindi: widget.hindi,
+                    onChanged: widget.onLanguage,
+                  ),
                 ],
               ),
               const SizedBox(height: 16),
@@ -110,25 +141,17 @@ class _TeamHomeViewState extends State<TeamHomeView> {
                     ? Text(words.noRecent, style: Look.small)
                     : ListView.builder(
                         itemCount: widget.recent.length,
-                        itemBuilder: (_, i) => _computer(words, widget.recent[i])),
+                        itemBuilder: (_, i) =>
+                            _computer(words, widget.recent[i]),
+                      ),
               ),
-              Row(children: [
-                Expanded(
-                  child: TextField(
-                    key: const Key('staff-name'),
-                    controller: _staffName,
-                    maxLength: 60,
-                    onChanged: (name) => widget.onStaffName(name.trim()),
-                    decoration: InputDecoration(
-                        labelText: words.staffName,
-                        counterText: '',
-                        labelStyle: Look.small),
-                  ),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: widget.onAbout,
+                  child: Text(words.about),
                 ),
-                const SizedBox(width: 12),
-                TextButton(
-                    onPressed: widget.onAbout, child: Text(words.about)),
-              ]),
+              ),
             ],
           ),
         ),
@@ -140,12 +163,15 @@ class _TeamHomeViewState extends State<TeamHomeView> {
         padding: const EdgeInsets.only(bottom: 12),
         child: Panel(
           color: Look.amberTint,
-          child: Row(children: [
-            Expanded(
+          child: Row(
+            children: [
+              Expanded(
                 child: Text(text,
-                    style: Look.body.copyWith(color: Look.amberText))),
-            TextButton(onPressed: onPressed, child: Text(button)),
-          ]),
+                    style: Look.body.copyWith(color: Look.amberText)),
+              ),
+              TextButton(onPressed: onPressed, child: Text(button)),
+            ],
+          ),
         ),
       );
 
@@ -153,44 +179,72 @@ class _TeamHomeViewState extends State<TeamHomeView> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(words.connectTitle, style: Look.title),
+          Text(words.howItWorks, style: Look.label),
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('staff-name'),
+            controller: _staffName,
+            focusNode: _nameFocus,
+            autofocus: widget.staffName.isEmpty,
+            maxLength: 40,
+            onChanged: (name) {
+              widget.onStaffName(name.trim());
+              if (_nameProblem != null) setState(() => _nameProblem = null);
+            },
+            decoration: InputDecoration(
+              labelText: words.myName,
+              counterText: '',
+              labelStyle: Look.label,
+              errorText: _nameProblem,
+            ),
+          ),
           const SizedBox(height: 10),
-          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Expanded(
-              child: TextField(
-                key: const Key('connect-id'),
-                controller: _id,
-                autofocus: true,
-                autocorrect: false,
-                enableSuggestions: false,
-                onSubmitted: (_) => _connect(),
-                style: const TextStyle(
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: TextField(
+                  key: const Key('connect-id'),
+                  controller: _id,
+                  autofocus: widget.staffName.isNotEmpty,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  onSubmitted: (_) => _connect(),
+                  style: const TextStyle(
                     fontSize: 20,
                     fontWeight: FontWeight.w600,
-                    color: Look.heading),
-                decoration: InputDecoration(
+                    color: Look.heading,
+                  ),
+                  decoration: InputDecoration(
                     hintText: words.idHint,
                     hintStyle: const TextStyle(
-                        fontSize: 15,
-                        color: Look.muted,
-                        fontWeight: FontWeight.w400),
+                      fontSize: 15,
+                      color: Look.muted,
+                      fontWeight: FontWeight.w400,
+                    ),
                     errorText: _wrong ? words.notAnId : null,
-                    errorMaxLines: 2),
+                    errorMaxLines: 2,
+                  ),
+                ),
               ),
-            ),
-            const SizedBox(width: 10),
-            ElevatedButton(
+              const SizedBox(width: 10),
+              ElevatedButton(
                 key: const Key('connect'),
                 onPressed: _connect,
-                child: Text(words.connect)),
-          ]),
+                child: Text(words.connect),
+              ),
+            ],
+          ),
           const SizedBox(height: 14),
-          Row(children: [
-            _choice(Quality.smooth, words.smooth, words.smoothWhy),
-            const SizedBox(width: 8),
-            _choice(Quality.balanced, words.balanced, words.balancedWhy),
-            const SizedBox(width: 8),
-            _choice(Quality.sharp, words.sharp, words.sharpWhy),
-          ]),
+          Row(
+            children: [
+              _choice(Quality.smooth, words.smooth, words.smoothWhy),
+              const SizedBox(width: 8),
+              _choice(Quality.balanced, words.balanced, words.balancedWhy),
+              const SizedBox(width: 8),
+              _choice(Quality.sharp, words.sharp, words.sharpWhy),
+            ],
+          ),
         ],
       );
 
@@ -207,19 +261,31 @@ class _TeamHomeViewState extends State<TeamHomeView> {
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
             decoration: BoxDecoration(
-                color: on ? Look.tint : Colors.white,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                    color: on ? Look.blue : Look.line, width: on ? 2 : 1)),
-            child:
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(name,
+              color: on ? Look.tint : Colors.white,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: on ? Look.blue : Look.line,
+                width: on ? 2 : 1,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  name,
                   style: Look.body.copyWith(
-                      fontWeight: FontWeight.w700,
-                      color: on ? Look.blueHover : Look.heading)),
-              Text(why, style: Look.small, maxLines: 1,
-                  overflow: TextOverflow.ellipsis),
-            ]),
+                    fontWeight: FontWeight.w700,
+                    color: on ? Look.blueHover : Look.heading,
+                  ),
+                ),
+                Text(
+                  why,
+                  style: Look.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -230,47 +296,150 @@ class _TeamHomeViewState extends State<TeamHomeView> {
         key: Key('recent-${computer.id}'),
         padding: const EdgeInsets.symmetric(vertical: 6),
         decoration: const BoxDecoration(
-            border: Border(bottom: BorderSide(color: Look.line))),
-        child: Row(children: [
-          Tooltip(
+          border: Border(bottom: BorderSide(color: Look.line)),
+        ),
+        child: Row(
+          children: [
+            Tooltip(
               message: computer.online ? words.online : words.notOnline,
-              child: Dot(computer.online ? Look.green : Look.line)),
-          const SizedBox(width: 12),
-          Expanded(
-            child:
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(
-                  computer.name.isEmpty
-                      ? Look.grouped(computer.id)
-                      : computer.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Look.body.copyWith(
-                      fontWeight: FontWeight.w600, color: Look.heading)),
-              if (computer.name.isNotEmpty)
-                Text(Look.grouped(computer.id), style: Look.small),
-            ]),
-          ),
-          IconButton(
-              tooltip: words.forget,
-              color: Look.muted,
-              onPressed: () => widget.onForget(computer.id),
-              icon: const Icon(Icons.close, size: 18)),
-          TextButton(
-              onPressed: () => widget.onFiles(computer.id),
-              child: Text(words.files)),
-          OutlinedButton(
-              onPressed: () => widget.onConnect(computer.id),
-              child: Text(words.connect)),
-        ]),
+              child: Dot(computer.online ? Look.green : Look.line),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    computer.name.isEmpty
+                        ? Look.grouped(computer.id)
+                        : computer.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Look.body.copyWith(
+                      fontWeight: FontWeight.w600,
+                      color: Look.heading,
+                    ),
+                  ),
+                  if (computer.name.isNotEmpty)
+                    Text(Look.grouped(computer.id), style: Look.small),
+                ],
+              ),
+            ),
+            TextButton(
+              onPressed: () => _withName(() => widget.onFiles(computer.id)),
+              child: Text(words.files),
+            ),
+            const SizedBox(width: 4),
+            OutlinedButton(
+              onPressed: () => _withName(() => widget.onConnect(computer.id)),
+              child: Text(words.connect),
+            ),
+            const SizedBox(width: 20),
+            TextButton(
+              style: TextButton.styleFrom(foregroundColor: Look.muted),
+              onPressed: () => widget.onRemove(computer),
+              child: Text(words.remove),
+            ),
+          ],
+        ),
       );
 }
 
+enum LinkAnswer { cancel, askThem, password }
+
 /// Shown for every link, so that a web page can never start a connection by itself.
-class AskToConnectView extends StatelessWidget {
-  const AskToConnectView({super.key, required this.id, required this.onAnswer});
+class AskToConnectView extends StatefulWidget {
+  const AskToConnectView({
+    super.key,
+    required this.id,
+    required this.name,
+    required this.nameAllowed,
+    required this.onAnswer,
+  });
 
   final String id;
+
+  /// The name used so far, or empty.
+  final String name;
+  final bool Function(String name) nameAllowed;
+  final void Function(LinkAnswer answer, String name) onAnswer;
+
+  @override
+  State<AskToConnectView> createState() => _AskToConnectViewState();
+}
+
+class _AskToConnectViewState extends State<AskToConnectView> {
+  late final _name = TextEditingController(text: widget.name);
+  String? _problem;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  void _answer(LinkAnswer answer) {
+    final words = Words.of(context);
+    final name = _name.text.trim();
+    setState(
+      () => _problem = name.isEmpty
+          ? words.nameFirst
+          : widget.nameAllowed(name)
+              ? null
+              : words.nameNotAllowed,
+    );
+    if (_problem == null) widget.onAnswer(answer, name);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final words = Words.of(context);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(words.askConnect(Look.grouped(widget.id)), style: Look.title),
+        const SizedBox(height: 8),
+        Text(words.askConnectMore),
+        if (widget.name.isEmpty) ...[
+          const SizedBox(height: 14),
+          TextField(
+            key: const Key('link-name'),
+            controller: _name,
+            maxLength: 40,
+            decoration: InputDecoration(
+              labelText: words.myName,
+              counterText: '',
+              errorText: _problem,
+            ),
+          ),
+        ],
+        const SizedBox(height: 16),
+        ElevatedButton(
+          key: const Key('ask-them'),
+          onPressed: () => _answer(LinkAnswer.askThem),
+          child: Text(words.askThem),
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton(
+          key: const Key('use-password'),
+          onPressed: () => _answer(LinkAnswer.password),
+          child: Text(words.usePassword),
+        ),
+        TextButton(
+          onPressed: () => widget.onAnswer(LinkAnswer.cancel, ''),
+          child: Text(words.cancel),
+        ),
+      ],
+    );
+  }
+}
+
+/// Asked before a computer leaves the list.
+class RemoveView extends StatelessWidget {
+  const RemoveView({super.key, required this.name, required this.onAnswer});
+
+  final String name;
   final ValueChanged<bool> onAnswer;
 
   @override
@@ -280,22 +449,28 @@ class AskToConnectView extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(words.askConnect(Look.grouped(id)), style: Look.title),
+        Text(words.removeAsk(name), style: Look.title),
         const SizedBox(height: 8),
-        Text(words.askConnectMore),
+        Text(words.removeMore),
         const SizedBox(height: 16),
-        Row(children: [
-          Expanded(
+        Row(
+          children: [
+            Expanded(
               child: OutlinedButton(
-                  onPressed: () => onAnswer(false),
-                  child: Text(words.cancel))),
-          const SizedBox(width: 10),
-          Expanded(
+                onPressed: () => onAnswer(false),
+                child: Text(words.cancel),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
               child: ElevatedButton(
-                  key: const Key('ask-connect'),
-                  onPressed: () => onAnswer(true),
-                  child: Text(words.connect))),
-        ]),
+                key: const Key('remove'),
+                onPressed: () => onAnswer(true),
+                child: Text(words.remove),
+              ),
+            ),
+          ],
+        ),
       ],
     );
   }

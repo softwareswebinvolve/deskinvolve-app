@@ -153,6 +153,10 @@ void runMainApp(bool startService) async {
   WindowOptions windowOptions = getHiddenTitleBarWindowOptions(
       isMainWindow: true, alwaysOnTop: alwaysOnTop);
   windowManager.waitUntilReadyToShow(windowOptions, () async {
+    if (bind.isIncomingOnly()) {
+      // One simple screen of a fixed size, set before the window is placed.
+      await windowManager.setSize(getIncomingOnlyHomeSize());
+    }
     // Restore the location of the main window before window hide or show.
     await restoreWindowPosition(WindowType.Main);
     // Check the startup argument, if we successfully handle the argument, we keep the main window hidden.
@@ -297,6 +301,11 @@ showCmWindow({bool isStartup = false}) async {
         size: kConnectionManagerWindowSizeClosedChat, alwaysOnTop: true);
     await windowManager.waitUntilReadyToShow(windowOptions, null);
     bind.mainHideDock();
+    if (isMacOS) {
+      // Its buttons would cover our text, and closing must not be possible by accident.
+      await windowManager.setTitleBarStyle(TitleBarStyle.hidden,
+          windowButtonVisibility: false);
+    }
     await Future.wait([
       windowManager.show(),
       windowManager.focus(),
@@ -306,6 +315,10 @@ showCmWindow({bool isStartup = false}) async {
     await windowManager.setSizeAlignment(
         kConnectionManagerWindowSizeClosedChat, Alignment.topRight);
     _isCmReadyToShow = true;
+    // Sessions wait for this: nothing is shared before the window can be seen.
+    if (await windowManager.isVisible() && !await windowManager.isMinimized()) {
+      await bind.mainSetCommon(key: 'connection-window-shown', value: '');
+    }
   } else if (_isCmReadyToShow) {
     if (await windowManager.getOpacity() != 1) {
       await windowManager.setOpacity(1);

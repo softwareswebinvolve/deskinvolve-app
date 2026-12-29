@@ -7,6 +7,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/deskinvolve/app.dart';
+import 'package:flutter_hbb/deskinvolve/look.dart';
+import 'package:flutter_hbb/deskinvolve/session_dialogs.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/peer_tab_model.dart';
@@ -896,7 +899,18 @@ class _PasswordWidgetState extends State<PasswordWidget> {
 }
 
 void wrongPasswordDialog(SessionID sessionId,
-    OverlayDialogManager dialogManager, type, title, text) {
+        OverlayDialogManager dialogManager, type, title, text) =>
+    _askInDialog(sessionId, dialogManager, wrongPassword: true);
+
+void enterPasswordDialog(
+        SessionID sessionId, OverlayDialogManager dialogManager) =>
+    _askInDialog(sessionId, dialogManager, wrongPassword: false);
+
+/// DeskInvolve: waiting for Accept and typing a password are one dialog.
+void _askInDialog(SessionID sessionId, OverlayDialogManager dialogManager,
+    {required bool wrongPassword}) async {
+  final remember = await bind.sessionGetRemember(sessionId: sessionId) ?? false;
+  final passwordFirst = takePasswordFirst();
   dialogManager.dismissAll();
   dialogManager.show((setState, close, context) {
     cancel() {
@@ -904,36 +918,26 @@ void wrongPasswordDialog(SessionID sessionId,
       closeConnection();
     }
 
-    submit() {
-      enterPasswordDialog(sessionId, dialogManager);
-    }
-
     return CustomAlertDialog(
-        title: null,
-        content: msgboxContent(type, title, text),
-        onSubmit: submit,
-        onCancel: cancel,
-        actions: [
-          dialogButton(
-            'Cancel',
-            onPressed: cancel,
-            isOutline: true,
-          ),
-          dialogButton(
-            'Retry',
-            onPressed: submit,
-          ),
-        ]);
+      contentBoxConstraints: const BoxConstraints(maxWidth: 380),
+      content: OurScreen(
+        words: currentWords(),
+        child: AskInView(
+          wrongPassword: wrongPassword,
+          passwordFirst: passwordFirst,
+          remember: remember,
+          onPassword: (password, remember) {
+            gFFI.login('', '', sessionId, password, remember);
+            close();
+            dialogManager.showLoading(currentWords().checkingPassword,
+                onCancel: closeConnection);
+          },
+          onCancel: cancel,
+        ),
+      ),
+      onCancel: cancel,
+    );
   });
-}
-
-void enterPasswordDialog(
-    SessionID sessionId, OverlayDialogManager dialogManager) async {
-  await _connectDialog(
-    sessionId,
-    dialogManager,
-    passwordController: TextEditingController(),
-  );
 }
 
 void enterUserLoginDialog(SessionID sessionId,
@@ -1394,23 +1398,8 @@ void showElevationError(SessionID sessionId, String type, String title,
 }
 
 void showWaitAcceptDialog(SessionID sessionId, String type, String title,
-    String text, OverlayDialogManager dialogManager) {
-  dialogManager.dismissAll();
-  dialogManager.show((setState, close, context) {
-    onCancel() {
-      closeConnection();
-    }
-
-    return CustomAlertDialog(
-      title: null,
-      content: msgboxContent(type, title, text),
-      actions: [
-        dialogButton('Cancel', onPressed: onCancel, isOutline: true),
-      ],
-      onCancel: onCancel,
-    );
-  });
-}
+        String text, OverlayDialogManager dialogManager) =>
+    _askInDialog(sessionId, dialogManager, wrongPassword: false);
 
 void showRestartRemoteDevice(PeerInfo pi, String id, SessionID sessionId,
     OverlayDialogManager dialogManager) async {

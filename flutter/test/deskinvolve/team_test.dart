@@ -4,6 +4,7 @@ import 'package:flutter_hbb/deskinvolve/links.dart';
 import 'package:flutter_hbb/deskinvolve/look.dart';
 import 'package:flutter_hbb/deskinvolve/mac_permissions.dart';
 import 'package:flutter_hbb/deskinvolve/quality.dart';
+import 'package:flutter_hbb/deskinvolve/session_dialogs.dart';
 import 'package:flutter_hbb/deskinvolve/team_view.dart';
 import 'package:flutter_hbb/deskinvolve/words.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -16,7 +17,11 @@ void main() {
   final calls = <String>[];
   setUp(calls.clear);
 
-  Widget home({bool hindi = false, List<RecentComputer>? recent}) =>
+  Widget home({
+    bool hindi = false,
+    String name = 'Ravi Kumar',
+    List<RecentComputer>? recent,
+  }) =>
       TeamHomeView(
         recent: recent ??
             const [
@@ -25,13 +30,14 @@ void main() {
               RecentComputer(id: '40315577', name: '', online: false),
             ],
         quality: Quality.balanced,
-        staffName: 'Ravi Kumar',
+        staffName: name,
+        nameAllowed: (name) => name != 'Webinvolve',
         hindi: hindi,
         updateReady: false,
         needsPermission: false,
         onConnect: (id) => calls.add('connect:$id'),
         onFiles: (id) => calls.add('files:$id'),
-        onForget: (id) => calls.add('forget:$id'),
+        onRemove: (computer) => calls.add('remove:${computer.id}'),
         onQuality: (q) => calls.add('quality:${q.name}'),
         onStaffName: (name) => calls.add('name:$name'),
         onLanguage: (hindi) => calls.add('hindi:$hindi'),
@@ -42,8 +48,7 @@ void main() {
 
   const window = Size(800, 600);
 
-  testWidgets('connects to a typed number and to nothing else',
-      (tester) async {
+  testWidgets('connects to a typed number and to nothing else', (tester) async {
     await show(tester, home(), size: window);
     await shot(tester, 'team-home');
     final box = find.byKey(const Key('connect-id'));
@@ -52,7 +57,7 @@ void main() {
       '12345',
       'pc.example.com',
       '123456789@evil.example',
-      '123456789/r'
+      '123456789/r',
     ]) {
       await tester.enterText(box, bad);
       await tester.tap(find.byKey(const Key('connect')));
@@ -70,34 +75,151 @@ void main() {
   testWidgets('recent computers and quality', (tester) async {
     await show(tester, home(), size: window);
     final first = find.byKey(const Key('recent-123456789'));
-    await tester
-        .tap(find.descendant(of: first, matching: find.text('Connect')));
+    await tester.tap(
+      find.descendant(of: first, matching: find.text('Connect')),
+    );
     await tester.tap(find.descendant(of: first, matching: find.text('Files')));
     await tester.tap(find.byKey(const Key('quality-smooth')));
     expect(calls, ['connect:123456789', 'files:123456789', 'quality:smooth']);
-    await show(tester, home(hindi: true, recent: const []),
-        size: window, hindi: true);
+    await show(
+      tester,
+      home(hindi: true, recent: const []),
+      size: window,
+      hindi: true,
+    );
     await shot(tester, 'team-home-hindi');
   });
 
   test('quality presets', () {
     for (final quality in Quality.values) {
       expect(
-          Quality.fromImageQuality(quality.options['image_quality']!), quality);
+        Quality.fromImageQuality(quality.options['image_quality']!),
+        quality,
+      );
     }
     expect(Quality.fromImageQuality(''), Quality.balanced);
   });
 
-  testWidgets('a link only opens a question', (tester) async {
+  testWidgets('nobody connects without a proper name', (tester) async {
+    await show(tester, home(name: ''), size: window);
+    await tester.enterText(find.byKey(const Key('connect-id')), '123456789');
+    await tester.tap(find.byKey(const Key('connect')));
+    await tester.pump();
+    expect(find.text(Words.english.nameFirst), findsOneWidget);
+    await shot(tester, 'team-name-first');
+    final first = find.byKey(const Key('recent-123456789'));
+    await tester.tap(
+      find.descendant(of: first, matching: find.text('Connect')),
+    );
+    await tester.tap(find.descendant(of: first, matching: find.text('Files')));
+    await tester.enterText(find.byKey(const Key('staff-name')), 'Webinvolve');
+    await tester.tap(find.byKey(const Key('connect')));
+    await tester.pump();
+    expect(find.text(Words.english.nameNotAllowed), findsOneWidget);
+    expect(calls, ['name:Webinvolve']);
+    calls.clear();
+    await tester.enterText(find.byKey(const Key('staff-name')), 'Asha');
+    await tester.tap(find.byKey(const Key('connect')));
+    expect(calls, ['name:Asha', 'connect:123456789']);
+  });
+
+  testWidgets('removing a computer is named, away from Connect, and asked', (
+    tester,
+  ) async {
+    await show(tester, home(), size: window);
+    final first = find.byKey(const Key('recent-123456789'));
+    final remove = find.descendant(of: first, matching: find.text('Remove'));
+    final connect = find.descendant(of: first, matching: find.text('Connect'));
+    expect(
+      tester.getRect(remove).left - tester.getRect(connect).right,
+      greaterThan(24),
+    );
+    await tester.tap(remove);
+    expect(calls, ['remove:123456789']);
     bool? answer;
-    await show(tester,
-        AskToConnectView(id: '123456789', onAnswer: (yes) => answer = yes),
-        padded: true, size: const Size(420, 220));
-    await shot(tester, 'team-link-question');
-    expect(find.text('Connect to 123 456 789?'), findsOneWidget);
-    expect(answer, isNull);
+    await show(
+      tester,
+      RemoveView(name: 'Front desk PC', onAnswer: (yes) => answer = yes),
+      padded: true,
+      size: const Size(420, 220),
+    );
+    expect(find.text('Remove Front desk PC from this list?'), findsOneWidget);
     await tester.tap(find.text('Cancel'));
     expect(answer, isFalse);
+  });
+
+  testWidgets('a link only opens a question with two ways', (tester) async {
+    final answers = <String>[];
+    Widget ask(String name) => AskToConnectView(
+          id: '123456789',
+          name: name,
+          nameAllowed: (_) => true,
+          onAnswer: (answer, name) => answers.add('${answer.name}:$name'),
+        );
+    await show(tester, ask('Ravi'), padded: true, size: const Size(420, 290));
+    await shot(tester, 'team-link-question');
+    expect(find.text('Connect to 123 456 789?'), findsOneWidget);
+    expect(answers, isEmpty);
+    await tester.tap(find.text('Ask them to accept'));
+    await tester.tap(find.text('Use password'));
+    await tester.tap(find.text('Cancel'));
+    expect(answers, ['askThem:Ravi', 'password:Ravi', 'cancel:']);
+    answers.clear();
+    await tester.pumpWidget(const SizedBox());
+    await show(tester, ask(''), padded: true, size: const Size(420, 370));
+    await tester.tap(find.byKey(const Key('ask-them')));
+    await tester.pump();
+    expect(answers, isEmpty);
+    expect(find.text(Words.english.nameFirst), findsOneWidget);
+  });
+
+  testWidgets('waiting for Accept, or a password instead', (tester) async {
+    Widget view({bool wrong = false, bool first = false}) => AskInView(
+          wrongPassword: wrong,
+          passwordFirst: first,
+          remember: false,
+          onPassword: (p, r) => calls.add('$p:$r'),
+          onCancel: () => calls.add('cancel'),
+        );
+    const size = Size(420, 340);
+    await show(tester, view(), padded: true, size: size);
+    await shot(tester, 'team-waiting-for-accept');
+    expect(find.text('Waiting for them to press Accept'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    await tester.tap(find.text('Use a password instead'));
+    await tester.pump();
+    await tester.enterText(find.byType(TextField), 'k7m 2qp');
+    await tester.tap(find.byKey(const Key('send-password')));
+    expect(calls, ['k7m2qp:false']);
+    await tester.pumpWidget(const SizedBox());
+    await show(tester, view(first: true), padded: true, size: size);
+    expect(find.byType(TextField), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await show(tester, view(wrong: true), padded: true, size: size);
+    expect(find.byKey(const Key('wrong-password')), findsOneWidget);
+    await shot(tester, 'team-wrong-password');
+  });
+
+  test('no upstream name or jargon in our words for its messages', () {
+    for (final hindi in [false, true]) {
+      for (final text in [
+        'ID does not exist',
+        'Remote desktop is offline',
+        'Closed manually by the peer',
+        'Too many wrong attempts',
+        'Please try 1 minute later',
+        'Reset by the peer',
+        'Failed to connect via rendezvous server',
+        'Connection not allowed',
+      ]) {
+        final ours = Words(hindi).session(text);
+        expect(ours, isNotNull, reason: text);
+        for (final bad in ['RustDesk', 'rendezvous', 'peer', '+91']) {
+          expect(ours, isNot(contains(bad)));
+        }
+      }
+    }
+    expect(Words.english.session('Connected, waiting for image...'), isNull);
   });
 
   test('links name one computer and carry nothing else', () {
@@ -131,52 +253,60 @@ void main() {
     }
   });
 
-  testWidgets('Mac guide: a green tick, or a button to the exact page',
-      (tester) async {
+  testWidgets('Mac guide: a green tick, or a button to the exact page', (
+    tester,
+  ) async {
     final opened = <String>[];
     await show(
-        tester,
-        MacPermissionsView(
-            allowed: const {
-              MacPermission.screen: true,
-              MacPermission.control: false,
-            },
-            onOpen: (p) => opened.add(p.settingsUrl),
-            onClose: () {}),
-        padded: true,
-        size: const Size(420, 400));
+      tester,
+      MacPermissionsView(
+        allowed: const {
+          MacPermission.screen: true,
+          MacPermission.control: false,
+        },
+        onOpen: (p) => opened.add(p.settingsUrl),
+        onClose: () {},
+      ),
+      padded: true,
+      size: const Size(420, 400),
+    );
     await shot(tester, 'mac-permissions');
     expect(find.byIcon(Icons.check_circle), findsOneWidget);
     expect(find.byKey(const Key('open-screen')), findsNothing);
     await tester.tap(find.byKey(const Key('open-control')));
     expect(opened, [
-      'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
+      'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
     ]);
   });
 
   testWidgets('About: licence, origin and the exact source', (tester) async {
     final opened = <String>[];
     await show(
-        tester,
-        AboutView(
-            info: const AppInfo(
-                name: 'DeskInvolve',
-                version: '1.0.0',
-                basedOn: '1.5.5',
-                website: 'https://desk.webinvolve.com',
-                source: 'https://github.com/x/y/tree/abc'),
-            open: opened.add),
-        padded: true,
-        size: const Size(420, 380));
+      tester,
+      AboutView(
+        info: const AppInfo(
+          name: 'DeskInvolve',
+          version: '1.0.0',
+          basedOn: '1.5.5',
+          website: 'https://desk.webinvolve.com',
+          source: 'https://github.com/x/y/tree/abc',
+        ),
+        open: opened.add,
+      ),
+      padded: true,
+      size: const Size(420, 380),
+    );
     await shot(tester, 'about');
     expect(find.textContaining('AGPL-3.0'), findsOneWidget);
     expect(find.textContaining('Based on RustDesk 1.5.5'), findsOneWidget);
+    expect(find.textContaining('since 29 December 2026'), findsOneWidget);
+    expect(find.textContaining('+91 78894 02820'), findsOneWidget);
     expect(find.textContaining('Purslane'), findsOneWidget);
     await tester.tap(find.text(Words.english.source));
     await tester.tap(find.text(Words.english.readLicence));
     expect(opened, [
       'https://github.com/x/y/tree/abc',
-      'https://github.com/x/y/blob/abc/LICENCE'
+      'https://github.com/x/y/blob/abc/LICENCE',
     ]);
   });
 
@@ -201,8 +331,11 @@ void main() {
       [Look.red, Colors.white],
       [Look.green, Look.section],
     ]) {
-      expect(contrast(pair[0], pair[1]), greaterThanOrEqualTo(4.5),
-          reason: '$pair');
+      expect(
+        contrast(pair[0], pair[1]),
+        greaterThanOrEqualTo(4.5),
+        reason: '$pair',
+      );
     }
   });
 }

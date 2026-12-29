@@ -5,12 +5,13 @@ import 'words.dart';
 
 /// Facts compiled into the app (`deskinvolve-info` in `src/flutter_ffi.rs`).
 class AppInfo {
-  const AppInfo(
-      {required this.name,
-      required this.version,
-      required this.basedOn,
-      required this.website,
-      required this.source});
+  const AppInfo({
+    required this.name,
+    required this.version,
+    required this.basedOn,
+    required this.website,
+    required this.source,
+  });
 
   AppInfo.fromJson(Map<String, dynamic> json)
       : name = json['name'],
@@ -41,28 +42,34 @@ class AboutView extends StatelessWidget {
   Widget build(BuildContext context) {
     final words = Words.of(context);
     Widget link(String label, String url) => Align(
-        alignment: Alignment.centerLeft,
-        child: TextButton(
+          alignment: Alignment.centerLeft,
+          child: TextButton(
             style: TextButton.styleFrom(padding: EdgeInsets.zero),
             onPressed: () => open(url),
-            child: Text(label)));
+            child: Text(label),
+          ),
+        );
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const Logo(),
         const SizedBox(height: 14),
-        SelectableText('${info.name}  ·  ${words.version} ${info.version}',
-            style: Look.title.copyWith(fontSize: 15)),
+        SelectableText(
+          '${info.name}  ·  ${words.version} ${info.version}',
+          style: Look.title.copyWith(fontSize: 15),
+        ),
         const SizedBox(height: 10),
         Text(words.basedOn(info.basedOn)),
         Text(words.licence),
         const SizedBox(height: 10),
         const Text(
-            'Copyright © Webinvolve (changes)\n'
-            'Copyright © Purslane Tech Pte. Ltd. and the RustDesk contributors',
-            style: Look.small),
-        const SizedBox(height: 8),
+          'Copyright © Webinvolve (changes)\n'
+          'Copyright © Purslane Tech Pte. Ltd. and the RustDesk contributors',
+          style: Look.small,
+        ),
+        const SizedBox(height: 10),
+        SelectableText(words.callUs),
         link(words.source, info.source),
         link(words.readLicence, info.licence),
         link(words.website, info.website),

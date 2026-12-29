@@ -222,6 +222,9 @@ pub async fn create_tcp_connection(
     // The address the connection layer keys on, whitelist and admission alike.
     let addr = hbb_common::try_into_v4(addr);
     let id = server.write().unwrap().get_new_id();
+    if !crate::policy::reachable() {
+        bail!("refused: the app is closed or turned off");
+    }
     // Admitted before the identity handshake, so a peer that stalls in it, or after it without
     // logging in, holds its place the whole time; an address over its share is turned away.
     let Some(unauthorized) = admit_unauthorized(id, addr.ip()) else {
@@ -230,7 +233,7 @@ pub async fn create_tcp_connection(
     // Before the handshake, so its read is bounded too; lifted again at authorization.
     stream.set_max_packet_length(MAX_UNAUTHORIZED_MESSAGE);
     tokio::select! {
-        handshake = identity_handshake(&mut stream, secure) => handshake?,
+        handshake = encrypted_handshake(&mut stream, secure) => handshake?,
         _ = unauthorized.evicted() => {
             bail!("evicted to make room for a newer unauthenticated connection");
         }
@@ -257,6 +260,16 @@ pub async fn create_tcp_connection(
         unauthorized,
     )
     .await;
+    Ok(())
+}
+
+/// Nothing is ever shared over a connection that is not encrypted, whatever the other side or the
+/// server between us says.
+async fn encrypted_handshake(stream: &mut Stream, secure: bool) -> ResultType<()> {
+    identity_handshake(stream, secure).await?;
+    if !stream.is_secured() {
+        bail!("refused: the connection is not encrypted");
+    }
     Ok(())
 }
 
@@ -685,6 +698,7 @@ pub async fn start_server(is_server: bool, no_server: bool) {
             }
         }
         crate::common::set_server_running(true);
+        crate::policy::service_started(crate::is_server());
         if !cfg!(windows) || crate::is_server() {
             std::thread::spawn(move || {
                 if let Err(err) = crate::ipc::start("") {
@@ -1067,5 +1081,31 @@ mod windows_gui_startup_tests {
             Some(CHILD_SUCCESS_EXIT_CODE),
             "GUI subprocess did not complete the startup assertions"
         );
+    }
+}
+
+#[cfg(test)]
+mod encryption_tests {
+    use super::*;
+    use hbb_common::tcp::FramedStream;
+
+    /// `secure: false` is what a server between us could ask for; an empty answer is what a
+    /// controller sends when it gave up on the key check.
+    #[tokio::test]
+    async fn sessions_that_are_not_encrypted_are_refused() {
+        for secure in [true, false] {
+            let listener = hbb_common::tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .unwrap();
+            let host = listener.local_addr().unwrap().to_string();
+            tokio::spawn(async move {
+                let mut other = hbb_common::socket_client::connect_tcp(host, 3000).await.unwrap();
+                other.send(&Message::new()).await.ok();
+                other.next().await;
+            });
+            let (socket, addr) = listener.accept().await.unwrap();
+            let mut stream = Stream::Tcp(FramedStream::from(socket, addr));
+            assert!(encrypted_handshake(&mut stream, secure).await.is_err(), "{secure}");
+        }
     }
 }

@@ -10,6 +10,7 @@ class AcceptView extends StatelessWidget {
     required this.name,
     required this.id,
     required this.kind,
+    this.showLogo = true,
     required this.onAccept,
     required this.onReject,
   });
@@ -20,78 +21,103 @@ class AcceptView extends StatelessWidget {
 
   /// 'screen', 'file', 'camera', 'terminal' or 'port'
   final String kind;
+
+  /// Not when the bar is above it.
+  final bool showLogo;
   final VoidCallback onAccept;
   final VoidCallback onReject;
 
   @override
   Widget build(BuildContext context) {
     final words = Words.of(context);
-    return LayoutBuilder(
-      builder: (context, size) => SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
-        child: ConstrainedBox(
-          constraints: BoxConstraints(minHeight: size.maxHeight - 32),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Column(
+    // Both answers stay in place; only the text above them may scroll.
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Align(
+                  if (showLogo) ...const [
+                    Align(
                       alignment: Alignment.centerLeft,
-                      child: Logo(height: 30, under: 'Support')),
-                  const SizedBox(height: 14),
+                      child: Logo(height: 30, under: 'Support'),
+                    ),
+                    SizedBox(height: 12),
+                  ],
                   Text(words.wantsToConnect, style: Look.title),
                   const SizedBox(height: 10),
                   Panel(
                     child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(words.person, style: Look.small),
-                          Text(name.isEmpty ? '—' : name,
-                              key: const Key('who'),
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: Look.title),
-                          const SizedBox(height: 4),
-                          Text('${words.theirId}: ${Look.grouped(id)}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Look.small),
-                        ]),
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(words.person, style: Look.label),
+                        Text(
+                          name.isEmpty ? words.noName : name,
+                          key: const Key('who'),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Look.title,
+                        ),
+                        const SizedBox(height: 4),
+                        Text(words.theirId, style: Look.label),
+                        Text(
+                          Look.grouped(id),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Look.body.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                   const SizedBox(height: 10),
                   Text(words.wants(kind)),
                   const SizedBox(height: 10),
                   Panel(
-                      color: Look.amberTint,
-                      child: Text(words.acceptOnly,
-                          style: Look.body.copyWith(
-                              fontWeight: FontWeight.w600,
-                              color: Look.amberText))),
-                  const SizedBox(height: 14),
+                    color: Look.amberTint,
+                    child: Text(
+                      words.acceptOnly,
+                      style: Look.body.copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: Look.amberText,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
                 ],
               ),
-              Row(children: [
-                Expanded(
-                    child: OutlinedButton(
-                        key: const Key('reject'),
-                        onPressed: onReject,
-                        child: Text(words.reject))),
-                const SizedBox(width: 10),
-                Expanded(
-                    child: ElevatedButton(
-                        key: const Key('accept'),
-                        style: ButtonStyle(
-                            padding: WidgetStateProperty.all(
-                                const EdgeInsets.symmetric(vertical: 14))),
-                        onPressed: onAccept,
-                        child: Text(words.accept, maxLines: 1))),
-              ]),
+            ),
+          ),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  key: const Key('reject'),
+                  onPressed: onReject,
+                  child: Text(words.reject),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: ElevatedButton(
+                  key: const Key('accept'),
+                  style: ButtonStyle(
+                    padding: WidgetStateProperty.all(
+                      const EdgeInsets.symmetric(vertical: 14),
+                    ),
+                  ),
+                  onPressed: onAccept,
+                  child: Text(words.accept, maxLines: 1),
+                ),
+              ),
             ],
           ),
-        ),
+        ],
       ),
     );
   }
@@ -132,49 +158,66 @@ class ConnectedBar extends StatelessWidget {
         height: height,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(12, 6, 6, 8),
-          child: Column(children: [
-            Row(children: [
-              Dot(connected ? Look.green : Look.muted),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(connected ? words.connected : words.hasLeft,
-                    key: const Key('connected'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Look.title.copyWith(fontSize: 15)),
-              ),
-              IconButton(
-                  key: const Key('details'),
-                  tooltip: words.details,
-                  color: Look.text,
-                  constraints:
-                      const BoxConstraints.tightFor(width: 36, height: 36),
-                  padding: EdgeInsets.zero,
-                  onPressed: onDetails,
-                  icon: Icon(open ? Icons.expand_less : Icons.expand_more)),
-            ]),
-            const Spacer(),
-            Row(children: [
-              Expanded(
-                  child: Text(names,
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  Dot(connected ? Look.green : Look.muted),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      connected ? words.connected : words.hasLeft,
+                      key: const Key('connected'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: Look.small)),
-              const SizedBox(width: 8),
-              ElevatedButton(
-                key: const Key('disconnect'),
-                style: ButtonStyle(
-                    backgroundColor: WidgetStateProperty.all(
-                        connected ? Look.red : Look.blue),
-                    padding: WidgetStateProperty.all(
-                        const EdgeInsets.symmetric(
-                            horizontal: 14, vertical: 9))),
-                onPressed: onDisconnect,
-                child: Text(connected ? words.disconnect : words.close),
+                      style: Look.title.copyWith(fontSize: 15),
+                    ),
+                  ),
+                  IconButton(
+                    key: const Key('details'),
+                    tooltip: words.details,
+                    color: Look.text,
+                    constraints: const BoxConstraints.tightFor(
+                      width: 36,
+                      height: 36,
+                    ),
+                    padding: EdgeInsets.zero,
+                    onPressed: onDetails,
+                    icon: Icon(open ? Icons.expand_less : Icons.expand_more),
+                  ),
+                ],
               ),
-              const SizedBox(width: 6),
-            ]),
-          ]),
+              const Spacer(),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      words.notChecked(names),
+                      key: const Key('names'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Look.small,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  ElevatedButton(
+                    key: const Key('disconnect'),
+                    style: ButtonStyle(
+                      backgroundColor: WidgetStateProperty.all(
+                        connected ? Look.red : Look.blue,
+                      ),
+                      padding: WidgetStateProperty.all(
+                        const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                      ),
+                    ),
+                    onPressed: onDisconnect,
+                    child: Text(connected ? words.disconnect : words.close),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );

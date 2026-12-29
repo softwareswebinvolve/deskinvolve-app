@@ -5,6 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'screens.dart';
 
+const supportSize = Size(400, 690);
+
 void main() {
   setUpAll(loadFonts);
 
@@ -17,6 +19,7 @@ void main() {
     Help help = Help.idle,
     Reach reach = Reach.ready,
     bool hindi = false,
+    bool permanentOn = false,
   }) =>
       SupportHomeView(
         id: id,
@@ -24,7 +27,7 @@ void main() {
         help: help,
         reach: reach,
         hindi: hindi,
-        permanentOn: false,
+        permanentOn: permanentOn,
         updateReady: false,
         onHelp: (name) => calls.add('help:$name'),
         onCancelHelp: () => calls.add('cancel'),
@@ -37,9 +40,10 @@ void main() {
         onUpdate: () => calls.add('update'),
       );
 
-  testWidgets('one click asks for help, and nothing is asked before it',
-      (tester) async {
-    await show(tester, home());
+  testWidgets('one click asks for help, and nothing is asked before it', (
+    tester,
+  ) async {
+    await show(tester, home(), size: supportSize);
     await shot(tester, 'support-home');
     expect(calls, isEmpty);
     await tester.enterText(find.byType(TextField), ' Asha ');
@@ -47,8 +51,9 @@ void main() {
     expect(calls, ['help:Asha']);
   });
 
-  testWidgets('the ID is grouped and Copy takes ID and password together',
-      (tester) async {
+  testWidgets('the ID is grouped and Copy takes ID and password together', (
+    tester,
+  ) async {
     await show(tester, home());
     expect(find.text('123 456 789'), findsOneWidget);
     await tester.tap(find.byKey(const Key('copy')));
@@ -65,67 +70,130 @@ void main() {
     expect(calls, isEmpty);
   });
 
-  testWidgets('waiting can be cancelled, and the ID stays visible',
-      (tester) async {
+  testWidgets('waiting can be cancelled, and the ID stays visible', (
+    tester,
+  ) async {
     await show(tester, home(help: Help.waiting));
     await shot(tester, 'support-waiting');
     expect(find.text('Waiting for Webinvolve'), findsOneWidget);
+    expect(find.textContaining('+91 78894 02820'), findsOneWidget);
     expect(find.text('123 456 789'), findsOneWidget);
     await tester.tap(find.text('Cancel'));
     expect(calls, ['cancel']);
   });
 
-  testWidgets('every request state has plain words', (tester) async {
+  testWidgets('every request state has plain words and a way on', (
+    tester,
+  ) async {
     for (final entry in {
-      Help.sending: "We're letting the team know",
+      Help.sending: 'Telling Webinvolve',
       Help.connecting: 'Webinvolve is about to connect',
-      Help.offline: 'We could not send your request',
+      Help.missed: 'Not connected yet. Call +91 78894 02820',
+      Help.offline: 'We could not send your request. Call +91 78894 02820',
       Help.busy: 'Too many requests',
-      Help.ended: 'Your request has ended',
+      Help.ended: 'Nobody could take your request',
     }.entries) {
       await show(tester, home(help: entry.key));
       expect(find.textContaining(entry.value), findsOneWidget);
     }
-    await show(tester, home(help: Help.offline));
-    await shot(tester, 'support-request-failed');
+    await show(tester, home(help: Help.missed));
+    await shot(tester, 'support-request-missed');
+    await tester.tap(find.text('Ask again'));
+    expect(calls, ['help:']);
   });
 
-  testWidgets('not ready always says why', (tester) async {
-    for (final entry in {
-      Reach.noServer: 'internet is working',
-      Reach.paused: 'turned off',
-      Reach.needsPermission: 'your Mac has to allow',
-    }.entries) {
-      await show(tester, home(reach: entry.key));
-      expect(find.textContaining(entry.value), findsOneWidget);
-    }
-    await show(tester, home(reach: Reach.noServer));
-    await shot(tester, 'support-not-ready');
-    await show(tester, home(reach: Reach.needsPermission));
-    await tester.tap(find.text('Show me how'));
-    expect(calls, ['fix']);
+  testWidgets(
+    'not ready: one reason stands out and nothing else looks usable',
+    (tester) async {
+      for (final entry in {
+        Reach.noServer: 'Check your internet',
+        Reach.paused: 'turned off',
+        Reach.needsPermission: 'allow two things on your Mac',
+      }.entries) {
+        for (final hindi in [false, true]) {
+          await show(tester, home(reach: entry.key), hindi: hindi);
+          await tester.tap(
+            find.byKey(const Key('get-help')),
+            warnIfMissed: false,
+          );
+          await tester.tap(find.byKey(const Key('copy')), warnIfMissed: false);
+          expect(calls, isEmpty);
+          expect(find.byKey(const Key('help-note')), findsOneWidget);
+          expect(find.byKey(const Key('known-note')), findsOneWidget);
+        }
+        await show(tester, home(reach: entry.key));
+        expect(find.textContaining(entry.value), findsOneWidget);
+        expect(
+          find.byType(ElevatedButton),
+          entry.key == Reach.noServer ? findsNothing : findsOneWidget,
+        );
+      }
+      await show(tester, home(reach: Reach.noServer));
+      await shot(tester, 'support-no-internet');
+      await show(tester, home(reach: Reach.needsPermission));
+      await shot(tester, 'support-mac-first');
+      await tester.tap(find.byKey(const Key('allow')));
+      expect(calls, ['fix']);
+    },
+  );
+
+  testWidgets('the first way never mentions Webinvolve', (tester) async {
+    await show(tester, home());
+    expect(
+      find.textContaining('Webinvolve'),
+      findsOneWidget,
+      reason: 'only the button of the second way',
+    );
+    expect(
+      find.text('Share these only with someone you trust.'),
+      findsOneWidget,
+    );
   });
 
-  testWidgets('the scam warning is on the first screen in both languages',
-      (tester) async {
+  testWidgets('everything fits without scrolling in both languages', (
+    tester,
+  ) async {
     for (final hindi in [false, true]) {
-      await show(tester, home(hindi: hindi), hindi: hindi);
-      final warning = tester.getRect(find.byKey(const Key('scam')));
-      expect(warning.bottom, lessThan(620), reason: 'hindi: $hindi');
+      await show(
+        tester,
+        home(hindi: hindi),
+        hindi: hindi,
+        size: supportSize,
+      );
+      expect(
+        tester.getRect(find.byKey(const Key('scam'))).bottom,
+        lessThan(supportSize.height - 40),
+        reason: 'hindi: $hindi',
+      );
     }
     await shot(tester, 'support-home-hindi');
     await tester.tap(find.text('English'));
     expect(calls, ['hindi:false']);
   });
 
+  testWidgets('with permanent access the warning does not promise safety', (
+    tester,
+  ) async {
+    await show(tester, home(permanentOn: true));
+    expect(find.text('Permanent access is on'), findsOneWidget);
+    expect(
+      find.textContaining('nobody can connect while it is closed'),
+      findsNothing,
+    );
+    expect(find.textContaining('does not keep people out'), findsOneWidget);
+  });
+
   group('permanent access', () {
-    Widget view(
-            {bool isOn = false,
-            bool needsInstall = false,
-            String made = 'shown-once-example'}) =>
+    Widget view({
+      bool isOn = false,
+      bool needsInstall = false,
+      bool onMac = false,
+      String made = 'shown-once-example',
+    }) =>
         PermanentAccessView(
           isOn: isOn,
           needsInstall: needsInstall,
+          onMac: onMac,
           makePassword: () async {
             calls.add('make');
             return made;
@@ -139,14 +207,20 @@ void main() {
           onClose: () => calls.add('close'),
         );
 
-    testWidgets('makes a password only after the button, and shows it once',
-        (tester) async {
+    testWidgets('makes a password only after the button, and shows it once', (
+      tester,
+    ) async {
       await show(tester, view(), padded: true, size: const Size(400, 420));
       await shot(tester, 'support-permanent-access');
       expect(calls, isEmpty);
       await tester.tap(find.byKey(const Key('permanent-make')));
       await tester.pumpAndSettle();
       expect(find.text('shown-once-example'), findsOneWidget);
+      await tester.tap(find.text('Copy password'));
+      await tester.pump();
+      expect(calls, ['make', 'copy:shown-once-example']);
+      expect(find.text('Copied'), findsOneWidget);
+      calls.remove('copy:shown-once-example');
       await shot(tester, 'support-permanent-password');
       // Opened again, it only says that access is on.
       await tester.pumpWidget(const SizedBox());
@@ -159,8 +233,9 @@ void main() {
       expect(find.byKey(const Key('permanent-make')), findsOneWidget);
     });
 
-    testWidgets('says so when the password could not be stored',
-        (tester) async {
+    testWidgets('says so when the password could not be stored', (
+      tester,
+    ) async {
       await show(tester, view(made: ''), padded: true);
       await tester.tap(find.byKey(const Key('permanent-make')));
       await tester.pumpAndSettle();
@@ -173,6 +248,9 @@ void main() {
       expect(find.byKey(const Key('permanent-make')), findsNothing);
       await tester.tap(find.text('Install'));
       expect(calls, ['install']);
+      await show(tester, view(needsInstall: true, onMac: true), padded: true);
+      expect(find.text('Install'), findsNothing);
+      expect(find.textContaining('onto Applications'), findsOneWidget);
     });
   });
 }

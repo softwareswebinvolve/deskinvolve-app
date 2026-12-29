@@ -4,7 +4,7 @@ import 'look.dart';
 import 'words.dart';
 
 /// How the one-click request is doing (`State` in `src/help_request.rs`).
-enum Help { idle, sending, waiting, connecting, ended, offline, busy }
+enum Help { idle, sending, waiting, connecting, missed, ended, offline, busy }
 
 /// Whether this computer can be reached, and if not, why.
 enum Reach { ready, starting, noServer, paused, needsPermission }
@@ -75,59 +75,224 @@ class _SupportHomeViewState extends State<SupportHomeView> {
     if (mounted) setState(() => _copied = false);
   }
 
+  bool get _ready => widget.reach == Reach.ready && widget.id.isNotEmpty;
+
   @override
   Widget build(BuildContext context) {
     final words = Words.of(context);
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(20, 14, 20, 8),
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 6),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Logo(height: 36, under: 'Support'),
-              LanguageSwitch(
-                  hindi: widget.hindi, onChanged: widget.onLanguage),
+              const Logo(height: 34, under: 'Support'),
+              LanguageSwitch(hindi: widget.hindi, onChanged: widget.onLanguage),
             ],
           ),
-          const SizedBox(height: 14),
-          _help(words),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
           _reach(words),
-          const SizedBox(height: 12),
-          _readOut(words),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
+          _known(words),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 5),
+            child: Text(
+              words.or,
+              textAlign: TextAlign.center,
+              style: Look.label,
+            ),
+          ),
+          _webinvolve(words),
+          const SizedBox(height: 10),
           _scam(words),
           Wrap(
             alignment: WrapAlignment.spaceBetween,
             children: [
               TextButton.icon(
+                key: const Key('permanent'),
                 onPressed: widget.onPermanent,
                 icon: Icon(
-                    widget.permanentOn
-                        ? Icons.check_circle
-                        : Icons.lock_clock_outlined,
-                    size: 17,
-                    color: widget.permanentOn ? Look.green : Look.blue),
-                label: Text(words.permanent),
+                  widget.permanentOn
+                      ? Icons.check_circle
+                      : Icons.lock_clock_outlined,
+                  size: 17,
+                  color: widget.permanentOn ? Look.green : Look.blue,
+                ),
+                label: Text(
+                  widget.permanentOn ? words.permanentIsOn : words.permanent,
+                ),
               ),
-              TextButton(
-                  onPressed: widget.onAbout, child: Text(words.about)),
+              TextButton(onPressed: widget.onAbout, child: Text(words.about)),
             ],
           ),
           if (widget.updateReady)
-            Row(children: [
-              Expanded(child: Text(words.update)),
-              TextButton(
-                  onPressed: widget.onUpdate, child: Text(words.download)),
-            ]),
+            Row(
+              children: [
+                Expanded(child: Text(words.update)),
+                TextButton(
+                  onPressed: widget.onUpdate,
+                  child: Text(words.download),
+                ),
+              ],
+            ),
         ],
       ),
     );
   }
 
-  Widget _help(Words words) {
+  /// One line when all is well. Otherwise the reason and, if there is one, the only thing to
+  /// do stand out above everything else.
+  Widget _reach(Words words) {
+    if (widget.reach == Reach.needsPermission) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ElevatedButton(
+            key: const Key('allow'),
+            style: _big,
+            onPressed: widget.onFix,
+            child: Text(words.needsPermission, textAlign: TextAlign.center),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            words.needsPermissionMore,
+            key: const Key('reach'),
+            textAlign: TextAlign.center,
+            style: Look.label,
+          ),
+        ],
+      );
+    }
+    final String text;
+    var color = Look.red;
+    switch (widget.reach) {
+      case Reach.ready:
+        text = widget.id.isEmpty ? words.starting : words.ready;
+        color = widget.id.isEmpty ? Look.muted : Look.green;
+        break;
+      case Reach.starting:
+        text = words.starting;
+        color = Look.muted;
+        break;
+      case Reach.noServer:
+        text = words.noServer;
+        break;
+      default:
+        text = words.paused;
+    }
+    return Row(
+      children: [
+        Dot(color),
+        const SizedBox(width: 9),
+        Expanded(
+          child: Text(
+            text,
+            key: const Key('reach'),
+            style: Look.body.copyWith(
+              fontWeight: FontWeight.w600,
+              color: color,
+            ),
+          ),
+        ),
+        if (widget.reach == Reach.paused)
+          ElevatedButton(onPressed: widget.onFix, child: Text(words.turnOn)),
+      ],
+    );
+  }
+
+  static final _big = ButtonStyle(
+    minimumSize: WidgetStateProperty.all(const Size(0, 52)),
+    textStyle: WidgetStateProperty.all(
+      const TextStyle(
+        fontFamily: Look.font,
+        fontFamilyFallback: Look.fallback,
+        fontSize: 16.5,
+        fontWeight: FontWeight.w700,
+      ),
+    ),
+  );
+
+  /// First way: someone the person knows. Works without Webinvolve and never names it.
+  Widget _known(Words words) {
+    final hasPassword = widget.password.isNotEmpty;
+    final color = _ready ? Look.heading : Look.muted;
+    return Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(words.knownTitle, style: Look.title.copyWith(fontSize: 16)),
+          const SizedBox(height: 6),
+          Text(words.id, style: Look.label),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: SelectableText(
+              widget.id.isEmpty ? '…' : Look.grouped(widget.id),
+              key: const Key('id'),
+              maxLines: 1,
+              style: TextStyle(
+                fontSize: 30,
+                height: 1.2,
+                letterSpacing: 0.5,
+                fontWeight: FontWeight.w700,
+                color: color,
+              ),
+            ),
+          ),
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(words.password, style: Look.label),
+                    SelectableText(
+                      hasPassword ? widget.password : '…',
+                      key: const Key('password'),
+                      maxLines: 1,
+                      style: TextStyle(
+                        fontSize: 22,
+                        height: 1.2,
+                        letterSpacing: 3,
+                        fontFeatures: Look.plainLetters,
+                        fontWeight: FontWeight.w600,
+                        color: color,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: words.newPassword,
+                color: Look.blue,
+                onPressed: hasPassword ? widget.onNewPassword : null,
+                icon: const Icon(Icons.refresh),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          OutlinedButton.icon(
+            key: const Key('copy'),
+            onPressed: _ready && hasPassword ? () => _copy(words) : null,
+            icon: Icon(_copied ? Icons.check : Icons.copy, size: 17),
+            label: Text(_copied ? words.copied : words.copy),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            _ready ? words.shareCarefully : words.notYet,
+            key: const Key('known-note'),
+            textAlign: TextAlign.center,
+            style: Look.label,
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Second way: one click puts this computer on Webinvolve's waiting list.
+  Widget _webinvolve(Words words) {
     switch (widget.help) {
       case Help.sending:
         return _progress(words, words.sending, null);
@@ -137,173 +302,114 @@ class _SupportHomeViewState extends State<SupportHomeView> {
         return _progress(words, words.connecting, words.connectingMore);
       default:
     }
-    final problem = widget.help == Help.offline
-        ? words.offline
-        : widget.help == Help.busy
-            ? words.busy
-            : widget.help == Help.ended
-                ? words.ended
-                : null;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        ElevatedButton(
-          key: const Key('get-help'),
-          style: ButtonStyle(
-              minimumSize: WidgetStateProperty.all(const Size(0, 64)),
-              textStyle: WidgetStateProperty.all(const TextStyle(
-                  fontFamily: Look.font,
-                  fontFamilyFallback: Look.fallback,
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700))),
-          onPressed: widget.id.isEmpty
-              ? null
-              : () => widget.onHelp(_name.text.trim()),
-          child: Text(words.getHelp, textAlign: TextAlign.center),
-        ),
-        const SizedBox(height: 8),
-        TextField(
-          controller: _name,
-          maxLength: 60,
-          decoration:
-              InputDecoration(hintText: words.yourName, counterText: ''),
-        ),
-        if (problem != null)
-          Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Text(problem,
-                  key: const Key('help-problem'),
-                  style: Look.body.copyWith(color: Look.red))),
-      ],
+    final problem = {
+      Help.offline: words.offline,
+      Help.busy: words.busy,
+      Help.ended: words.ended,
+      Help.missed: words.missed,
+    }[widget.help];
+    return Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (problem != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text(
+                problem,
+                key: const Key('help-problem'),
+                style: Look.body.copyWith(color: Look.red),
+              ),
+            )
+          else
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: TextField(
+                controller: _name,
+                enabled: _ready,
+                maxLength: 60,
+                decoration: InputDecoration(
+                  hintText: words.yourName,
+                  counterText: '',
+                ),
+              ),
+            ),
+          if (_ready)
+            ElevatedButton(
+              key: const Key('get-help'),
+              style: _big,
+              onPressed: () => widget.onHelp(_name.text.trim()),
+              child: Text(
+                problem == null ? words.getHelp : words.askAgain,
+                textAlign: TextAlign.center,
+              ),
+            )
+          else ...[
+            OutlinedButton(
+              key: const Key('get-help'),
+              onPressed: null,
+              child: Text(words.getHelp, textAlign: TextAlign.center),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              words.notYet,
+              key: const Key('help-note'),
+              textAlign: TextAlign.center,
+              style: Look.label,
+            ),
+          ],
+        ],
+      ),
     );
   }
 
   Widget _progress(Words words, String title, String? more) => Panel(
         color: Look.tint,
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const SizedBox(
-                width: 26,
-                height: 26,
-                child: CircularProgressIndicator(strokeWidth: 3)),
-            const SizedBox(height: 10),
-            Text(title, style: Look.title, textAlign: TextAlign.center),
-            if (more != null)
-              Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: Text(more, textAlign: TextAlign.center)),
-            TextButton(
-                onPressed: widget.onCancelHelp, child: Text(words.cancel)),
+            Row(
+              children: [
+                const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2.5),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(title, style: Look.title.copyWith(fontSize: 16)),
+                ),
+                TextButton(
+                  onPressed: widget.onCancelHelp,
+                  child: Text(words.cancel),
+                ),
+              ],
+            ),
+            if (more != null) Text(more),
           ],
         ),
       );
 
-  Widget _reach(Words words) {
-    final String text;
-    var color = Look.red;
-    String? fix;
-    switch (widget.reach) {
-      case Reach.ready:
-        text = words.ready;
-        color = Look.green;
-        break;
-      case Reach.starting:
-        text = words.starting;
-        color = Look.muted;
-        break;
-      case Reach.noServer:
-        text = words.noServer;
-        break;
-      case Reach.paused:
-        text = words.paused;
-        fix = words.turnOn;
-        break;
-      case Reach.needsPermission:
-        text = words.needsPermission;
-        fix = words.showMe;
-        break;
-    }
-    return Row(children: [
-      Dot(color),
-      const SizedBox(width: 9),
-      Expanded(
-          child: Text(text,
-              key: const Key('reach'),
-              style: Look.body
-                  .copyWith(fontWeight: FontWeight.w600, color: color))),
-      if (fix != null) TextButton(onPressed: widget.onFix, child: Text(fix)),
-    ]);
-  }
-
-  Widget _readOut(Words words) {
-    final hasPassword = widget.password.isNotEmpty;
-    return Panel(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(words.readOut, style: Look.small),
-          const SizedBox(height: 8),
-          Text(words.id, style: Look.small),
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
-            child: SelectableText(
-                widget.id.isEmpty ? '…' : Look.grouped(widget.id),
-                key: const Key('id'),
-                maxLines: 1,
-                style: const TextStyle(
-                    fontSize: 30,
-                    height: 1.25,
-                    letterSpacing: 0.5,
-                    fontWeight: FontWeight.w700,
-                    color: Look.heading)),
-          ),
-          Row(children: [
-            Expanded(
-              child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(words.password, style: Look.small),
-                    SelectableText(hasPassword ? widget.password : '…',
-                        key: const Key('password'),
-                        maxLines: 1,
-                        style: const TextStyle(
-                            fontSize: 21,
-                            letterSpacing: 1,
-                            fontWeight: FontWeight.w600,
-                            color: Look.heading)),
-                  ]),
-            ),
-            IconButton(
-                tooltip: words.newPassword,
-                color: Look.blue,
-                onPressed: hasPassword ? widget.onNewPassword : null,
-                icon: const Icon(Icons.refresh)),
-          ]),
-          const SizedBox(height: 6),
-          OutlinedButton.icon(
-              key: const Key('copy'),
-              onPressed: widget.id.isNotEmpty && hasPassword
-                  ? () => _copy(words)
-                  : null,
-              icon: Icon(_copied ? Icons.check : Icons.copy, size: 17),
-              label: Text(_copied ? words.copied : words.copy)),
-        ],
-      ),
-    );
-  }
-
   Widget _scam(Words words) => Panel(
         color: Look.amberTint,
-        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Icon(Icons.warning_amber_rounded,
-              color: Look.amberText, size: 20),
-          const SizedBox(width: 9),
-          Expanded(
-              child: Text(words.scam,
-                  key: const Key('scam'),
-                  style: Look.small.copyWith(color: Look.amberText))),
-        ]),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Icon(
+              Icons.warning_amber_rounded,
+              color: Look.amberText,
+              size: 20,
+            ),
+            const SizedBox(width: 9),
+            Expanded(
+              child: Text(
+                widget.permanentOn ? words.scamPermanent : words.scam,
+                key: const Key('scam'),
+                style: Look.body.copyWith(color: Look.amberText, height: 1.35),
+              ),
+            ),
+          ],
+        ),
       );
 }
 
@@ -313,6 +419,7 @@ class PermanentAccessView extends StatefulWidget {
     super.key,
     required this.isOn,
     required this.needsInstall,
+    required this.onMac,
     required this.makePassword,
     required this.turnOff,
     required this.onInstall,
@@ -322,6 +429,9 @@ class PermanentAccessView extends StatefulWidget {
 
   final bool isOn;
   final bool needsInstall;
+
+  /// On a Mac the person installs by dragging, so there is no button for it.
+  final bool onMac;
 
   /// Makes and stores a new password; empty when that failed.
   final Future<String> Function() makePassword;
@@ -339,6 +449,7 @@ class _PermanentAccessViewState extends State<PermanentAccessView> {
   var _password = '';
   var _busy = false;
   var _failed = false;
+  var _copied = false;
 
   Future<void> _run(Future<bool> Function() work) async {
     setState(() {
@@ -371,60 +482,84 @@ class _PermanentAccessViewState extends State<PermanentAccessView> {
           Text(words.permanentOnce),
           const SizedBox(height: 10),
           Panel(
-              color: Look.tint,
-              child: SelectableText(_password,
-                  key: const Key('permanent-password'),
-                  textAlign: TextAlign.center,
-                  style: Look.title.copyWith(letterSpacing: 1))),
+            color: Look.tint,
+            child: SelectableText(
+              _password,
+              key: const Key('permanent-password'),
+              textAlign: TextAlign.center,
+              style: Look.title.copyWith(
+                letterSpacing: 2,
+                fontFeatures: Look.plainLetters,
+              ),
+            ),
+          ),
           const SizedBox(height: 10),
-          ElevatedButton(
-              onPressed: () => widget.onCopy(_password),
-              child: Text(words.copyPassword)),
+          ElevatedButton.icon(
+            onPressed: () {
+              widget.onCopy(_password);
+              setState(() => _copied = true);
+            },
+            icon: Icon(_copied ? Icons.check : Icons.copy, size: 17),
+            label: Text(_copied ? words.copied : words.copyPassword),
+          ),
           TextButton(onPressed: widget.onClose, child: Text(words.done)),
         ] else ...[
           Text(words.permanentExplained),
           const SizedBox(height: 10),
           if (_on) ...[
-            Row(children: [
-              const Icon(Icons.check_circle, color: Look.green, size: 20),
-              const SizedBox(width: 8),
-              Expanded(child: Text(words.permanentOn)),
-            ]),
+            Row(
+              children: [
+                const Icon(Icons.check_circle, color: Look.green, size: 20),
+                const SizedBox(width: 8),
+                Expanded(child: Text(words.permanentIsOn)),
+              ],
+            ),
             const SizedBox(height: 12),
             OutlinedButton(
-                key: const Key('permanent-off'),
-                onPressed: _busy
-                    ? null
-                    : () => _run(() async {
-                          final ok = await widget.turnOff();
-                          if (ok) _on = false;
-                          return ok;
-                        }),
-                child: Text(words.permanentOff)),
+              key: const Key('permanent-off'),
+              onPressed: _busy
+                  ? null
+                  : () => _run(() async {
+                        final ok = await widget.turnOff();
+                        if (ok) _on = false;
+                        return ok;
+                      }),
+              child: Text(words.permanentOff),
+            ),
           ] else if (widget.needsInstall) ...[
-            Text(words.permanentInstall),
-            const SizedBox(height: 12),
-            ElevatedButton(
-                onPressed: widget.onInstall, child: Text(words.install)),
+            Text(
+              widget.onMac ? words.permanentInstallMac : words.permanentInstall,
+            ),
+            if (!widget.onMac) ...[
+              const SizedBox(height: 12),
+              ElevatedButton(
+                onPressed: widget.onInstall,
+                child: Text(words.install),
+              ),
+            ],
           ] else ...[
             Text(words.permanentHow),
             const SizedBox(height: 12),
             ElevatedButton(
-                key: const Key('permanent-make'),
-                onPressed: _busy
-                    ? null
-                    : () => _run(() async {
-                          _password = await widget.makePassword();
-                          if (_password.isNotEmpty) _on = true;
-                          return _password.isNotEmpty;
-                        }),
-                child: Text(words.permanentMake)),
+              key: const Key('permanent-make'),
+              onPressed: _busy
+                  ? null
+                  : () => _run(() async {
+                        _password = await widget.makePassword();
+                        if (_password.isNotEmpty) _on = true;
+                        return _password.isNotEmpty;
+                      }),
+              child: Text(words.permanentMake),
+            ),
           ],
           if (_failed)
             Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Text(words.failed,
-                    style: Look.body.copyWith(color: Look.red))),
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                words.failed,
+                style: Look.body.copyWith(color: Look.red),
+              ),
+            ),
           TextButton(onPressed: widget.onClose, child: Text(words.close)),
         ],
       ],

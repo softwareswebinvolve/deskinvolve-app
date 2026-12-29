@@ -321,7 +321,7 @@ impl RendezvousMediator {
         }
         check_zombie();
         let server = new_server();
-        if config::option2bool("stop-service", &Config::get_option("stop-service")) {
+        if !crate::policy::reachable() {
             crate::test_rendezvous_server();
         }
         let server_cloned = server.clone();
@@ -343,7 +343,7 @@ impl RendezvousMediator {
             let timeout = Arc::new(RwLock::new(CONNECT_TIMEOUT));
             let conn_start_time = Instant::now();
             *SOLVING_PK_MISMATCH.lock().await = "".to_owned();
-            if !config::option2bool("stop-service", &Config::get_option("stop-service"))
+            if crate::policy::reachable()
                 && !crate::platform::installing_service()
             {
                 let mut futs = Vec::new();
@@ -1113,7 +1113,9 @@ impl RendezvousMediator {
         // syncs over IPC, so this (server) process would read the private-server default of "N"
         // and refuse to answer in exactly the self-hosted deployments the transport is for.
         // A proxy still rules it out — ICE would bypass it and leak the real IP.
-        let webrtc_viable = !ph.webrtc_sdp_offer.is_empty()
+        // DeskInvolve never answers: see `get_webrtc_enabled`.
+        let webrtc_viable = crate::get_webrtc_enabled()
+            && !ph.webrtc_sdp_offer.is_empty()
             && !Config::is_proxy()
             && (!webrtc_relay_only || WebRTCStream::has_turn_server());
         let webrtc_sdp_answer = if webrtc_viable {

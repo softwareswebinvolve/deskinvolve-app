@@ -9,6 +9,7 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
 import 'package:get/get.dart';
 import 'package:window_manager/window_manager.dart';
+import 'package:window_size/window_size.dart' show getScreenList;
 
 import 'app.dart';
 import 'connection_view.dart';
@@ -20,9 +21,8 @@ final connectionDetailsOpen = false.obs;
 /// What this window has to show for the current connections.
 class Connections {
   Connections(List<Client> clients)
-      : waiting = clients
-            .where((c) => !c.authorized && !c.disconnected)
-            .firstOrNull,
+      : waiting =
+            clients.where((c) => !c.authorized && !c.disconnected).firstOrNull,
         connected =
             clients.where((c) => c.authorized && !c.disconnected).toList(),
         left = clients.where((c) => c.disconnected).toList();
@@ -55,6 +55,24 @@ class Connections {
       .join(', ');
 }
 
+/// Where a window has to be so that all of it (or its top left part, on a small screen) can be
+/// seen: on the screen that shows most of it, or the first one.
+Offset insideAScreen(Rect window, List<Rect> screens) {
+  if (screens.isEmpty) return window.topLeft;
+  double shown(Rect screen) {
+    final part = screen.intersect(window);
+    return part.width > 0 && part.height > 0 ? part.width * part.height : 0;
+  }
+
+  final screen = screens.reduce(
+    (best, next) => shown(next) > shown(best) ? next : best,
+  );
+  return Offset(
+    max(screen.left, min(window.left, screen.right - window.width)),
+    max(screen.top, min(window.top, screen.bottom - window.height)),
+  );
+}
+
 /// The window beside the session: first the question, then the bar that stays.
 class ConnectionScreen extends StatefulWidget {
   const ConnectionScreen({super.key, required this.clients});
@@ -65,8 +83,42 @@ class ConnectionScreen extends StatefulWidget {
   State<ConnectionScreen> createState() => _ConnectionScreenState();
 }
 
-class _ConnectionScreenState extends State<ConnectionScreen> {
+class _ConnectionScreenState extends State<ConnectionScreen>
+    with WindowListener {
   Size? _size;
+
+  @override
+  void initState() {
+    super.initState();
+    windowManager.addListener(this);
+  }
+
+  @override
+  void dispose() {
+    windowManager.removeListener(this);
+    super.dispose();
+  }
+
+  /// Dragging the bar off the screen would hide the session and the Disconnect button.
+  @override
+  void onWindowMoved() async {
+    // Windows reports screens in pixels and windows in scaled units.
+    final screens = (await getScreenList())
+        .map(
+          (s) => isWindows
+              ? Rect.fromLTRB(
+                  s.visibleFrame.left / s.scaleFactor,
+                  s.visibleFrame.top / s.scaleFactor,
+                  s.visibleFrame.right / s.scaleFactor,
+                  s.visibleFrame.bottom / s.scaleFactor,
+                )
+              : s.visibleFrame,
+        )
+        .toList();
+    final window = await windowManager.getBounds();
+    final visible = insideAScreen(window, screens);
+    if (visible != window.topLeft) await windowManager.setPosition(visible);
+  }
 
   /// Chat is upstream's page and sets its own, wider size.
   void _fitWindow(Connections state) {
@@ -77,10 +129,17 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
     final full = state.waiting != null ||
         connectionDetailsOpen.value ||
         widget.clients.isEmpty;
-    final size = full
-        ? kConnectionManagerWindowSizeClosedChat
-        : Size(kConnectionManagerWindowSizeClosedChat.width,
-            ConnectedBar.height + 4);
+    final size = state.waiting != null && state.connected.isNotEmpty
+        ? Size(
+            kConnectionManagerWindowSizeClosedChat.width,
+            kConnectionManagerWindowSizeClosedChat.height + ConnectedBar.height,
+          )
+        : full
+            ? kConnectionManagerWindowSizeClosedChat
+            : Size(
+                kConnectionManagerWindowSizeClosedChat.width,
+                ConnectedBar.height + 4,
+              );
     if (size == _size) return;
     _size = size;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -115,65 +174,79 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
       _fitWindow(state);
       return OurScreen(
         words: currentWords(),
-        child: Stack(children: [
-          Column(children: [
-            ConnectedBar(
-              names: state.names,
-              connected: state.connected.isNotEmpty,
-              open: open,
-              onDisconnect: () {
-                if (state.connected.isEmpty) {
-                  _closeLeft(state.left);
-                } else {
-                  for (final client in state.connected) {
-                    bind.cmCloseConnection(connId: client.id);
-                  }
-                }
-              },
-              onDetails: _toggleDetails,
-              onDrag: () => windowManager.startDragging(),
-            ),
-            // Always there, because it also follows the list of connections. When the window
-            // is only as high as the bar, it is cut off.
-            Expanded(
-              child: ClipRect(
-                child: LayoutBuilder(builder: (context, size) {
-                  final height = max(
-                      size.maxHeight,
-                      kConnectionManagerWindowSizeClosedChat.height -
-                          ConnectedBar.height -
-                          4);
-                  return OverflowBox(
-                    alignment: Alignment.topCenter,
-                    minHeight: height,
-                    maxHeight: height,
-                    child: ExcludeSemantics(
-                      excluding: !open,
-                      child: Theme(
-                          data: MyTheme.lightTheme, child: ConnectionManager()),
+        child: Stack(
+          children: [
+            Column(
+              children: [
+                ConnectedBar(
+                  names: state.names,
+                  connected: state.connected.isNotEmpty,
+                  open: open,
+                  onDisconnect: () {
+                    if (state.connected.isEmpty) {
+                      _closeLeft(state.left);
+                    } else {
+                      for (final client in state.connected) {
+                        bind.cmCloseConnection(connId: client.id);
+                      }
+                    }
+                  },
+                  onDetails: _toggleDetails,
+                  onDrag: () => windowManager.startDragging(),
+                ),
+                // Always there, because it also follows the list of connections. When the window
+                // is only as high as the bar, it is cut off.
+                Expanded(
+                  child: ClipRect(
+                    child: LayoutBuilder(
+                      builder: (context, size) {
+                        final height = max(
+                          size.maxHeight,
+                          kConnectionManagerWindowSizeClosedChat.height -
+                              ConnectedBar.height -
+                              4,
+                        );
+                        return OverflowBox(
+                          alignment: Alignment.topCenter,
+                          minHeight: height,
+                          maxHeight: height,
+                          child: ExcludeSemantics(
+                            excluding: !open,
+                            child: Theme(
+                              data: MyTheme.lightTheme,
+                              child: ConnectionManager(),
+                            ),
+                          ),
+                        );
+                      },
                     ),
-                  );
-                }),
-              ),
+                  ),
+                ),
+              ],
             ),
-          ]),
-          if (waiting != null)
-            Positioned.fill(
-              child: Material(
-                color: Colors.white,
-                child: AcceptView(
-                  key: ValueKey(waiting.id),
-                  name: waiting.name,
-                  id: waiting.peerId,
-                  kind: Connections.kind(waiting),
-                  // A click made through a running session does not count.
-                  onAccept: () => checkClickTime(waiting.id,
-                      () => gFFI.serverModel.sendLoginResponse(waiting, true)),
-                  onReject: () => bind.cmCloseConnection(connId: waiting.id),
+            if (waiting != null)
+              Positioned.fill(
+                // While someone is connected, their bar and Disconnect stay on top.
+                top: state.connected.isEmpty ? 0 : ConnectedBar.height,
+                child: Material(
+                  color: Colors.white,
+                  child: AcceptView(
+                    key: ValueKey(waiting.id),
+                    name: waiting.name,
+                    id: waiting.peerId,
+                    kind: Connections.kind(waiting),
+                    showLogo: state.connected.isEmpty,
+                    // A click made through a running session does not count.
+                    onAccept: () => checkClickTime(
+                      waiting.id,
+                      () => gFFI.serverModel.sendLoginResponse(waiting, true),
+                    ),
+                    onReject: () => bind.cmCloseConnection(connId: waiting.id),
+                  ),
                 ),
               ),
-            ),
-        ]),
+          ],
+        ),
       );
     });
   }

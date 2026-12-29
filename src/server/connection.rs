@@ -281,6 +281,7 @@ enum MessageInput {
 }
 
 #[derive(Clone, Debug, Hash, Eq, PartialEq)]
+#[cfg_attr(test, derive(Default))]
 pub struct SessionKey {
     peer_id: String,
     name: String,
@@ -305,10 +306,15 @@ struct StartCmIpcPara {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const WINDOW_READY_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// True once the connection window's process answers. False when it failed or took too long.
+/// True once the connection window is on the screen. False when it failed or took too long.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 async fn wait_window_ready(rx: &mut watch::Receiver<bool>, limit: Duration) -> bool {
     matches!(time::timeout(limit, rx.wait_for(|ready| *ready)).await, Ok(Ok(_)))
+}
+
+/// Whether anyone is connected to this computer right now, in any way.
+pub fn has_session() -> bool {
+    !AUTHED_CONNS.lock().unwrap().is_empty()
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -937,9 +943,13 @@ impl Connection<'_> {
                                 conn.recording = enabled;
                                 conn.send_permission(Permission::Recording, enabled).await;
                             } else if &name == "block_input" {
+                                let enabled = enabled
+                                    && !crate::policy::never_allowed(keys::OPTION_ENABLE_BLOCK_INPUT);
                                 conn.block_input = enabled;
                                 conn.send_permission(Permission::BlockInput, enabled).await;
                             } else if &name == "privacy_mode" {
+                                let enabled = enabled
+                                    && !crate::policy::never_allowed(keys::OPTION_ENABLE_PRIVACY_MODE);
                                 #[cfg(windows)]
                                 if !enabled {
                                     conn.privacy_preparation = None;
@@ -2845,6 +2855,9 @@ impl Connection<'_> {
 
     #[inline]
     pub fn is_permission_enabled_locally(enable_prefix_option: &str) -> bool {
+        if crate::policy::never_allowed(enable_prefix_option) {
+            return false;
+        }
         #[cfg(feature = "flutter")]
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
@@ -2866,6 +2879,10 @@ impl Connection<'_> {
         control_permissions: &Option<ControlPermissions>,
     ) -> bool {
         use hbb_common::rendezvous_proto::control_permissions::Permission;
+        // Before everything else: neither the access mode nor the server can allow these.
+        if crate::policy::never_allowed(enable_prefix_option) {
+            return false;
+        }
         if let Some(control_permissions) = control_permissions {
             let permission = match enable_prefix_option {
                 keys::OPTION_ENABLE_KEYBOARD => Some(Permission::keyboard),
@@ -3050,7 +3067,22 @@ impl Connection<'_> {
             }
         }
         // After handling CloseReason messages, proceed to process other message types
-        if let Some(message::Union::LoginRequest(lr)) = msg.union {
+        if let Some(message::Union::LoginRequest(mut lr)) = msg.union {
+            // What the person here will read. Nobody can check it, so it must at least not
+            // pretend to be us.
+            match crate::policy::caller_name(&lr.my_name) {
+                // The ID is not proven either, so it may only look like one.
+                Some(name) if crate::policy::plausible_id(&lr.my_id) => {
+                    lr.my_name = name;
+                    // A picture could show our logo.
+                    lr.avatar.clear();
+                }
+                _ => {
+                    self.send_login_error_before_close(crate::policy::NAME_NOT_ALLOWED)
+                        .await;
+                    return false;
+                }
+            }
             if !self.check_login_scope(&lr).await {
                 return false;
             }
@@ -5202,7 +5234,10 @@ impl Connection<'_> {
             }
         }
         if let Ok(q) = o.block_input.enum_value() {
-            if self.keyboard && self.block_input {
+            if self.keyboard
+                && self.block_input
+                && !crate::policy::never_allowed(keys::OPTION_ENABLE_BLOCK_INPUT)
+            {
                 match q {
                     BoolOption::Yes => {
                         self.tx_input.send(MessageInput::BlockOn).ok();
@@ -5308,7 +5343,10 @@ impl Connection<'_> {
     }
 
     async fn turn_on_privacy(&mut self, impl_key: String) {
-        if !self.is_authed_remote_conn() || !self.privacy_mode {
+        if crate::policy::never_allowed(keys::OPTION_ENABLE_PRIVACY_MODE)
+            || !self.is_authed_remote_conn()
+            || !self.privacy_mode
+        {
             #[cfg(windows)]
             self.privacy_preparation.take();
             let msg_out = crate::common::make_privacy_mode_msg(
@@ -6609,7 +6647,6 @@ async fn start_ipc(
     }
 
     let mut stream = stream.ok_or(anyhow!("none stream"))?;
-    window_ready.send_replace(true);
     loop {
         tokio::select! {
             res = stream.next() => {
@@ -6619,6 +6656,10 @@ async fn start_ipc(
                     }
                     Ok(Some(data)) => {
                         match data {
+                            // Flutter says so after its window is really on the screen.
+                            ipc::Data::ConnectionWindowShown => {
+                                window_ready.send_replace(true);
+                            }
                             ipc::Data::ClickTime(_)=> {
                                 let ct = CLICK_TIME.load(Ordering::SeqCst);
                                 let data = ipc::Data::ClickTime(ct);
@@ -7492,6 +7533,28 @@ mod test {
         assert_eq!(message.misc().close_reason(), reason);
         drop(controller);
         sender.await.unwrap();
+    }
+
+    #[test]
+    fn nothing_can_switch_on_what_support_never_allows() {
+        use base::config::keys;
+        // Everything enabled by the server between us, and "full access" in the settings.
+        let all = Some(ControlPermissions {
+            permissions: 0xAAAA_AAAA_AAAA_AAAA,
+            ..Default::default()
+        });
+        Config::set_option("access-mode".into(), "full".into());
+        for option in [
+            keys::OPTION_ENABLE_PRIVACY_MODE,
+            keys::OPTION_ENABLE_BLOCK_INPUT,
+            keys::OPTION_ENABLE_AUDIO,
+        ] {
+            let allowed = !crate::policy::never_allowed(option);
+            assert_eq!(Connection::permission(option, &all), allowed, "{option}");
+            assert_eq!(Connection::is_permission_enabled_locally(option), allowed, "{option}");
+        }
+        assert!(Connection::permission(keys::OPTION_ENABLE_KEYBOARD, &all));
+        Config::set_option("access-mode".into(), "".into());
     }
 
     #[test]

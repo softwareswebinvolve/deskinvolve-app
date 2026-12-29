@@ -419,6 +419,7 @@ pub enum Data {
     #[cfg(windows)]
     ControlledSessionCount(usize),
     CmErr(String),
+    ConnectionWindowShown,
     // CM-side file reading responses (Windows only)
     // These are sent from CM back to Connection when CM handles file reading
     /// Response to ReadFile: contains initial file list or error
@@ -488,6 +489,8 @@ pub enum Data {
     CheckHwcodec,
     #[cfg(feature = "flutter")]
     VideoConnCount(Option<usize>),
+    /// Asks the server process to make and store one; the answer holds it, or is empty.
+    NewPermanentPassword(Option<String>),
     // Although the key is not necessary, it is used to avoid hardcoding the key.
     WaylandScreencastRestoreToken((String, String)),
     HwCodecConfig(Option<String>),
@@ -800,6 +803,7 @@ pub async fn new_listener(postfix: &str) -> ResultType<Incoming> {
 
 pub struct CheckIfRestart {
     stop_service: String,
+    reachable: bool,
     rendezvous_servers: Vec<String>,
     audio_input: String,
     voice_call_input: String,
@@ -813,6 +817,7 @@ impl CheckIfRestart {
     pub fn new() -> CheckIfRestart {
         CheckIfRestart {
             stop_service: Config::get_option("stop-service"),
+            reachable: crate::policy::reachable(),
             rendezvous_servers: Config::get_rendezvous_servers(),
             audio_input: Config::get_option("audio-input"),
             voice_call_input: Config::get_option("voice-call-input"),
@@ -834,6 +839,7 @@ impl Drop for CheckIfRestart {
             != Config::get_option(keys::OPTION_ALLOW_INSECURE_TLS_FALLBACK);
         if allow_insecure_tls_fallback_changed
             || self.stop_service != Config::get_option("stop-service")
+            || self.reachable != crate::policy::reachable()
             || self.rendezvous_servers != Config::get_rendezvous_servers()
             || self.ws != Config::get_option(OPTION_ALLOW_WEBSOCKET)
             || self.disable_udp != Config::get_option(keys::OPTION_DISABLE_UDP)
@@ -955,14 +961,17 @@ async fn handle(data: Data, stream: &mut Connection) {
             }
             _ => {}
         },
+        Data::NewPermanentPassword(None) => {
+            let mut password = hbb_common::brand::generate_permanent_password();
+            if !hbb_common::brand::IS_SUPPORT || !store_permanent_password(password.clone()).await {
+                password.clear();
+            }
+            allow_err!(stream.send(&Data::NewPermanentPassword(Some(password))).await);
+        }
+        // Every kind of session counts: our screens show and end them all.
         #[cfg(feature = "flutter")]
         Data::VideoConnCount(None) => {
-            let n = crate::server::AUTHED_CONNS
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|x| x.conn_type == crate::server::AuthConnType::Remote)
-                .count();
+            let n = crate::server::AUTHED_CONNS.lock().unwrap().len();
             allow_err!(stream.send(&Data::VideoConnCount(Some(n))).await);
         }
         Data::Config((name, value)) => match value {
@@ -1026,24 +1035,9 @@ async fn handle(data: Data, stream: &mut Connection) {
                 } else if name == "temporary-password" {
                     password::update_temporary_password();
                 } else if name == "permanent-password" {
-                    if Config::is_disable_change_permanent_password() {
-                        log::warn!("Changing permanent password is disabled");
-                        updated = false;
-                    } else {
-                        let affected = crate::trusted_devices::config::changes_password(&value);
-                        updated =
-                            match crate::trusted_devices::config::update_auth(affected, move || {
-                                crate::trusted_devices::config::set_password(&value)
-                            })
-                            .await
-                            {
-                                Ok(updated) => updated,
-                                Err(error) => {
-                                    log::error!("Password change rejected: {error}");
-                                    false
-                                }
-                            };
-                    }
+                    // Only turning it off. A new one is always made here, by
+                    // `Data::NewPermanentPassword`, and never chosen by anyone.
+                    updated = value.is_empty() && store_permanent_password(value).await;
                     // Explicitly ACK/NACK permanent-password writes. This allows UIs/FFI to
                     // distinguish "accepted by daemon" vs "IPC send succeeded" without
                     // reading back any secret.
@@ -1800,6 +1794,51 @@ pub fn update_temporary_password() -> ResultType<()> {
     set_config("temporary-password", "".to_owned())
 }
 
+/// Refused while anyone is connected: whoever controls this computer could otherwise give
+/// themselves access that stays.
+async fn store_permanent_password(value: String) -> bool {
+    if crate::server::has_session() {
+        log::warn!("The permanent password cannot be changed during a session");
+        return false;
+    }
+    if Config::is_disable_change_permanent_password() {
+        log::warn!("Changing permanent password is disabled");
+        return false;
+    }
+    let affected = crate::trusted_devices::config::changes_password(&value);
+    match crate::trusted_devices::config::update_auth(affected, move || {
+        crate::trusted_devices::config::set_password(&value)
+    })
+    .await
+    {
+        Ok(updated) => updated,
+        Err(error) => {
+            log::error!("Password change rejected: {error}");
+            false
+        }
+    }
+}
+
+/// The new password, this one time, or empty when it was refused.
+#[tokio::main(flavor = "current_thread")]
+pub async fn new_permanent_password() -> ResultType<String> {
+    let mut c = connect(1_000, "").await?;
+    c.send(&Data::NewPermanentPassword(None)).await?;
+    let password = match c.next_timeout(3_000).await? {
+        Some(Data::NewPermanentPassword(Some(password))) => password,
+        _ => String::new(),
+    };
+    if !password.is_empty() {
+        #[cfg(target_os = "windows")]
+        sync_security_config_from_server(&mut c).await?;
+        #[cfg(not(target_os = "windows"))]
+        if let Err(err) = sync_permanent_password_storage_from_daemon_async().await {
+            log::warn!("Failed to sync permanent password storage from daemon: {err}");
+        }
+    }
+    Ok(password)
+}
+
 fn apply_permanent_password_storage_and_salt_payload(payload: Option<&str>) -> ResultType<()> {
     let Some(payload) = payload else {
         return Ok(());
@@ -2524,6 +2563,31 @@ mod test {
             .await
             .unwrap();
         probe.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn permanent_password_never_changes_during_a_session() {
+        use crate::server::{AuthConnType, AuthedConn, AUTHED_CONNS};
+        let (sender, _keep) = hbb_common::tokio::sync::mpsc::unbounded_channel();
+        AUTHED_CONNS.lock().unwrap().push(AuthedConn {
+            conn_id: i32::MAX,
+            conn_type: AuthConnType::FileTransfer,
+            session_key: Default::default(),
+            sender,
+            printer: false,
+        });
+        let new = hbb_common::brand::generate_permanent_password();
+        let during = (
+            store_permanent_password(new.clone()).await,
+            store_permanent_password("".to_owned()).await,
+        );
+        AUTHED_CONNS
+            .lock()
+            .unwrap()
+            .retain(|c| c.conn_id != i32::MAX);
+        assert_eq!(during, (false, false));
+        assert_eq!(store_permanent_password(new).await, hbb_common::brand::IS_SUPPORT);
+        assert!(store_permanent_password("".to_owned()).await);
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

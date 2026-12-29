@@ -3645,6 +3645,10 @@ impl LoginConfigHandler {
             platform: pi.platform.clone(),
         };
         let mut config = self.load_config();
+        if config.info.platform.is_empty() {
+            // The first connection to this computer. Later, what the person chose stays.
+            config.allow_swap_key.v = swap_keys_by_default(cfg!(target_os = "macos"), &pi.platform);
+        }
         config.info = serde;
         let password = self.password.clone();
         let password0 = config.password.clone();
@@ -3773,28 +3777,9 @@ impl LoginConfigHandler {
             .unwrap_or_default();
         }
         avatar = resolve_avatar_url(avatar);
-        // What the team member typed in; the customer sees it before pressing Accept.
-        let mut display_name = LocalConfig::get_option("staff-name").trim().to_owned();
-        if display_name.is_empty() {
-            display_name = get_builtin_option(keys::OPTION_DISPLAY_NAME);
-        }
-        if display_name.is_empty() {
-            display_name =
-                serde_json::from_str::<serde_json::Value>(&LocalConfig::get_option("user_info"))
-                    .map(|x| {
-                        x.get("display_name")
-                            .and_then(|x| x.as_str())
-                            .map(|x| x.trim())
-                            .filter(|x| !x.is_empty())
-                            .or_else(|| x.get("name").and_then(|x| x.as_str()))
-                            .map(|x| x.to_owned())
-                            .unwrap_or_default()
-                    })
-                    .unwrap_or_default();
-        }
-        if display_name.is_empty() {
-            display_name = crate::username();
-        }
+        // What the person typed in as their name; the other side sees it before pressing Accept.
+        // Without one, nothing is sent: never the name of this computer's user.
+        let display_name = LocalConfig::get_option("staff-name").trim().to_owned();
         let display_name = display_name
             .split_whitespace()
             .map(|word| {
@@ -4877,7 +4862,6 @@ pub trait Interface: Send + Clone + 'static + Sized {
 #[derive(Clone)]
 pub enum Data {
     Close,
-    RejectInsecureConnection,
     Login((String, String, String, bool)),
     Message(Message),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -4903,32 +4887,20 @@ pub enum Data {
     ElevateWithLogon(String, String),
     NewVoiceCall,
     CloseVoiceCall,
-    ContinueInsecureConnection,
     ResetDecoder(Option<usize>),
     RenameFile((i32, String, String, bool)),
     TakeScreenshot((i32, String)),
 }
 
-pub async fn confirm_insecure_connection(
-    interface: &impl Interface,
-    receiver: &mut UnboundedReceiver<Data>,
-) -> bool {
-    interface.msgbox(
-        "insecure-connection-nocancel-hasclose",
-        "Insecure Connection",
-        "conn-e2ee-unavailable-tip",
-        "",
-    );
-    while let Some(data) = receiver.recv().await {
-        match data {
-            Data::ContinueInsecureConnection => return true,
-            Data::RejectInsecureConnection => return false,
-            Data::Close => return false,
-            _ => {}
-        }
-    }
-    false
+/// Ends a connection that is not encrypted, or where the other side could not prove that it is
+/// the computer with this ID. There is deliberately no way to continue.
+pub fn refuse_insecure_connection(interface: &impl Interface) {
+    log::error!("Connection refused: it is not encrypted");
+    interface.msgbox("error", "Connection Error", NOT_ENCRYPTED, "");
 }
+
+pub const NOT_ENCRYPTED: &str =
+    "This connection could not be made private, so it was stopped. Please try again.";
 
 /// Keycode for key events.
 #[derive(Clone, Debug)]
@@ -5088,6 +5060,71 @@ pub fn check_if_retry(msgtype: &str, title: &str, text: &str, retry_for_relay: b
                 && !text.to_lowercase().contains("restricted")
                 && !text.to_lowercase().contains("incoming only")
                 && !text.to_lowercase().contains("not allowed")))
+}
+
+/// On a Mac, copy and paste are Command+C and Command+V. A Windows computer expects Control, so
+/// both keys change places there. In every other direction the keys stay as they are.
+fn swap_keys_by_default(on_mac: bool, other_platform: &str) -> bool {
+    on_mac && other_platform == crate::PLATFORM_WINDOWS
+}
+
+#[cfg(test)]
+mod swap_key_tests {
+    use super::*;
+
+    #[test]
+    fn mac_shortcuts_work_on_windows_only() {
+        for (on_mac, other, swapped) in [
+            (true, "Windows", true),
+            (true, "Mac OS", false),
+            (true, "Linux", false),
+            (false, "Mac OS", false),
+            (false, "Windows", false),
+        ] {
+            assert_eq!(swap_keys_by_default(on_mac, other), swapped, "{on_mac} {other}");
+        }
+    }
+
+    /// What is really sent when someone presses Command on a Mac.
+    #[test]
+    fn command_arrives_as_control() {
+        let session = crate::ui_session_interface::Session::<crate::flutter::FlutterHandler>::default();
+        {
+            let mut login = session.lc.write().unwrap();
+            login.config.allow_swap_key.v = true;
+            login.config.info.platform = crate::PLATFORM_WINDOWS.to_owned();
+        }
+        let scancode = |key| rdev::win_scancode_from_key(key).unwrap();
+        let mut key = KeyEvent::new();
+        key.modifiers = vec![ControlKey::Meta.into()];
+        key.set_chr(scancode(rdev::Key::MetaLeft));
+        session.swap_modifier_key(&mut key);
+        assert_eq!(key.chr(), scancode(rdev::Key::ControlLeft));
+        assert_eq!(key.modifiers, vec![ControlKey::Control.into()]);
+        // The letters stay.
+        key.set_chr(scancode(rdev::Key::KeyC));
+        session.swap_modifier_key(&mut key);
+        assert_eq!(key.chr(), scancode(rdev::Key::KeyC));
+    }
+
+    #[test]
+    fn a_choice_made_later_stays() {
+        PeerConfig::remove("swap-key-test");
+        let mut login = LoginConfigHandler::default();
+        login.id = "swap-key-test".to_owned();
+        let windows = PeerInfo {
+            platform: "Windows".to_owned(),
+            version: "1.4.5".to_owned(),
+            ..Default::default()
+        };
+        login.handle_peer_info(&windows);
+        let on_mac = cfg!(target_os = "macos");
+        assert_eq!(login.get_toggle_option("allow_swap_key"), on_mac);
+        login.toggle_option("allow_swap_key".to_owned());
+        login.handle_peer_info(&windows);
+        assert_eq!(login.get_toggle_option("allow_swap_key"), !on_mac);
+        PeerConfig::remove("swap-key-test");
+    }
 }
 
 #[cfg(test)]
