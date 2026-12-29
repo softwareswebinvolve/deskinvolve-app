@@ -2875,6 +2875,18 @@ impl LoginConfigHandler {
         self.hash = hash;
     }
 
+    /// Every connection starts with the quality chosen on the Team app's first screen. It can
+    /// still be changed during the session.
+    fn start_with_quality(&mut self, chosen: &config::UserDefaultConfig) {
+        self.config.image_quality = chosen.get("image_quality");
+        if let Ok(quality) = chosen.get("custom_image_quality").parse::<f64>() {
+            self.config.custom_image_quality = vec![quality as _];
+        }
+        self.config
+            .options
+            .insert("custom-fps".to_owned(), chosen.get("custom-fps"));
+    }
+
     /// Initialize the login config handler.
     ///
     /// # Arguments
@@ -2938,6 +2950,8 @@ impl LoginConfigHandler {
         let config = self.load_config();
         self.remember = !config.password.is_empty();
         self.config = config;
+        // Read fresh: the choice may have been made a moment ago.
+        self.start_with_quality(&config::UserDefaultConfig::load());
 
         let conn_token = conn_token
             .map(|x| serde_json::from_str::<ConnToken>(&x).ok())
@@ -3759,7 +3773,11 @@ impl LoginConfigHandler {
             .unwrap_or_default();
         }
         avatar = resolve_avatar_url(avatar);
-        let mut display_name = get_builtin_option(keys::OPTION_DISPLAY_NAME);
+        // What the team member typed in; the customer sees it before pressing Accept.
+        let mut display_name = LocalConfig::get_option("staff-name").trim().to_owned();
+        if display_name.is_empty() {
+            display_name = get_builtin_option(keys::OPTION_DISPLAY_NAME);
+        }
         if display_name.is_empty() {
             display_name =
                 serde_json::from_str::<serde_json::Value>(&LocalConfig::get_option("user_info"))
@@ -5829,5 +5847,34 @@ mod kx_tests {
         let (seen, decrypted) = handshake(KX_VERSION_LATEST, Some(0)).await;
         assert_eq!(seen.picked, 1);
         assert!(!seen.decrypted && !decrypted);
+    }
+}
+
+#[cfg(test)]
+mod chosen_quality_tests {
+    use super::*;
+
+    #[test]
+    fn every_connection_starts_with_the_chosen_quality() {
+        // Not stored: other tests read the same settings file.
+        let chosen: config::UserDefaultConfig = serde_json::from_value(serde_json::json!({
+            "options": {
+                "image_quality": "custom",
+                "custom_image_quality": "50",
+                "custom-fps": "18",
+            }
+        }))
+        .unwrap();
+        let mut handler = LoginConfigHandler::default();
+        // Saved from an earlier session with this computer.
+        handler.config.image_quality = "best".to_owned();
+        handler
+            .config
+            .options
+            .insert("custom-fps".to_owned(), "30".to_owned());
+        handler.start_with_quality(&chosen);
+        assert_eq!(handler.config.image_quality, "custom");
+        assert_eq!(handler.config.custom_image_quality, vec![50]);
+        assert_eq!(handler.config.options["custom-fps"], "18");
     }
 }
