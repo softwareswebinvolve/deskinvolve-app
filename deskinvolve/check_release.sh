@@ -11,6 +11,7 @@ for target in "$@"; do
       DESKINVOLVE_LOCAL_WEBSITE_PORT \
       DESKINVOLVE-DUMMY \
       OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw= \
+      stun.antisip.com stun.cloudflare.com stun.l.google.com stun.nextcloud.com \
       api.rustdesk.com admin.rustdesk.com rs-ny.rustdesk.com; do
       if LC_ALL=C grep -aqF -- "$text" "$file"; then echo "FOUND $text in $file"; bad=1; fi
     done

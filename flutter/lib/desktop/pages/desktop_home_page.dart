@@ -7,6 +7,7 @@ import 'package:flutter_hbb/common/widgets/custom_password.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/deskinvolve/support_screen.dart';
 import 'package:flutter_hbb/deskinvolve/team_screen.dart';
+import 'package:flutter_hbb/deskinvolve/window.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:flutter_hbb/utils/platform_channel.dart';
@@ -35,8 +36,12 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     return _buildBlock(
         child: SizedBox.expand(
             child: bind.isIncomingOnly()
-                ? const SupportScreen()
-                : const TeamScreen()));
+                ? FitsScreen(
+                    wanted: () => isInHomePage()
+                        ? getIncomingOnlyHomeSize()
+                        : getIncomingOnlySettingsSize(),
+                    child: const SupportScreen())
+                : const FitsScreen(child: TeamScreen())));
   }
 
   Widget _buildBlock({required Widget child}) {

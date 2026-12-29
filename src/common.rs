@@ -2355,53 +2355,37 @@ pub fn get_kcp_cc_enabled() -> bool {
     config::option2bool(k, &Config::get_option(k))
 }
 
-// this crate https://github.com/yoshd/stun-client supports nat type
-async fn stun_ipv6_test(stun_server: String) -> ResultType<(SocketAddr, String)> {
-    use stunclient::StunClient;
-    let local_addr = SocketAddr::from(([0u16; 8], 0)); // [::]:0
-    let socket = UdpSocket::bind(&local_addr).await?;
-    // Resolve via tokio so DNS never blocks the async runtime worker.
-    let Some(stun_addr) = tokio::net::lookup_host(&stun_server)
-        .await?
-        .find(|x| x.is_ipv6())
-    else {
-        bail!(
-            "Failed to resolve STUN ipv6 server address: {}",
-            stun_server
-        );
-    };
-    let client = StunClient::new(stun_addr);
-    let addr = client.query_external_address_async(&socket).await?;
-    Ok(if addr.ip().is_ipv6() {
-        (addr, stun_server)
-    } else {
-        bail!("STUN server returned non-IPv6 address: {}", addr)
-    })
-}
-
-/// A global address to ask the kernel for a route to; libwebrtc's QueryDefaultLocalAddress asks
-/// for the same one. Nothing is ever sent to it.
-const IPV6_ROUTE_PROBE: std::net::Ipv6Addr =
-    std::net::Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888);
-/// The public IPv6 address the STUN servers report is looked for in the background, and for no
-/// longer than this: a probe that outlived the minute could write an earlier network's address
-/// over a later probe's.
-const STUN_IPV6_TIMEOUT_MS: u64 = 5_000;
+/// A global address to ask the kernel for a route to. Nothing is ever sent to it, and it belongs
+/// to nobody.
+const IPV6_ROUTE_PROBE: std::net::Ipv6Addr = std::net::Ipv6Addr::new(0x2000, 0, 0, 0, 0, 0, 0, 1);
 
 async fn test_bind_ipv6() -> ResultType<SocketAddr> {
     let local_addr = SocketAddr::from(([0u16; 8], 0)); // [::]:0
     let socket = UdpSocket::bind(local_addr).await?;
     // Nothing is sent - `connect` only makes the kernel pick a route and a source address - so
     // the target can be any global address, and given as a number it is: this is awaited on the
-    // connection path, and resolving a STUN host's name first was the one thing on it that
-    // could wait on the network - for as long as the resolver takes, when there is none.
+    // connection path, so it must not wait for the network.
     socket
         .connect(SocketAddr::from((IPV6_ROUTE_PROBE, 53)))
         .await?;
     Ok(socket.local_addr()?)
 }
 
-pub async fn test_ipv6() -> Option<tokio::task::JoinHandle<()>> {
+/// The address others can reach this computer at over IPv6, which has no address translation. The
+/// computer knows it itself: upstream also asked public STUN servers, DeskInvolve asks nobody.
+fn global_ipv6(addr: SocketAddr) -> Option<SocketAddr> {
+    match addr.ip() {
+        // 2000::/3 is all of the public address space.
+        std::net::IpAddr::V6(ip) if (ip.segments()[0] & 0xe000) == 0x2000 => {
+            Some(SocketAddr::from((ip, 0)))
+        }
+        _ => None,
+    }
+}
+
+/// Looks up the public IPv6 address, at most once a minute. Without one, IPv4 and the relay
+/// carry the connection; that is normal in many networks and no error.
+pub async fn test_ipv6() {
     {
         // One look and one claim of the minute, under one lock: two connections arriving
         // together would otherwise both find it over and both probe.
@@ -2411,85 +2395,14 @@ pub async fn test_ipv6() -> Option<tokio::task::JoinHandle<()>> {
             .map(|x| x.elapsed().as_secs() < 60)
             .unwrap_or(false)
         {
-            return None;
+            return;
         }
         cached.1 = Some(Instant::now());
     }
-
-    match test_bind_ipv6().await {
-        Ok(mut addr) => {
-            if let std::net::IpAddr::V6(ip) = addr.ip() {
-                if !ip.is_loopback()
-                    && !ip.is_unspecified()
-                    && !ip.is_multicast()
-                    && (ip.segments()[0] & 0xe000) == 0x2000
-                {
-                    addr.set_port(0);
-                    PUBLIC_IPV6_ADDR.lock().unwrap().0 = Some(addr);
-                    log::debug!("Found public IPv6 address locally: {}", addr);
-                }
-            }
-        }
-        Err(e) => {
-            log::warn!("Failed to bind IPv6 socket: {}", e);
-        }
-    }
-    // Interestingly, on my macOS, sometimes my ipv6 works, sometimes not (test with ping6 or https://test-ipv6.com/).
-    // I checked ifconfig, could not see any difference. Both secure ipv6 and temporary ipv6 are there.
-    // So we can not rely on the local ipv6 address queries with if_addrs.
-    // above test_bind_ipv6 is safer, because it can fail in this case.
-    /*
-    std::thread::spawn(|| {
-        if let Ok(ifaces) = if_addrs::get_if_addrs() {
-            for iface in ifaces {
-                if let if_addrs::IfAddr::V6(v6) = iface.addr {
-                    let ip = v6.ip;
-                    if !ip.is_loopback()
-                        && !ip.is_unspecified()
-                        && !ip.is_multicast()
-                        && !ip.is_unique_local()
-                        && !ip.is_unicast_link_local()
-                        && (ip.segments()[0] & 0xe000) == 0x2000
-                    {
-                        // only use the first one, on mac, the first one is the stable
-                        // one, the last one is the temporary one. The middle ones are deprecated.
-                        *PUBLIC_IPV6_ADDR.lock().unwrap() =
-                            Some((SocketAddr::from((ip, 0)), Instant::now()));
-                        log::debug!("Found public IPv6 address locally: {}", ip);
-                        break;
-                    }
-                }
-            }
-        }
-    });
-    */
-
-    Some(tokio::spawn(async {
-        use hbb_common::futures::future::{select_ok, FutureExt};
-        let tests = hbb_common::webrtc::WebRTCStream::default_stun_servers()
-            .into_iter()
-            .map(|stun| stun_ipv6_test(stun).boxed())
-            .collect::<Vec<_>>();
-
-        match hbb_common::timeout(STUN_IPV6_TIMEOUT_MS, select_ok(tests)).await {
-            Ok(Ok(res)) => {
-                let mut addr = res.0 .0;
-                addr.set_port(0); // Set port to 0 to avoid conflicts
-                PUBLIC_IPV6_ADDR.lock().unwrap().0 = Some(addr);
-                log::debug!(
-                    "Found public IPv6 address via STUN server {}: {}",
-                    res.0 .1,
-                    addr
-                );
-            }
-            Ok(Err(e)) => {
-                log::error!("Failed to get public IPv6 address: {}", e);
-            }
-            Err(_) => {
-                log::warn!("No STUN server answered for IPv6 within {STUN_IPV6_TIMEOUT_MS}ms");
-            }
-        };
-    }))
+    let found = test_bind_ipv6().await.ok().and_then(global_ipv6);
+    log::debug!("Public IPv6 address: {}", found.is_some());
+    // Also forgets the address of a network this computer has left.
+    PUBLIC_IPV6_ADDR.lock().unwrap().0 = found;
 }
 
 // A punch packet carries a magic and a transaction id so a reply can be *proven* to answer this
@@ -2612,9 +2525,7 @@ pub async fn punch_udp(
 fn test_ipv6_sync() {
     #[tokio::main(flavor = "current_thread")]
     async fn func() {
-        if let Some(job) = test_ipv6().await {
-            job.await.ok();
-        }
+        test_ipv6().await;
     }
     std::thread::spawn(func);
 }
@@ -3224,5 +3135,32 @@ mod tests {
         // `decode_id_pk` is the same blob minus the fingerprint, so the field is invisible to
         // non-WebRTC handshakes.
         assert_eq!(decode_id_pk(&signed, &pk).unwrap(), (id, their_pk));
+    }
+
+    #[test]
+    fn only_a_public_ipv6_address_is_offered_and_nobody_is_asked_for_it() {
+        for (ip, public) in [
+            ("2409:40e3::1", true),
+            ("2a00:1450::5", true),
+            ("::1", false),
+            ("::", false),
+            ("fe80::1", false),
+            ("fd00::1", false),
+            ("ff02::1", false),
+            ("::ffff:8.8.8.8", false),
+            ("8.8.8.8", false),
+        ] {
+            let addr = SocketAddr::new(ip.parse().unwrap(), 4242);
+            let found = global_ipv6(addr);
+            assert_eq!(found.is_some(), public, "{ip}");
+            assert!(found.map_or(true, |a| a.port() == 0 && a.ip() == addr.ip()));
+        }
+    }
+
+    #[tokio::test]
+    async fn looking_for_the_ipv6_address_never_waits_for_the_network() {
+        let start = Instant::now();
+        test_ipv6().await;
+        assert!(start.elapsed() < Duration::from_millis(200));
     }
 }

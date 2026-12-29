@@ -3057,7 +3057,12 @@ impl Connection<'_> {
         if let Some(p) = self.start_cm_ipc_para.take() {
             tokio::spawn(async move {
                 let tx_from_cm_clone = p.tx_from_cm.clone();
-                if let Err(err) = start_ipc(p.rx_to_cm, p.tx_from_cm, p.window_ready).await {
+                let silent = crate::window_watch::went_silent(p.window_ready.subscribe());
+                let ended = tokio::select! {
+                    res = start_ipc(p.rx_to_cm, p.tx_from_cm, p.window_ready) => res,
+                    _ = silent => Err(hbb_common::anyhow::anyhow!("the connection window does not answer")),
+                };
+                if let Err(err) = ended {
                     log::warn!("ipc to connection manager exit: {}", err);
                     // A session is never hidden: without its window it ends, on every platform
                     // and without exceptions. Sending fails only when it is already over.

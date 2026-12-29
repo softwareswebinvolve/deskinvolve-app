@@ -54,6 +54,7 @@ class _TeamScreenState extends State<TeamScreen> with WindowListener {
 
   @override
   void onWindowClose() {
+    closeDialogs(context);
     bind.mainOnMainWindowClose();
   }
 

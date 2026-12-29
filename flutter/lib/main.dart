@@ -27,6 +27,7 @@ import 'common.dart';
 import 'consts.dart';
 import 'deskinvolve/app.dart';
 import 'mobile/pages/home_page.dart';
+import 'deskinvolve/window.dart';
 import 'mobile/pages/server_page.dart';
 import 'mobile/widgets/deploy_dialog.dart';
 import 'models/platform_model.dart';
@@ -155,10 +156,13 @@ void runMainApp(bool startService) async {
   windowManager.waitUntilReadyToShow(windowOptions, () async {
     if (bind.isIncomingOnly()) {
       // One simple screen of a fixed size, set before the window is placed.
-      await windowManager.setSize(getIncomingOnlyHomeSize());
+      await fitMainWindow(wanted: getIncomingOnlyHomeSize());
     }
     // Restore the location of the main window before window hide or show.
     await restoreWindowPosition(WindowType.Main);
+    // The remembered place can be on another screen, or partly outside it.
+    await fitMainWindow(
+        wanted: bind.isIncomingOnly() ? getIncomingOnlyHomeSize() : null);
     // Check the startup argument, if we successfully handle the argument, we keep the main window hidden.
     windowManager.show();
     windowManager.focus();
@@ -333,6 +337,17 @@ showCmWindow({bool isStartup = false}) async {
     }
     await _reportCmWindow();
   }
+}
+
+/// Every second while someone is connected or asks: the core ends a session when this stops
+/// (`src/window_watch.rs`). "Show desktop" must not hide the bar.
+Future<void> sayCmWindowIsThere() async {
+  if (!_isCmReadyToShow || gFFI.serverModel.clients.isEmpty) return;
+  if (await windowManager.isMinimized() || !await windowManager.isVisible()) {
+    await windowManager.restore();
+    await windowManager.show(inactive: true);
+  }
+  await _reportCmWindow();
 }
 
 /// What the core waits for before it shares anything (`src/ui_cm_interface.rs`).

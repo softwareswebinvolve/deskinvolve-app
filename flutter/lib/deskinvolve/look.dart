@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import 'words.dart';
@@ -307,7 +308,30 @@ class Panel extends StatelessWidget {
       );
 }
 
-/// Opens one of our screens as a dialog in our colours and language.
+/// A dialog that leaves the title bar free: one click on X closes the app, not the dialog.
+class _OurDialogRoute<T> extends DialogRoute<T> {
+  _OurDialogRoute({
+    required super.context,
+    required super.builder,
+    required super.themes,
+    required this.clickOutsideCloses,
+    // Also what makes Esc close it.
+  }) : super(barrierDismissible: true);
+
+  final bool clickOutsideCloses;
+
+  @override
+  Widget buildModalBarrier() => Padding(
+        padding: const EdgeInsets.only(top: kDesktopRemoteTabBarHeight),
+        child: AbsorbPointer(
+          absorbing: !clickOutsideCloses,
+          child: super.buildModalBarrier(),
+        ),
+      );
+}
+
+/// Opens one of our screens as a dialog in our colours and language. Esc closes it without an
+/// answer.
 Future<T?> showOurDialog<T>(
   BuildContext context,
   Words words,
@@ -315,11 +339,20 @@ Future<T?> showOurDialog<T>(
   double width = 420,
   bool clickOutsideCloses = true,
 }) =>
-    showDialog<T>(
+    Navigator.of(context, rootNavigator: true).push(_OurDialogRoute<T>(
       context: context,
-      barrierDismissible: clickOutsideCloses,
+      themes: InheritedTheme.capture(
+        from: context,
+        to: Navigator.of(context, rootNavigator: true).context,
+      ),
+      clickOutsideCloses: clickOutsideCloses,
       builder: (_) => Dialog(
-        insetPadding: const EdgeInsets.all(16),
+        insetPadding: const EdgeInsets.fromLTRB(
+          16,
+          kDesktopRemoteTabBarHeight + 8,
+          16,
+          16,
+        ),
         clipBehavior: Clip.antiAlias,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
         child: SizedBox(
@@ -333,4 +366,9 @@ Future<T?> showOurDialog<T>(
           ),
         ),
       ),
-    );
+    ));
+
+/// A window that comes back later starts without an old dialog.
+void closeDialogs(BuildContext context) =>
+    Navigator.of(context, rootNavigator: true)
+        .popUntil((route) => route is! _OurDialogRoute);
