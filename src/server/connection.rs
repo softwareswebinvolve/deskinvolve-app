@@ -250,6 +250,16 @@ lazy_static::lazy_static! {
     static ref WALLPAPER_REMOVER: Arc<Mutex<Option<WallPaperRemover>>> = Default::default();
 }
 pub static CLICK_TIME: AtomicI64 = AtomicI64::new(0);
+
+/// When a caller last clicked or typed. The connection window accepts nothing close to it.
+pub fn click_time() -> i64 {
+    #[cfg(windows)]
+    if super::portable_service::client::press_waiting() {
+        return get_time();
+    }
+    CLICK_TIME.load(Ordering::SeqCst)
+}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub static MOUSE_MOVE_TIME: AtomicI64 = AtomicI64::new(0);
 
@@ -6709,7 +6719,7 @@ async fn start_ipc(
                                 window_ready.send_replace(shown);
                             }
                             ipc::Data::ClickTime(_)=> {
-                                let ct = CLICK_TIME.load(Ordering::SeqCst);
+                                let ct = click_time();
                                 let data = ipc::Data::ClickTime(ct);
                                 stream.send(&data).await?;
                             }

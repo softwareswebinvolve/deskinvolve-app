@@ -893,10 +893,17 @@ fn get_modifier_state(key: Key, en: &mut Enigo) -> bool {
     }
 }
 
+/// Any mouse button, because Windows can swap them.
+#[cfg(windows)]
+pub fn is_button_press(evt: &MouseEvent, simulate: bool) -> bool {
+    let evt_type = evt.mask & MOUSE_TYPE_MASK;
+    simulate && (evt_type == MOUSE_TYPE_DOWN || evt_type == MOUSE_TYPE_UP)
+}
+
 /// Marks the moment when a caller's click or key is really carried out, which can be long after it
 /// arrived. The connection window does not count a press at that moment as one by the person here.
-#[cfg(target_os = "macos")]
-fn by_caller(press: bool, action: impl FnOnce()) -> impl FnOnce() {
+#[cfg(any(target_os = "macos", windows))]
+pub(super) fn by_caller(press: bool, action: impl FnOnce()) -> impl FnOnce() {
     move || {
         let mark = || {
             if press {
@@ -910,7 +917,7 @@ fn by_caller(press: bool, action: impl FnOnce()) -> impl FnOnce() {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", windows)))]
 mod by_caller_tests {
     use super::*;
 

@@ -25,7 +25,7 @@ use std::{
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     time::Duration,
@@ -801,7 +801,11 @@ pub mod server {
                                     }
                                     Mouse((v, conn, username, argb, simulate, show_cursor)) => {
                                         if let Ok(evt) = MouseEvent::parse_from_bytes(&v) {
+                                            let press = crate::input_service::is_button_press(&evt, simulate);
                                             crate::input_service::handle_mouse_(&evt, conn, username, argb, simulate, show_cursor);
+                                            if press {
+                                                stream.send(&Data::DataPortableService(PressDone)).await.ok();
+                                            }
                                         }
                                     }
                                     Pointer((v, conn)) => {
@@ -813,6 +817,7 @@ pub mod server {
                                         if let Ok(evt) = KeyEvent::parse_from_bytes(&v) {
                                             crate::input_service::handle_key_(&evt);
                                         }
+                                        stream.send(&Data::DataPortableService(PressDone)).await.ok();
                                     }
                                     _ => {}
                                 },
@@ -1401,6 +1406,7 @@ pub mod client {
                                                                     stream.send(&Data::DataPortableService(ConnCount(Some(remote_count)))).await.ok();
                                                                 }
                                                             },
+                                                            PressDone => presses_done(1),
                                                             WillClose => {
                                                                 log::info!("portable service will close");
                                                                 break;
@@ -1424,7 +1430,7 @@ pub mod client {
                                                 }
                                             }
                                         }
-                                        *RUNNING.lock().unwrap() = false;
+                                        stop_sending(&mut rx);
                                         *STARTING.lock().unwrap() = false;
                                     });
                                 }
@@ -1440,6 +1446,58 @@ pub mod client {
                 ready.send(Err(err))?;
                 Ok(())
             }
+        }
+    }
+
+    /// The caller's clicks and keys that the elevated process has not yet reported as done.
+    static WAITING_PRESSES: AtomicUsize = AtomicUsize::new(0);
+
+    /// A waiting press can hit the connection window at any moment, so it counts as "now".
+    pub fn press_waiting() -> bool {
+        WAITING_PRESSES.load(Ordering::SeqCst) > 0
+    }
+
+    pub(super) fn presses_done(count: usize) {
+        // The time first: in between, the press must count one way or the other.
+        crate::server::CLICK_TIME.store(hbb_common::get_time(), Ordering::SeqCst);
+        WAITING_PRESSES
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                Some(n.saturating_sub(count))
+            })
+            .ok();
+    }
+
+    /// Hands input to the elevated process. False if there is none, then this process does it.
+    pub(super) fn send_input(
+        press: bool,
+        data: impl FnOnce() -> ResultType<DataPortableService>,
+    ) -> bool {
+        // Held until the data is queued, so that `stop_sending` misses nothing.
+        let running = RUNNING.lock().unwrap();
+        if !*running {
+            return false;
+        }
+        if press {
+            WAITING_PRESSES.fetch_add(1, Ordering::SeqCst);
+        }
+        let sent = data().and_then(|data| ipc_send(Data::DataPortableService(data)));
+        if let Err(err) = sent {
+            log::error!("Failed to pass input to the elevated process: {err}");
+            if press {
+                presses_done(1);
+            }
+        }
+        true
+    }
+
+    /// Input that the elevated process has not received is dropped: it must not happen later.
+    pub(super) fn stop_sending(rx: &mut mpsc::UnboundedReceiver<Data>) {
+        let mut running = RUNNING.lock().unwrap();
+        *running = false;
+        while rx.try_recv().is_ok() {}
+        let waiting = WAITING_PRESSES.load(Ordering::SeqCst);
+        if waiting > 0 {
+            presses_done(waiting);
         }
     }
 
@@ -1461,40 +1519,6 @@ pub mod client {
             }
             FALSE
         }
-    }
-
-    fn handle_mouse_(
-        evt: &MouseEvent,
-        conn: i32,
-        username: String,
-        argb: u32,
-        simulate: bool,
-        show_cursor: bool,
-    ) -> ResultType<()> {
-        let mut v = vec![];
-        evt.write_to_vec(&mut v)?;
-        ipc_send(Data::DataPortableService(DataPortableService::Mouse((
-            v,
-            conn,
-            username,
-            argb,
-            simulate,
-            show_cursor,
-        ))))
-    }
-
-    fn handle_pointer_(evt: &PointerDeviceEvent, conn: i32) -> ResultType<()> {
-        let mut v = vec![];
-        evt.write_to_vec(&mut v)?;
-        ipc_send(Data::DataPortableService(DataPortableService::Pointer((
-            v, conn,
-        ))))
-    }
-
-    fn handle_key_(evt: &KeyEvent) -> ResultType<()> {
-        let mut v = vec![];
-        evt.write_to_vec(&mut v)?;
-        ipc_send(Data::DataPortableService(DataPortableService::Key(v)))
     }
 
     pub fn create_capturer(
@@ -1535,33 +1559,81 @@ pub mod client {
         simulate: bool,
         show_cursor: bool,
     ) {
-        if RUNNING.lock().unwrap().clone() {
+        use crate::input_service::{by_caller, handle_mouse_, is_button_press};
+        let press = is_button_press(evt, simulate);
+        let sent = send_input(press, || {
             crate::input_service::update_latest_input_cursor_time(conn);
-            handle_mouse_(evt, conn, username, argb, simulate, show_cursor).ok();
-        } else {
-            crate::input_service::handle_mouse_(evt, conn, username, argb, simulate, show_cursor);
+            Ok(DataPortableService::Mouse((
+                evt.write_to_bytes()?,
+                conn,
+                username.clone(),
+                argb,
+                simulate,
+                show_cursor,
+            )))
+        });
+        if !sent {
+            by_caller(press, || {
+                handle_mouse_(evt, conn, username, argb, simulate, show_cursor)
+            })();
         }
     }
 
     pub fn handle_pointer(evt: &PointerDeviceEvent, conn: i32) {
-        if RUNNING.lock().unwrap().clone() {
+        let sent = send_input(false, || {
             crate::input_service::update_latest_input_cursor_time(conn);
-            handle_pointer_(evt, conn).ok();
-        } else {
+            Ok(DataPortableService::Pointer((evt.write_to_bytes()?, conn)))
+        });
+        if !sent {
             crate::input_service::handle_pointer_(evt, conn);
         }
     }
 
     pub fn handle_key(evt: &KeyEvent) {
-        if RUNNING.lock().unwrap().clone() {
-            handle_key_(evt).ok();
-        } else {
-            crate::input_service::handle_key_(evt);
+        let sent = send_input(true, || Ok(DataPortableService::Key(evt.write_to_bytes()?)));
+        if !sent {
+            crate::input_service::by_caller(true, || crate::input_service::handle_key_(evt))();
         }
     }
 
     pub fn running() -> bool {
         RUNNING.lock().unwrap().clone()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_press_counts_as_now_until_the_elevated_process_reports_it() {
+            let clock = || crate::server::click_time();
+            let key = || Ok(DataPortableService::Key(vec![]));
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            *SENDER.lock().unwrap() = Some(tx);
+            assert!(!send_input(true, key), "no elevated process");
+            assert!(!press_waiting());
+
+            *RUNNING.lock().unwrap() = true;
+            assert!(send_input(false, key));
+            assert!(!press_waiting(), "moving the mouse is not a press");
+            assert!(send_input(true, key));
+            std::thread::sleep(Duration::from_millis(30));
+            let later = hbb_common::get_time();
+            assert!(clock() >= later, "a waiting press can still happen");
+            presses_done(1);
+            assert!(!press_waiting());
+            assert!(clock() >= later, "it happened just now");
+            let done = clock();
+            std::thread::sleep(Duration::from_millis(30));
+            assert_eq!(clock(), done, "from here on it gets older");
+
+            assert!(send_input(true, key));
+            stop_sending(&mut rx);
+            assert!(!press_waiting());
+            assert!(rx.try_recv().is_err(), "input left over must not happen later");
+            assert!(!send_input(true, key));
+            *SENDER.lock().unwrap() = None;
+        }
     }
 }
 

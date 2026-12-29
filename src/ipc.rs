@@ -336,6 +336,8 @@ pub enum DataPortableService {
     RequestStart,
     WillClose,
     CmShowElevation(bool),
+    /// The elevated process has carried out a click or key of the caller.
+    PressDone,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -874,7 +876,7 @@ async fn handle(data: Data, stream: &mut Connection) {
             allow_err!(stream.send(&Data::SystemInfo(Some(info))).await);
         }
         Data::ClickTime(_) => {
-            let t = crate::server::CLICK_TIME.load(Ordering::SeqCst);
+            let t = crate::server::click_time();
             allow_err!(stream.send(&Data::ClickTime(t)).await);
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -2492,9 +2494,9 @@ pub async fn set_install_option(k: String, v: String) -> ResultType<()> {
 
 #[cfg(test)]
 mod test {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     use super::*;
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn one_way_password_refresh_reports_listener_disconnect() {
         const TIMEOUT_MS: u64 = 1_000;
