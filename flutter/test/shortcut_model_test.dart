@@ -299,17 +299,14 @@ void main() {
     });
   }
 
-  test('the voice call shortcut respects the toolbar option', () async {
+  // DeskInvolve has no voice calls: the microphone is never used.
+  test('the voice call shortcut never starts a call', () async {
     final binding = _ToolbarBinding();
     platformFFI.setBindingForTesting(binding);
     registerSessionShortcutActions(session);
     model.onTriggered(kShortcutActionToggleVoiceCall);
     await pumpEventQueue();
-    expect(binding.voiceCallRequests, 1);
-    binding.option = kOptionHideToolbarVoiceCall;
-    model.onTriggered(kShortcutActionToggleVoiceCall);
-    await pumpEventQueue();
-    expect(binding.voiceCallRequests, 1);
+    expect(binding.voiceCallRequests, 0);
   });
 
   test('fresh Chat shortcut sends through its outgoing session', () async {
