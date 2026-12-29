@@ -75,17 +75,26 @@ class AboutScreen extends StatelessWidget {
       );
 }
 
+/// The numbers come from `online_state` in src/policy.rs.
+SvcStatus serviceStatus(Object? number) {
+  switch (number) {
+    case 1:
+      return SvcStatus.ready;
+    case 0:
+      return SvcStatus.connecting;
+    case -2:
+      return SvcStatus.unreadable;
+    default:
+      return SvcStatus.notReady;
+  }
+}
+
 /// Reads the connection state once and shares it with the rest of the app. The number of open
 /// video sessions also decides whether a remote mouse may use this window.
 Future<int> readConnectStatus() async {
   final status =
       jsonDecode(await bind.mainGetConnectStatus()) as Map<String, dynamic>;
-  final number = status['status_num'];
-  stateGlobal.svcStatus.value = number == 1
-      ? SvcStatus.ready
-      : number == 0
-          ? SvcStatus.connecting
-          : SvcStatus.notReady;
+  stateGlobal.svcStatus.value = serviceStatus(status['status_num']);
   final sessions = status['video_conn_count'];
   if (sessions is int) stateGlobal.videoConnCount.value = sessions;
   return sessions is int ? sessions : 0;

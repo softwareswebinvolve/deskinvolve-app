@@ -62,6 +62,19 @@ fn reachable_at(now: Instant) -> bool {
         && (window_is_open(now) || Config::has_local_permanent_password())
 }
 
+/// What the screens get instead of a connection state while the settings cannot be read. The ID is
+/// invented then, so they show neither it nor "check your internet".
+const SETTINGS_UNREADABLE: i64 = -2;
+
+pub fn online_state() -> i64 {
+    use hbb_common::config;
+    if config::Config::is_unreadable() {
+        SETTINGS_UNREADABLE
+    } else {
+        config::get_online_state()
+    }
+}
+
 fn config_is_on(option: &str) -> bool {
     hbb_common::config::Config::get_option(option) == "Y"
 }

@@ -74,6 +74,10 @@ class Words {
         'No connection. Check your internet. We keep trying.',
         'कनेक्शन नहीं है। अपना इंटरनेट देखें। हम कोशिश करते रहेंगे।',
       );
+  String get unreadable => _(
+        'DeskInvolve cannot read its settings. Restart the computer and try again.',
+        'DeskInvolve अपनी सेटिंग्स नहीं पढ़ पा रहा है। कंप्यूटर रीस्टार्ट करें और फिर कोशिश करें।',
+      );
   String get paused =>
       _('DeskInvolve Support is turned off.', 'DeskInvolve Support बंद है।');
   String get turnOn => _('Turn on', 'चालू करें');
