@@ -61,3 +61,5 @@ flutter/web/
 # Local git worktrees
 .worktrees/
 flutter/*.sh
+# The names of one DeskInvolve app were written into this tree: never commit from it.
+/.deskinvolve-identity
