@@ -166,7 +166,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn admin_terminal_waits_for_os_credentials_before_requesting_approval() {
+    async fn no_windows_password_leaves_this_computer() {
         if hbb_common::brand::IS_SUPPORT {
             return; // the Support app opens no connections, see `policy::require_team`
         }
@@ -174,7 +174,6 @@ mod tests {
         {
             let mut lc = session.lc.write().unwrap();
             lc.conn_type = ConnType::TERMINAL;
-            lc.is_terminal_admin = true;
             assert!(lc.set_login_method("request-approval"));
         }
         let (mut stream, mut peer) = connection().await;
@@ -190,7 +189,7 @@ mod tests {
             )
             .await
         );
-        assert!(peer.next_timeout(50).await.is_none());
+        peer.next_timeout(3000).await.unwrap().unwrap();
         client::handle_login_from_ui(
             session.lc.clone(),
             "administrator".into(),
@@ -206,8 +205,9 @@ mod tests {
         let message = Message::parse_from_bytes(&bytes).unwrap();
         let login = message.login_request();
         assert!(login.password.is_empty());
-        assert_eq!(login.os_login.username, "administrator");
-        assert_eq!(login.os_login.password, "os password");
+        assert!(login.os_login.username.is_empty() && login.os_login.password.is_empty());
+        let sent = String::from_utf8_lossy(&bytes).to_string();
+        assert!(!sent.contains("administrator") && !sent.contains("os password"));
     }
 
     #[test]

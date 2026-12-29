@@ -923,13 +923,6 @@ class FfiModel with ChangeNotifier {
       enter2FaDialog(sessionId, dialogManager);
     } else if (type == 'input-password') {
       enterPasswordDialog(sessionId, dialogManager);
-    } else if (type == 'terminal-admin-login' ||
-        type == 'terminal-admin-login-request-approval') {
-      enterUserLoginDialog(sessionId, dialogManager, 'terminal-admin-login-tip',
-          waitForAccept: type == 'terminal-admin-login-request-approval');
-    } else if (type == 'terminal-admin-login-password') {
-      enterUserLoginAndPasswordDialog(
-          sessionId, dialogManager, 'terminal-admin-login-tip');
     } else if (type == 'restarting') {
       // Treat restart messages as reconnect control events. Rust still sends
       // title/text for legacy UI and translation reuse; Flutter keeps the last

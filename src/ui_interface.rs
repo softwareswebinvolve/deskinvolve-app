@@ -974,7 +974,8 @@ pub fn is_permanent_password_set() -> bool {
             let (storage, _) = Config::get_local_permanent_password_storage_and_salt();
             storage.is_empty()
         };
-        if daemon_is_set || !local_storage_is_empty {
+        // On Windows the user's settings never hold it, see `Data::SyncConfig` in ipc.rs.
+        if !cfg!(windows) && (daemon_is_set || !local_storage_is_empty) {
             allow_err!(ipc::sync_permanent_password_storage_from_daemon());
         }
         daemon_is_set

@@ -2813,7 +2813,6 @@ struct ConnToken {
 pub struct LoginConfigHandler {
     id: String,
     pub conn_type: ConnType,
-    pub is_terminal_admin: bool,
     hash: Hash,
     password: Vec<u8>, // remember password for reconnect
     pub remember: bool,
@@ -3000,26 +2999,6 @@ impl LoginConfigHandler {
         self.record_state = false;
         self.record_permission = true;
 
-        // `std::env::remove_var("IS_TERMINAL_ADMIN");` is called in `session_add_sync()` - `flutter_ffi.rs`.
-        let is_terminal_admin = conn_type == ConnType::TERMINAL
-            && std::env::var("IS_TERMINAL_ADMIN").map_or(false, |v| v == "Y");
-        self.is_terminal_admin = is_terminal_admin;
-    }
-
-    /// Check if the client should auto login.
-    /// Return password if the client should auto login, otherwise return empty string.
-    pub fn should_auto_login(&self) -> String {
-        if get_builtin_option(keys::OPTION_HIDE_TOOLBAR_OS_PASSWORD) == "Y" {
-            return String::new();
-        }
-        let l = self.lock_after_session_end.v;
-        let a = !self.get_option("auto-login").is_empty();
-        let p = self.get_option("os-password");
-        if !p.is_empty() && l && a {
-            p
-        } else {
-            "".to_owned()
-        }
     }
 
     /// Load [`PeerConfig`].
@@ -3753,11 +3732,12 @@ impl LoginConfigHandler {
         serde_json::to_string::<HashMap<String, String>>(&x).unwrap_or_default()
     }
 
-    /// Create a [`Message`] for login.
+    /// Create a [`Message`] for login. A name and password of the other computer's Windows are never
+    /// sent: Support refuses them.
     fn create_login_msg(
         &self,
-        os_username: String,
-        os_password: String,
+        _os_username: String,
+        _os_password: String,
         password: Vec<u8>,
     ) -> Message {
         let my_id = Config::get_id();
@@ -3809,16 +3789,6 @@ impl LoginConfigHandler {
         } else {
             Bytes::new()
         };
-        let os_login: MessageField<OSLogin> = if self.conn_type == ConnType::TERMINAL {
-            Some(OSLogin {
-                username: os_username,
-                password: os_password,
-                ..Default::default()
-            })
-            .into()
-        } else {
-            Default::default()
-        };
         let mut lr = LoginRequest {
             username: pure_id,
             password: password.into(),
@@ -3828,7 +3798,6 @@ impl LoginConfigHandler {
             option: self.get_option_message(true).into(),
             session_id: self.session_id,
             version: crate::VERSION.to_string(),
-            os_login,
             hwid,
             avatar,
             ..Default::default()
@@ -3928,11 +3897,7 @@ impl LoginConfigHandler {
     }
 
     pub fn get_key_terminal_service_id(&self) -> &'static str {
-        if self.is_terminal_admin {
-            "terminal-admin-service-id"
-        } else {
-            "terminal-service-id"
-        }
+        "terminal-service-id"
     }
 }
 
@@ -4378,72 +4343,12 @@ fn activate_os(interface: &impl Interface, send_left_click: bool) {
     */
 }
 
-/// Input the OS's password.
-///
-/// # Arguments
-///
-/// * `p` - The password.
-/// * `activate` - Whether to activate OS.
-/// * `interface` - The interface for sending data.
-pub fn input_os_password(p: String, activate: bool, interface: impl Interface) {
-    std::thread::spawn(move || {
-        _input_os_password(p, activate, interface);
-    });
-}
-
-/// Input the OS's password.
-///
-/// # Arguments
-///
-/// * `p` - The password.
-/// * `activate` - Whether to activate OS.
-/// * `interface` - The interface for sending data.
-fn _input_os_password(p: String, activate: bool, interface: impl Interface) {
-    let input_password = !p.is_empty();
+/// Wakes the other screen with a click, as after a long pause. Never types a password of the other
+/// computer's Windows, whatever is handed in: neither app sends or takes one.
+pub fn input_os_password(_password: String, activate: bool, interface: impl Interface) {
     if activate {
-        // Click event is used to bring up the password input box.
-        activate_os(&interface, input_password);
-        std::thread::sleep(Duration::from_millis(1200));
+        std::thread::spawn(move || activate_os(&interface, false));
     }
-    if !input_password {
-        return;
-    }
-    let mut key_event = KeyEvent::new();
-    key_event.mode = KeyboardMode::Legacy.into();
-    key_event.press = true;
-    let mut msg_out = Message::new();
-    key_event.set_seq(p);
-    msg_out.set_key_event(key_event.clone());
-    interface.send(Data::Message(msg_out.clone()));
-    key_event.set_control_key(ControlKey::Return);
-    msg_out.set_key_event(key_event);
-    interface.send(Data::Message(msg_out));
-}
-
-/// Auto Login. A peer that can check for its logon or lock screen gets the password and types it
-/// itself, only if it is there right then. Keys typed from here land in whatever has focus if the
-/// screen is not locked by the time they arrive.
-pub fn auto_login(p: String, pi: &PeerInfo, interface: impl Interface) {
-    if !is_peer_handling_os_login(pi) {
-        input_os_password(p, true, interface);
-        return;
-    }
-    std::thread::spawn(move || {
-        activate_os(&interface, true);
-        std::thread::sleep(Duration::from_millis(1200));
-        let mut msg_out = Message::new();
-        msg_out.set_os_login(OSLogin {
-            password: p,
-            ..Default::default()
-        });
-        interface.send(Data::Message(msg_out));
-    });
-}
-
-/// Windows and macOS peers from the 1.5.1 release handle `os_login`.
-fn is_peer_handling_os_login(pi: &PeerInfo) -> bool {
-    (pi.platform == crate::common::PLATFORM_WINDOWS || pi.platform == crate::common::PLATFORM_MACOS)
-        && hbb_common::get_version_number(&pi.version) >= hbb_common::get_version_number("1.5.1")
 }
 
 #[derive(Copy, Clone)]
@@ -4598,20 +4503,6 @@ pub async fn handle_hash(
     lc.write().unwrap().password = password.clone();
 
     let request_approval = lc.read().unwrap().skips_saved_password();
-
-    let is_terminal_admin = lc.read().unwrap().is_terminal_admin;
-    let is_terminal = lc.read().unwrap().conn_type.eq(&ConnType::TERMINAL);
-    if is_terminal && is_terminal_admin {
-        if request_approval {
-            interface.msgbox("terminal-admin-login-request-approval", "", "", "");
-        } else if password.is_empty() {
-            interface.msgbox("terminal-admin-login-password", "", "", "");
-        } else {
-            interface.msgbox("terminal-admin-login", "", "", "");
-        }
-        lc.write().unwrap().hash = hash;
-        return true;
-    }
 
     let password = if password.is_empty() {
         // login without password, the remote side can click accept
@@ -5723,33 +5614,6 @@ mod webrtc_race_tests {
 #[cfg(test)]
 #[path = "client/tests/trusted_devices_tests.rs"]
 mod trusted_devices_tests;
-
-#[cfg(test)]
-mod auto_login_tests {
-    use super::*;
-
-    #[test]
-    fn hidden_os_password_skips_auto_login_with_a_saved_password() {
-        let mut login = LoginConfigHandler::default();
-        login.config.lock_after_session_end.v = true;
-        let options = &mut login.config.options;
-        options.insert("auto-login".into(), "Y".into());
-        options.insert("os-password".into(), "saved".into());
-
-        let key = keys::OPTION_HIDE_TOOLBAR_OS_PASSWORD;
-        let settings = &config::BUILTIN_SETTINGS;
-        let previous = settings.write().unwrap().insert(key.into(), "Y".into());
-        let hidden = login.should_auto_login();
-        settings.write().unwrap().remove(key);
-        let visible = login.should_auto_login();
-        if let Some(value) = previous {
-            settings.write().unwrap().insert(key.into(), value);
-        }
-
-        assert!(hidden.is_empty());
-        assert_eq!(visible, "saved");
-    }
-}
 
 #[cfg(test)]
 mod kx_tests {

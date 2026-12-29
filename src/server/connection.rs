@@ -1,5 +1,4 @@
 #[cfg(target_os = "windows")]
-use super::login_failure_check::try_acquire_os_credential_login_gate;
 use super::login_failure_check::{
     evaluate_os_credential_policy, record_os_credential_failure, FailureScope,
 };
@@ -202,9 +201,6 @@ lazy_static::lazy_static! {
     static ref WAKELOCK_KEEP_AWAKE_OPTION: Arc::<Mutex<Option<bool>>> = Default::default();
 }
 
-#[cfg(target_os = "windows")]
-const TERMINAL_OS_LOGIN_FAILED_MSG: &str = "Incorrect username or password.";
-
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -241,14 +237,22 @@ async fn wait_for_peer_close(stream: &mut Stream, timeout: Duration) {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn should_use_terminal_os_login_scope(is_terminal: bool, os_login_username: &str) -> bool {
-    cfg!(target_os = "windows") && is_terminal && !os_login_username.trim().is_empty()
-}
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 lazy_static::lazy_static! {
     static ref WALLPAPER_REMOVER: Arc<Mutex<Option<WallPaperRemover>>> = Default::default();
 }
+/// Neither app ever sends or takes a password of the operating system. A caller could guess them
+/// here before anyone accepts, and an administrator's opened a terminal with all rights.
+fn refused_os_password(lr: &LoginRequest) -> Option<&'static str> {
+    let login = &lr.os_login;
+    if login.username.is_empty() && login.password.is_empty() {
+        None
+    } else {
+        Some("DeskInvolve Support does not accept a user name and password of the computer.")
+    }
+}
+
 /// Why a request for administrator rights is refused, if it is. Only Windows' own question, on the
 /// screen of the person here, gives them. An administrator's name and password would do it without
 /// that question for the built-in Administrator account.
@@ -522,6 +526,8 @@ pub struct Connection<'a> {
     // other values indicate current user
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     terminal_user_token: Option<TerminalUserToken>,
+    /// See `on_network_lost`.
+    may_come_back: bool,
     terminal_generic_service: Option<Box<GenericService>>,
 }
 
@@ -745,6 +751,7 @@ impl Connection<'_> {
             terminal_service_id: "".to_owned(),
             terminal_persistent: false,
             scope_violation_messages: HashSet::new(),
+            may_come_back: false,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             terminal_user_token: None,
             terminal_generic_service: None,
@@ -1116,7 +1123,7 @@ impl Connection<'_> {
                     if let Some(res) = res {
                         match res {
                             Err(err) => {
-                                conn.on_close(&err.to_string(), true).await;
+                                conn.on_network_lost(&err.to_string(), true).await;
                                 break;
                             },
                             Ok(bytes) => {
@@ -1137,7 +1144,7 @@ impl Connection<'_> {
                             }
                         }
                     } else {
-                        conn.on_close("Reset by the peer", true).await;
+                        conn.on_network_lost("Reset by the peer", true).await;
                         break;
                     }
                 },
@@ -1174,7 +1181,7 @@ impl Connection<'_> {
                         }
                     }
                     if let Err(err) = conn.stream.send(&value as &Message).await {
-                        conn.on_close(&err.to_string(), false).await;
+                        conn.on_network_lost(&err.to_string(), false).await;
                         break;
                     }
                 },
@@ -1224,7 +1231,7 @@ impl Connection<'_> {
                             #[cfg(not(target_os = "ios"))]
                             if let Some(msg_out) = crate::clipboard::get_msg_if_not_support_multi_clip(&conn.lr.version, &conn.lr.my_platform, _multi_clipboards) {
                                 if let Err(err) = conn.stream.send(&msg_out).await {
-                                    conn.on_close(&err.to_string(), false).await;
+                                    conn.on_network_lost(&err.to_string(), false).await;
                                     break;
                                 }
                                 continue;
@@ -1235,7 +1242,7 @@ impl Connection<'_> {
 
                     let msg: &Message = &msg;
                     if let Err(err) = conn.stream.send(msg).await {
-                        conn.on_close(&err.to_string(), false).await;
+                        conn.on_network_lost(&err.to_string(), false).await;
                         break;
                     }
                 },
@@ -1299,7 +1306,7 @@ impl Connection<'_> {
                 }
                 _ = test_delay_timer.tick() => {
                     if last_recv_time.elapsed() >= SEC30 {
-                        conn.on_close("Timeout", true).await;
+                        conn.on_network_lost("Timeout", true).await;
                         break;
                     }
                     // The control end will jump out of the loop after receiving LoginResponse and will not reply to the TestDelay
@@ -2668,41 +2675,6 @@ impl Connection<'_> {
         self.tx_input.send(MessageInput::Key((msg, press))).ok();
     }
 
-    // Auto Login: the password and Return the client would otherwise type itself, typed only if a
-    // check right before finds the logon or lock screen.
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
-    async fn type_auto_login_password(&self, password: String) {
-        // A peer can send this at any rate, hence the throttled logs.
-        let at_logon_screen = tokio::task::spawn_blocking(crate::platform::is_logon_screen)
-            .await
-            .unwrap_or_else(|e| {
-                hbb_common::throttled_log!(
-                    Duration::from_secs(60),
-                    error,
-                    "Failed to check the logon screen: {}",
-                    e
-                );
-                false
-            });
-        if !at_logon_screen {
-            hbb_common::throttled_log!(
-                Duration::from_secs(60),
-                info,
-                "Auto login dropped, not at the logon or lock screen"
-            );
-            return;
-        }
-        let mut key_event = KeyEvent::new();
-        key_event.mode = KeyboardMode::Legacy.into();
-        key_event.press = true;
-        key_event.set_seq(password);
-        self.input_key(key_event.clone(), false);
-        key_event.set_control_key(ControlKey::Return);
-        crate::click_clock::clicked();
-        MOUSE_MOVE_TIME.store(get_time(), Ordering::SeqCst);
-        self.input_key(key_event, true);
-    }
-
     fn verify_h1(&self, h1: &[u8]) -> bool {
         let mut hasher2 = Sha256::new();
         hasher2.update(h1);
@@ -3122,6 +3094,10 @@ impl Connection<'_> {
             if !self.check_id_whitelist().await {
                 return false;
             }
+            if let Some(refused) = refused_os_password(&lr) {
+                self.send_login_error_before_close(refused).await;
+                return false;
+            }
             match lr.union {
                 Some(login_request::Union::FileTransfer(ft)) => {
                     if !Self::permission(
@@ -3150,14 +3126,6 @@ impl Connection<'_> {
                         sleep(1.).await;
                         return false;
                     }
-                    #[cfg(target_os = "windows")]
-                    if !lr.os_login.username.is_empty() && !crate::platform::is_installed() {
-                        self.send_login_error("Supported only in the installed version.")
-                            .await;
-                        sleep(1.).await;
-                        return false;
-                    }
-
                     self.terminal = true;
                     if let Some(o) = self.options_in_login.as_ref() {
                         self.terminal_persistent =
@@ -3200,10 +3168,7 @@ impl Connection<'_> {
             }
 
             #[cfg(target_os = "windows")]
-            if self.terminal
-                && lr.os_login.username.trim().is_empty()
-                && crate::platform::is_prelogin()
-            {
+            if self.terminal && crate::platform::is_prelogin() {
                 self.send_login_error(
                     "No active console user logged on, please connect and logon first.",
                 )
@@ -3213,9 +3178,7 @@ impl Connection<'_> {
             }
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            if !should_use_terminal_os_login_scope(self.terminal, &lr.os_login.username) {
-                self.try_start_cm_ipc();
-            }
+            self.try_start_cm_ipc();
 
             // https://github.com/rustdesk/rustdesk-server-pro/discussions/646
             // `is_logon` is used to check login with `OPTION_ALLOW_LOGON_SCREEN_PASSWORD` == "Y".
@@ -3255,13 +3218,6 @@ impl Connection<'_> {
                 || (password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password)
                 || password::approve_mode() == ApproveMode::Both && !password::has_valid_password()
             {
-                #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                if should_use_terminal_os_login_scope(self.terminal, &lr.os_login.username) {
-                    if let Some(keep_alive) = self.prepare_terminal_login_for_authorization().await
-                    {
-                        return keep_alive;
-                    }
-                }
                 self.try_start_cm(lr.my_id, lr.my_name, false);
                 if hbb_common::get_version_number(&lr.version)
                     >= hbb_common::get_version_number("1.2.0")
@@ -3276,13 +3232,6 @@ impl Connection<'_> {
                 }
                 self.try_start_cm(lr.my_id.clone(), lr.my_name.clone(), self.authorized);
             } else if lr.password.is_empty() {
-                #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                if should_use_terminal_os_login_scope(self.terminal, &lr.os_login.username) {
-                    if let Some(keep_alive) = self.prepare_terminal_login_for_authorization().await
-                    {
-                        return keep_alive;
-                    }
-                }
                 self.try_start_cm(lr.my_id, lr.my_name, false);
             } else {
                 let (failure, res) = self.check_failure(0).await;
@@ -3572,13 +3521,8 @@ impl Connection<'_> {
                     }
                     self.update_auto_disconnect_timer();
                 }
-                #[cfg(any(target_os = "windows", target_os = "macos"))]
-                Some(message::Union::OsLogin(login)) => {
-                    if self.peer_keyboard_enabled() {
-                        self.type_auto_login_password(login.password).await;
-                    }
-                    self.update_auto_disconnect_timer();
-                }
+                // See `refused_os_password`.
+                Some(message::Union::OsLogin(_)) => {}
                 Some(message::Union::Clipboard(cb)) => {
                     if self.should_handle_text_clipboard_message() && self.clipboard_enabled() {
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -4286,26 +4230,14 @@ impl Connection<'_> {
     #[cfg(target_os = "macos")]
     fn fill_terminal_user_token(
         &mut self,
-        _username: &str,
-        _password: &str,
     ) -> Option<&'static str> {
         self.terminal_user_token = Some(TerminalUserToken::SelfUser);
         None
     }
 
-    // Try to fill user token for terminal connection.
-    // If username is empty, use the user token of the current session.
-    // If username is not empty, try to logon and check if the user is an administrator.
-    //    If the user is an administrator, use the user token of current process (SYSTEM).
-    //    If the user is not an administrator, return an error message.
-    // Note: Only local and domain users are supported, Microsoft account (online account) not supported for now.
+    // The terminal has the rights of the person who is signed in, never more.
     #[cfg(target_os = "windows")]
-    fn fill_terminal_user_token(&mut self, username: &str, password: &str) -> Option<&'static str> {
-        // No need to check if the password is empty.
-        if !username.is_empty() {
-            return self.handle_administrator_check(username, password);
-        }
-
+    fn fill_terminal_user_token(&mut self) -> Option<&'static str> {
         if crate::platform::is_prelogin() {
             self.terminal_user_token = None;
             return Some("No active console user logged on, please connect and logon first.");
@@ -4317,40 +4249,6 @@ impl Connection<'_> {
 
         self.terminal_user_token = Some(TerminalUserToken::SelfUser);
         None
-    }
-
-    #[cfg(target_os = "windows")]
-    fn handle_administrator_check(
-        &mut self,
-        username: &str,
-        password: &str,
-    ) -> Option<&'static str> {
-        let check_admin_res =
-            crate::platform::get_logon_user_token(username, password).map(|token| {
-                let is_token_admin = crate::platform::is_user_token_admin(token);
-                unsafe {
-                    hbb_common::allow_err!(CloseHandle(HANDLE(token as _)));
-                };
-                is_token_admin
-            });
-        match check_admin_res {
-            Ok(Ok(b)) => {
-                if b {
-                    self.terminal_user_token = Some(TerminalUserToken::SelfUser);
-                    None
-                } else {
-                    Some(TERMINAL_OS_LOGIN_FAILED_MSG)
-                }
-            }
-            Ok(Err(e)) => {
-                log::error!("Failed to check if the user is an administrator: {}", e);
-                Some(TERMINAL_OS_LOGIN_FAILED_MSG)
-            }
-            Err(e) => {
-                log::error!("Failed to get logon user token: {}", e);
-                Some(TERMINAL_OS_LOGIN_FAILED_MSG)
-            }
-        }
     }
 
     #[cfg(target_os = "windows")]
@@ -4390,119 +4288,29 @@ impl Connection<'_> {
             return None;
         }
 
-        #[derive(Copy, Clone)]
-        enum TerminalAuthorizationMode {
-            OsLogin {
-                failure: ((i32, i32, i32), i32),
-                scope: FailureScope,
-            },
-            SessionUser,
-        }
-
-        let normalized_username = self.lr.os_login.username.trim().to_owned();
-        let auth_mode = if should_use_terminal_os_login_scope(self.terminal, &normalized_username) {
-            // Check failure state
-            let failure_scope = FailureScope::TerminalOsLogin;
-            let (failure, res) = self.check_failure_with_scope(0, failure_scope).await;
-            if !res {
-                log::warn!(
-                    "OS credential login blocked by failure policy: ip={} conn_id={} scope={:?}",
-                    self.ip,
-                    self.inner.id(),
-                    failure_scope
-                );
-                // Terminal OS login is sensitive. Close this connection instead of keeping it
-                // alive for retries on the same socket after a rate-limit block.
-                self.sent_final_message = true;
-                return Some(false);
-            }
-            TerminalAuthorizationMode::OsLogin {
-                failure,
-                scope: failure_scope,
-            }
-        } else {
-            TerminalAuthorizationMode::SessionUser
-        };
-
-        let is_terminal_os_login = matches!(auth_mode, TerminalAuthorizationMode::OsLogin { .. });
-        let failure_scope = match auth_mode {
-            TerminalAuthorizationMode::OsLogin { scope, .. } => scope,
-            TerminalAuthorizationMode::SessionUser => FailureScope::Default,
-        };
-
         #[cfg(target_os = "linux")]
         let terminal_login_error = linux_terminal::fill_token(&mut self.terminal_user_token).await;
         #[cfg(not(target_os = "linux"))]
-        let terminal_login_error = {
-            let username = normalized_username;
-            let password = self.lr.os_login.password.clone();
-            #[cfg(target_os = "windows")]
-            {
-                // Concurrency gate for terminal OS login with credentials, to prevent brute-force attacks.
-                let _os_login_concurrency_guard = if is_terminal_os_login {
-                    let guard = try_acquire_os_credential_login_gate();
-                    if guard.is_err() {
-                        log::warn!(
-                            "OS credential login blocked by concurrency gate: ip={} conn_id={} scope={:?}",
-                            self.ip,
-                            self.inner.id(),
-                            failure_scope
-                        );
-                        self.send_login_error("Please try 1 minute later").await;
-                        sleep(1.).await;
-                        self.post_alarm_audit(
-                            AlarmAuditType::TerminalOsLoginConcurrency,
-                            json!({
-                                "ip": self.ip,
-                                "id": self.lr.my_id.clone(),
-                                "name": self.lr.my_name.clone(),
-                            }),
-                        );
-                        return Some(false);
-                    }
-                    guard.ok()
-                } else {
-                    None
-                };
-                self.fill_terminal_user_token(&username, &password)
-            }
-            #[cfg(not(target_os = "windows"))]
-            {
-                self.fill_terminal_user_token(&username, &password)
-            }
-        };
+        let terminal_login_error = self.fill_terminal_user_token();
         if let Some(msg) = terminal_login_error {
-            if let TerminalAuthorizationMode::OsLogin { failure, scope } = auth_mode {
-                self.update_failure_with_scope(failure, false, 0, scope);
-            }
-            let auth_context = if is_terminal_os_login {
-                "OS credential login verification"
-            } else {
-                "Terminal session-user authorization"
-            };
+            let auth_context = "Terminal session-user authorization";
             #[cfg(target_os = "linux")]
             hbb_common::throttled_log!(
                 linux_terminal::LOG_INTERVAL,
                 warn,
-                "{auth_context} failed: ip={} conn_id={} scope={failure_scope:?} msg='{msg}'",
+                "{auth_context} failed: ip={} conn_id={} msg='{msg}'",
                 self.ip,
                 self.inner.id()
             );
             #[cfg(not(target_os = "linux"))]
             log::warn!(
-                "{} failed: ip={} conn_id={} scope={:?} msg='{}'",
-                auth_context,
+                "{auth_context} failed: ip={} conn_id={} msg='{msg}'",
                 self.ip,
-                self.inner.id(),
-                failure_scope,
-                msg
+                self.inner.id()
             );
             self.send_login_error(msg).await;
             sleep(1.).await;
             return Some(false);
-        }
-        if let TerminalAuthorizationMode::OsLogin { failure, scope } = auth_mode {
-            self.update_failure_with_scope(failure, true, 0, scope);
         }
 
         if let Some(is_user) =
@@ -4525,9 +4333,6 @@ impl Connection<'_> {
                     return Some(false);
                 }
             }
-        }
-        if is_terminal_os_login {
-            self.try_start_cm_ipc();
         }
         None
     }
@@ -5513,11 +5318,21 @@ impl Connection<'_> {
         }
     }
 
+    /// The network failed, so for `SESSION_TIMEOUT` the caller may come back without a new question.
+    async fn on_network_lost(&mut self, reason: &str, lock: bool) {
+        self.may_come_back = true;
+        self.on_close(reason, lock).await;
+    }
+
     async fn on_close(&mut self, reason: &str, lock: bool) {
         if self.closed {
             return;
         }
         self.closed = true;
+        if !self.may_come_back {
+            // Somebody or something here ended it: the next time needs a new Accept or password.
+            raii::AuthedConnID::check_remove_session(self.inner.id(), self.session_key());
+        }
         #[cfg(windows)]
         self.privacy_preparation.take();
         // If voice A,B -> C, and A,B has voice call
@@ -7783,6 +7598,72 @@ mod test {
         let source = include_str!("connection.rs");
         assert!(!source.contains(concat!("Data::VoiceCall", "Incoming")));
         assert!(!source.contains(concat!("Data::StartVoice", "Call")));
+    }
+
+    #[test]
+    fn only_a_lost_network_lets_a_caller_come_back_without_a_new_question() {
+        let key = |id: &str| SessionKey {
+            peer_id: id.to_owned(),
+            name: String::new(),
+            session_id: 1,
+        };
+        let known = |id: &str| SESSIONS.lock().unwrap().contains_key(&key(id));
+        for id in ["forget-test-1", "forget-test-2"] {
+            raii::AuthedConnID::update_or_insert_session(key(id), Some("password".into()), None);
+        }
+        raii::AuthedConnID::check_remove_session(-1, key("forget-test-1"));
+        assert!(!known("forget-test-1"));
+        assert!(known("forget-test-2"), "only this caller is forgotten");
+        SESSIONS.lock().unwrap().remove(&key("forget-test-2"));
+
+        // Which endings count as a lost network: receiving, sending and the 30 seconds of silence.
+        let source = include_str!("connection.rs");
+        let calls: Vec<_> = source
+            .split(concat!("conn.on_network", "_lost("))
+            .skip(1)
+            .map(|rest| rest.split(',').next().unwrap())
+            .collect();
+        let error = "&err.to_string()";
+        assert_eq!(
+            calls,
+            [error, "\"Reset by the peer\"", error, error, error, "\"Timeout\""]
+        );
+    }
+
+    #[test]
+    fn a_password_of_the_computer_is_refused_whatever_the_caller_wants() {
+        let mut lr = LoginRequest::new();
+        assert_eq!(refused_os_password(&lr), None);
+        // Older callers send the field empty.
+        lr.os_login = Some(OSLogin::new()).into();
+        lr.set_terminal(Terminal::new());
+        assert_eq!(refused_os_password(&lr), None);
+        for (username, password) in [("Administrator", ""), ("", "secret"), (" ", ""), (".\\a", "b")] {
+            lr.os_login = Some(OSLogin {
+                username: username.into(),
+                password: password.into(),
+                ..Default::default()
+            })
+            .into();
+            for terminal in [true, false] {
+                if terminal {
+                    lr.set_terminal(Terminal::new());
+                } else {
+                    lr.union = None;
+                }
+                assert!(refused_os_password(&lr).is_some(), "{username:?} {password:?}");
+            }
+        }
+        // Nothing here can check one with Windows, or types it at the sign-in screen.
+        for source in [include_str!("connection.rs"), include_str!("../platform/windows.rs")] {
+            for call in [concat!("Logon", "UserW"), concat!("type_auto_login", "_password")] {
+                assert!(!source.contains(call), "{call}");
+            }
+        }
+        // The refusal comes before anything looks at the request.
+        let source = include_str!("connection.rs");
+        let refusal = source.find("= refused_os_password(&lr)").unwrap();
+        assert!(refusal < source.find("Some(login_request::Union::Terminal(terminal))").unwrap());
     }
 
     #[test]

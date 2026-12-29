@@ -2199,10 +2199,6 @@ StreamSubscription? listenUniLinks() {
   return sub;
 }
 
-setEnvTerminalAdmin() {
-  bind.mainSetEnv(key: 'IS_TERMINAL_ADMIN', value: 'Y');
-}
-
 /// A link (or `--connect <id>`) can only name a computer. The Team app then asks before it
 /// connects; the Support app ignores links. See `deskinvolve/links.dart` for what is accepted.
 bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {

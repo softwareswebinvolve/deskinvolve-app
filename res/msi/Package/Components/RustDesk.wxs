@@ -29,11 +29,11 @@
 		<CustomAction Id="SetPropertyServiceStop.SetParam.PropertyName" Return="check" Property="PropertyName" Value="STOP_SERVICE" />
 		<CustomAction Id="TryDeleteStartupShortcut.SetParam" Return="check" Property="ShortcutName" Value="$(var.Product) Tray" />
 		<CustomAction Id="RemoveServiceSettings.SetParam" Return="check" Property="RemoveServiceSettings" Value="$(var.Product)" />
+		<CustomAction Id="RemoveServiceSettingsNow.SetParam" Return="check" Property="RemoveServiceSettingsNow" Value="$(var.Product)" />
 		<CustomAction Id="AddRegSoftwareSASGeneration.SetParam" Return="check" Property="AddRegSoftwareSASGeneration" Value="$(var.Product)" />
 		<CustomAction Id="RestoreSoftwareSASGeneration.SetParam" Return="check" Property="RestoreSoftwareSASGeneration" Value="$(var.Product)" />
 		<!-- As the user, whose own settings also hold the permanent password. -->
 		<CustomAction Id="ForgetPermanentAccess" ExeCommand="--forget-permanent-access" Execute="immediate" Impersonate="yes" Return="ignore" FileRef="App.exe" />
-		<CustomAction Id="RemoveAmyuniIdd.SetParam" Return="check" Property="RemoveAmyuniIdd" Value="[INSTALLFOLDER_INNER]" />
 		<!-- The app name comes first and is separated by '|', which cannot occur in a
 		     Windows path nor in a validated app name. wcautil's own delimiter is a
 		     literal wide char 128 that a Formatted value cannot carry, and [~] is
@@ -41,7 +41,6 @@
 		     itself. Passing the name keeps the dll free of it, so one build serves
 		     every custom client. -->
 		<CustomAction Id="InstallPrinter.SetParam" Return="check" Property="InstallPrinter" Value="[ProductName]|[INSTALLFOLDER_INNER]" />
-		<CustomAction Id="UninstallPrinter.SetParam" Return="check" Property="UninstallPrinter" Value="[ProductName]" />
 		<InstallExecuteSequence>
 
 			<Custom Action="SetPropertyIsServiceRunning" After="InstallInitialize" Condition="Installed" />
@@ -94,6 +93,9 @@
 			<Custom Action="ForgetPermanentAccess" Before="TerminateProcesses.SetParam" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
 			<Custom Action="RemoveServiceSettings" After="RemoveRuntimeGeneratedFiles" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
 			<Custom Action="RemoveServiceSettings.SetParam" Before="RemoveServiceSettings" />
+			<!-- Without rollback there is no commit step, so then it happens at once. -->
+			<Custom Action="RemoveServiceSettingsNow" After="RemoveServiceSettings" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND RollbackDisabled" />
+			<Custom Action="RemoveServiceSettingsNow.SetParam" Before="RemoveServiceSettingsNow" />
 			<Custom Action="RestoreSoftwareSASGeneration" After="RemoveServiceSettings" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
 			<Custom Action="RestoreSoftwareSASGeneration.SetParam" Before="RestoreSoftwareSASGeneration" />
 
@@ -105,13 +107,8 @@
 			<Custom Action="RemoveFirewallRules" Before="RemoveFiles"/>
 			<Custom Action="RemoveFirewallRules.SetParam" Before="RemoveFirewallRules"/>
 
-			<Custom Action="UninstallPrinter" Before="RemoveRuntimeGeneratedFiles" Condition="VersionNT &gt;= 603" />
-			<Custom Action="UninstallPrinter.SetParam" Before="UninstallPrinter" Condition="VersionNT &gt;= 603" />
-
 			<Custom Action="TerminateProcesses" Before="RemoveRuntimeGeneratedFiles"/>
 			<Custom Action="TerminateProcesses.SetParam" Before="TerminateProcesses"/>
-			<Custom Action="RemoveAmyuniIdd" Before="RemoveRuntimeGeneratedFiles"/>
-			<Custom Action="RemoveAmyuniIdd.SetParam" Before="RemoveAmyuniIdd"/>
 		</InstallExecuteSequence>
 
 		<!-- Shortcuts -->

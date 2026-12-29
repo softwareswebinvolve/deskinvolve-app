@@ -985,6 +985,8 @@ async fn handle(data: Data, stream: &mut Connection) {
                     value = Some(Config::get_id());
                 } else if name == "temporary-password" {
                     value = Some(crate::server::shown_one_time_password());
+                } else if cfg!(windows) && name == "permanent-password-storage-and-salt" {
+                    value = None;
                 } else if name == "permanent-password-storage-and-salt" {
                     let (storage, salt) = Config::get_local_permanent_password_storage_and_salt();
                     value = Some(storage + "\n" + &salt);
@@ -1118,6 +1120,13 @@ async fn handle(data: Data, stream: &mut Connection) {
             let t = Config::get_nat_type();
             allow_err!(stream.send(&Data::NatType(Some(t))).await);
         }
+        // Nothing of ours sends its whole settings on Windows.
+        #[cfg(windows)]
+        Data::SyncConfig(Some(_)) => {
+            let refused = "Settings are not taken from another program".to_owned();
+            allow_err!(stream.send(&Data::SecurityConfigError(refused)).await);
+        }
+        #[cfg(not(windows))]
         Data::SyncConfig(Some(configs)) => {
             let (config, config2) = *configs;
             let _chk = CheckIfRestart::new();
@@ -1161,9 +1170,17 @@ async fn handle(data: Data, stream: &mut Connection) {
             let config2 = Config2::get();
             let mut config2 = config2;
             remove_preserved_keys(&mut config2.options);
+            let config = Config::get();
+            // On Windows permanent access stays with the service: a copy in the user's own settings
+            // would survive it. The windows ask for "permanent-password-set" instead.
+            #[cfg(windows)]
+            let (config, config2) = (
+                config.with_permanent_password_of(&Config::default()),
+                config2.with_trusted_devices_of(&Config2::default()),
+            );
             allow_err!(
                 stream
-                    .send(&Data::SyncConfig(Some((Config::get(), config2).into())))
+                    .send(&Data::SyncConfig(Some((config, config2).into())))
                     .await
             );
         }
@@ -2030,7 +2047,6 @@ async fn sync_security_config_from_server(
     use hbb_common::anyhow::Context;
 
     const TIMEOUT_MS: u64 = 1000;
-    // MSI removal can reactivate this user copy without running our uninstall hooks.
     async {
         connection.send(&Data::SyncConfig(None)).await?;
         match connection.next_timeout(TIMEOUT_MS).await? {

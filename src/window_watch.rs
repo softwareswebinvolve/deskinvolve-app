@@ -127,7 +127,9 @@ mod tests {
         let before = crate::click_clock::since_boot();
         std::thread::sleep(FAST);
         let passed = crate::click_clock::since_boot() - before;
-        assert!(passed >= FAST && passed < Duration::from_secs(10), "{passed:?}");
+        // The clock of Windows moves in steps of about 16 ms.
+        let step = Duration::from_millis(if cfg!(windows) { 16 } else { 0 });
+        assert!(passed + step >= FAST && passed < Duration::from_secs(10), "{passed:?}");
     }
 
     #[tokio::test]

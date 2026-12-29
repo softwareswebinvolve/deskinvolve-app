@@ -13,7 +13,5 @@ EXPORTS
     AddRegSoftwareSASGeneration
     RestoreSoftwareSASGeneration
     RemoveServiceSettings
-    RemoveAmyuniIdd
     InstallPrinter
-    UninstallPrinter
     SetPrinterInstallDefault

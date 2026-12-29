@@ -25,6 +25,11 @@ async fn check_writes(client: &mut ConnectionTmpl<ConnClient>, base: &Config2) -
                 Config::set_option(SETTING.into(), "local".into());
                 client.send(request).await?;
                 let reply = client.next_timeout(TIMEOUT_MS).await?;
+                if cfg!(windows) && matches!(request, Data::SyncConfig(_)) {
+                    assert!(matches!(reply, Some(Data::SecurityConfigError(_))));
+                    assert_eq!(Config2::get().options[SETTING], "local", "refused");
+                    continue;
+                }
                 assert!(matches!(
                     (request, reply),
                     (Data::Options(_), Some(Data::Options(None)))
@@ -50,6 +55,24 @@ pub(crate) async fn ipc_preserves_reg_recovery() -> ResultType<()> {
         bail!("expected full configuration");
     };
     let (config, snapshot) = *configs;
+    #[cfg(windows)]
+    {
+        // A copy for the user's settings, which must not hold what opens this computer.
+        assert!(Config::has_permanent_password());
+        client.send(&Data::SyncConfig(None)).await?;
+        let Some(Data::SyncConfig(Some(copy))) = client.next_timeout(TIMEOUT_MS).await? else {
+            bail!("expected full configuration");
+        };
+        let own = Config::get();
+        assert!(copy.0 != own, "it was a full copy");
+        assert!(copy.0 == own.with_permanent_password_of(&Config::default()));
+        let ask = ("permanent-password-storage-and-salt".to_owned(), None);
+        client.send(&Data::Config(ask)).await?;
+        let Some(Data::Config((_, answer))) = client.next_timeout(TIMEOUT_MS).await? else {
+            bail!("expected an answer");
+        };
+        assert_eq!(answer, None);
+    }
     assert!(!snapshot.options.contains_key(RECORD));
     for hosting in [true, false] {
         crate::common::set_server_running(hosting);

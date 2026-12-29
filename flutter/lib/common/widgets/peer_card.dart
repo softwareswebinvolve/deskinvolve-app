@@ -582,10 +582,6 @@ abstract class BasePeerCard extends StatelessWidget {
       if (!isTerminalMenuHidden()) _terminalAction(context),
     ];
 
-    if (peer.platform == kPeerPlatformWindows && !isTerminalMenuHidden()) {
-      menuItems.add(_terminalRunAsAdminAction(context));
-    }
-
     if (isDesktop &&
         peer.platform != kPeerPlatformAndroid &&
         !isTcpTunnelingMenuHidden()) {
@@ -613,15 +609,11 @@ abstract class BasePeerCard extends StatelessWidget {
     bool isTcpTunneling = false,
     bool isRDP = false,
     bool isTerminal = false,
-    bool isTerminalRunAsAdmin = false,
     String loginMethod = '',
   }) {
     return MenuEntryButton<String>(
       childBuilder: (TextStyle? style) => Text(title, style: style),
       proc: () {
-        if (isTerminalRunAsAdmin) {
-          setEnvTerminalAdmin();
-        }
         connectInPeerTab(
           context,
           peer,
@@ -630,7 +622,7 @@ abstract class BasePeerCard extends StatelessWidget {
           isViewCamera: isViewCamera,
           isTcpTunneling: isTcpTunneling,
           isRDP: isRDP,
-          isTerminal: isTerminal || isTerminalRunAsAdmin,
+          isTerminal: isTerminal,
           loginMethod: loginMethod,
         );
       },
@@ -645,11 +637,10 @@ abstract class BasePeerCard extends StatelessWidget {
             bool isViewCamera = false,
             bool isTcpTunneling = false,
             bool isRDP = false,
-            bool isTerminal = false,
-            bool isTerminalRunAsAdmin = false}) =>
+            bool isTerminal = false}) =>
         _connectCommonAction(
           context,
-          isTerminal || isTerminalRunAsAdmin
+          isTerminal
               ? '${translate(title)} (beta)'
               : translate(title),
           isFileTransfer: isFileTransfer,
@@ -657,7 +648,6 @@ abstract class BasePeerCard extends StatelessWidget {
           isTcpTunneling: isTcpTunneling,
           isRDP: isRDP,
           isTerminal: isTerminal,
-          isTerminalRunAsAdmin: isTerminalRunAsAdmin,
           loginMethod: 'request-approval',
         );
 
@@ -671,8 +661,6 @@ abstract class BasePeerCard extends StatelessWidget {
         action('Transfer file', isFileTransfer: true),
         if (!isViewCameraMenuHidden()) action('View camera', isViewCamera: true),
         if (!isTerminalMenuHidden()) action('Terminal', isTerminal: true),
-        if (peer.platform == kPeerPlatformWindows && !isTerminalMenuHidden())
-          action('Terminal (Run as administrator)', isTerminalRunAsAdmin: true),
         if (isDesktop &&
             peer.platform != kPeerPlatformAndroid &&
             !isTcpTunnelingMenuHidden())
@@ -719,15 +707,6 @@ abstract class BasePeerCard extends StatelessWidget {
       context,
       '${translate('Terminal')} (beta)',
       isTerminal: true,
-    );
-  }
-
-  @protected
-  MenuEntryBase<String> _terminalRunAsAdminAction(BuildContext context) {
-    return _connectCommonAction(
-      context,
-      '${translate('Terminal (Run as administrator)')} (beta)',
-      isTerminalRunAsAdmin: true,
     );
   }
 

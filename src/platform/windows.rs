@@ -44,21 +44,21 @@ use winapi::{
         minwinbase::STILL_ACTIVE,
         processthreadsapi::{
             GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess, OpenProcess,
-            OpenProcessToken, ProcessIdToSessionId, PROCESS_INFORMATION, STARTUPINFOW,
+            OpenProcessToken, ProcessIdToSessionId,
         },
         securitybaseapi::{
-            AllocateAndInitializeSid, DuplicateToken, EqualSid, FreeSid, GetTokenInformation,
+            DuplicateToken, GetTokenInformation,
         },
         shellapi::ShellExecuteW,
         sysinfoapi::{GetNativeSystemInfo, SYSTEM_INFO},
         winbase::*,
         wingdi::*,
         winnt::{
-            SecurityImpersonation, TokenElevation, TokenGroups, TokenImpersonation, TokenType,
-            DOMAIN_ALIAS_RID_ADMINS, ES_AWAYMODE_REQUIRED, ES_CONTINUOUS, ES_DISPLAY_REQUIRED,
+            SecurityImpersonation, TokenElevation, TokenImpersonation, TokenType,
+            ES_AWAYMODE_REQUIRED, ES_CONTINUOUS, ES_DISPLAY_REQUIRED,
             ES_SYSTEM_REQUIRED, HANDLE, PROCESS_ALL_ACCESS, PROCESS_QUERY_LIMITED_INFORMATION,
-            PSID, SECURITY_BUILTIN_DOMAIN_RID, SECURITY_NT_AUTHORITY, SID_IDENTIFIER_AUTHORITY,
-            TOKEN_ELEVATION, TOKEN_GROUPS, TOKEN_QUERY, TOKEN_TYPE,
+
+            TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_TYPE,
         },
         winreg::HKEY_CURRENT_USER,
         winspool::{
@@ -1749,7 +1749,7 @@ pub fn install_me(options: &str, path: String, silent: bool, debug: bool) -> Res
     if get_windows_installer_state(&installed_subkey)? == Some(true) {
         bail!("Cannot install the EXE package over an existing MSI installation");
     }
-    let uninstall_str = get_uninstall(false, false)?;
+    let uninstall_str = get_uninstall(false)?;
     let (subkey, _path, start_menu, exe) = get_default_install_info();
     // Support runs as SYSTEM. A folder of one's own choice may be open to every user of the
     // computer, who could then replace the program; Program Files is not.
@@ -1866,16 +1866,6 @@ copy /Y \"{tmp_path}\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsoft\\Windows\
 ")
     };
 
-    let install_remote_printer = if install_printer {
-        // No need to use `|| true` here.
-        // The script will not exit even if `--install-remote-printer` panics.
-        format!("\"{}\" --install-remote-printer", &src_exe)
-    } else if is_win_10_or_greater() {
-        format!("\"{}\" --uninstall-remote-printer", &src_exe)
-    } else {
-        "".to_owned()
-    };
-
     let after_install = get_after_install(
         &exe,
         Some(reg_value_start_menu_shortcuts),
@@ -1883,7 +1873,7 @@ copy /Y \"{tmp_path}\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsoft\\Windows\
         Some(reg_value_printer),
     );
     let after_install = native_after_install_commands(
-        format!("{after_install}\r\n{install_remote_printer}"),
+        after_install,
         &exe,
         true,
     )?;
@@ -1982,13 +1972,11 @@ fn get_before_uninstall(kill_self: bool) -> ResultType<String> {
 /// - `kill_self`: The command will kill the process of current app name. If `true`, it will kill
 ///   the current process as well. If `false`, it will exclude the current process from the kill
 ///   command.
-/// - `uninstall_printer`: If `true`, includes commands to uninstall the remote printer.
 ///
 /// # Details
-/// The `uninstall_printer` parameter determines whether the command to uninstall the remote printer
-/// is included in the generated uninstall script. If `uninstall_printer` is `false`, the printer
-/// related command is omitted from the script.
-fn get_uninstall(kill_self: bool, uninstall_printer: bool) -> ResultType<String> {
+/// Drivers, printers and certificates are left alone: this app installs none, so any that are
+/// there belong to a real RustDesk.
+fn get_uninstall(kill_self: bool) -> ResultType<String> {
     let (subkey, path, start_menu, _) = get_install_info();
     let installer_state = get_windows_installer_state(&subkey)?;
     if let Some(product_code) = get_msi_product_code(&subkey, installer_state)? {
@@ -1998,30 +1986,16 @@ fn get_uninstall(kill_self: bool, uninstall_printer: bool) -> ResultType<String>
         bail!("MSI product code was not found in {subkey}");
     }
 
-    let mut uninstall_cert_cmd = "".to_string();
-    let mut uninstall_printer_cmd = "".to_string();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_path) = exe.to_str() {
-            uninstall_cert_cmd = format!("\"{}\" --uninstall-cert", exe_path);
-            if uninstall_printer {
-                uninstall_printer_cmd = format!("\"{}\" --uninstall-remote-printer", &exe_path);
-            }
-        }
-    }
     Ok(format!(
         "
     {before_uninstall}
-    {uninstall_printer_cmd}
-    {uninstall_cert_cmd}
     reg delete {subkey} /f
-    {uninstall_amyuni_idd}
     if exist \"{path}\" rd /s /q \"{path}\"
     if exist \"{start_menu}\" rd /s /q \"{start_menu}\"
     if exist \"%PUBLIC%\\Desktop\\{app_name}.lnk\" del /f /q \"%PUBLIC%\\Desktop\\{app_name}.lnk\"
     if exist \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\{app_name} Tray.lnk\" del /f /q \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\{app_name} Tray.lnk\"
     ",
         before_uninstall=get_before_uninstall(kill_self)?,
-        uninstall_amyuni_idd=get_uninstall_amyuni_idd(),
         app_name = crate::get_app_name(),
     ))
 }
@@ -2059,7 +2033,7 @@ fn get_final_uninstall(kill_self: bool) -> ResultType<String> {
     let app_name = crate::get_app_name();
     Ok(format!(
         "{}\n{}\n{}\n{}",
-        get_uninstall(kill_self, true)?,
+        get_uninstall(kill_self)?,
         remove_service_settings_command(&app_name)?,
         restore_sas_command(
             &app_name,
@@ -2886,40 +2860,6 @@ pub fn send_message_to_hnwd(
     return true;
 }
 
-pub fn get_logon_user_token(user: &str, pwd: &str) -> ResultType<HANDLE> {
-    let user_split = user.split("\\").collect::<Vec<&str>>();
-    let wuser = wide_string(user_split.get(1).unwrap_or(&user));
-    let wpc = wide_string(user_split.get(0).unwrap_or(&""));
-    let wpwd = wide_string(pwd);
-    let mut ph_token: HANDLE = std::ptr::null_mut();
-    let res = unsafe {
-        LogonUserW(
-            wuser.as_ptr(),
-            wpc.as_ptr(),
-            wpwd.as_ptr(),
-            LOGON32_LOGON_INTERACTIVE,
-            LOGON32_PROVIDER_DEFAULT,
-            &mut ph_token as _,
-        )
-    };
-    if res == FALSE {
-        bail!(
-            "Failed to log on user {}: {}",
-            user,
-            std::io::Error::last_os_error()
-        );
-    } else {
-        if ph_token.is_null() {
-            bail!(
-                "Failed to log on user {}: {}",
-                user,
-                std::io::Error::last_os_error()
-            );
-        }
-        Ok(ph_token)
-    }
-}
-
 // Ensure the token returned is a primary token.
 // If the provided token is an impersonation token, it duplicates it to a primary token.
 // If the provided token is already a primary token, it returns it as is.
@@ -2961,99 +2901,6 @@ pub fn ensure_primary_token(user_token: HANDLE) -> ResultType<HANDLE> {
         } else {
             Ok(user_token)
         }
-    }
-}
-
-pub fn is_user_token_admin(user_token: HANDLE) -> ResultType<bool> {
-    if user_token.is_null() || user_token == INVALID_HANDLE_VALUE {
-        bail!("Invalid user token provided");
-    }
-
-    unsafe {
-        let mut dw_size: DWORD = 0;
-        GetTokenInformation(
-            user_token,
-            TokenGroups,
-            std::ptr::null_mut(),
-            0,
-            &mut dw_size,
-        );
-
-        let last_error = GetLastError();
-        if last_error != ERROR_INSUFFICIENT_BUFFER {
-            bail!(
-                "Failed to get token groups buffer size, error: {}",
-                last_error
-            );
-        }
-        if dw_size == 0 {
-            bail!("Token groups buffer size is zero");
-        }
-
-        let mut buffer = vec![0u8; dw_size as usize];
-        if GetTokenInformation(
-            user_token,
-            TokenGroups,
-            buffer.as_mut_ptr() as *mut _,
-            dw_size,
-            &mut dw_size,
-        ) == FALSE
-        {
-            bail!(
-                "Failed to get token groups information, error: {}",
-                io::Error::last_os_error()
-            );
-        }
-
-        let p_token_groups = buffer.as_ptr() as *const TOKEN_GROUPS;
-        let group_count = (*p_token_groups).GroupCount;
-
-        if group_count == 0 {
-            return Ok(false);
-        }
-
-        let mut nt_authority: SID_IDENTIFIER_AUTHORITY = SID_IDENTIFIER_AUTHORITY {
-            Value: SECURITY_NT_AUTHORITY,
-        };
-        let mut administrators_group: PSID = std::ptr::null_mut();
-        if AllocateAndInitializeSid(
-            &mut nt_authority,
-            2,
-            SECURITY_BUILTIN_DOMAIN_RID,
-            DOMAIN_ALIAS_RID_ADMINS,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            &mut administrators_group,
-        ) == FALSE
-        {
-            bail!(
-                "Failed to allocate administrators group SID, error: {}",
-                io::Error::last_os_error()
-            );
-        }
-        if administrators_group.is_null() {
-            bail!("Failed to create administrators group SID");
-        }
-
-        let mut is_admin = false;
-        let groups =
-            std::slice::from_raw_parts((*p_token_groups).Groups.as_ptr(), group_count as usize);
-        for group in groups {
-            if EqualSid(administrators_group, group.Sid) == TRUE {
-                is_admin = true;
-                break;
-            }
-        }
-
-        if !administrators_group.is_null() {
-            FreeSid(administrators_group);
-        }
-
-        Ok(is_admin)
     }
 }
 
@@ -3613,18 +3460,6 @@ reg add {subkey} /f /v EstimatedSize /t REG_DWORD /d {size}
         "".to_owned()
     };
 
-    // No need to check the install option here, `is_rd_printer_installed` rarely fails.
-    let is_printer_installed = remote_printer::is_rd_printer_installed(&app_name).unwrap_or(false);
-    // Do nothing if the printer is not installed or failed to query if the printer is installed.
-    let (uninstall_printer_cmd, install_printer_cmd) = if is_printer_installed {
-        (
-            format!("\"{}\" --uninstall-remote-printer", &src_exe),
-            format!("\"{}\" --install-remote-printer", &src_exe),
-        )
-    } else {
-        ("".to_owned(), "".to_owned())
-    };
-
     // We do not try to remove all files in the old version.
     // Because I don't know whether additional files will be installed here after installation, such as drivers.
     // Just copy files to the installation directory works fine.
@@ -3647,8 +3482,6 @@ taskkill /F /IM {app_name}.exe{filter}
 {rename_exe}
 {remove_meta_toml}
 {restore_service_cmd}
-{uninstall_printer_cmd}
-{install_printer_cmd}
 {sleep}
     ",
         app_name = app_name,
@@ -4261,16 +4094,6 @@ impl Drop for WallPaperRemover {
     fn drop(&mut self) {
         // If the old background is a slideshow, it will be converted into an image. AnyDesk does the same.
         allow_err!(Self::set_wallpaper(Some(self.old_path.clone())));
-    }
-}
-
-fn get_uninstall_amyuni_idd() -> String {
-    match std::env::current_exe() {
-        Ok(path) => format!("\"{}\" --uninstall-amyuni-idd", path.to_str().unwrap_or("")),
-        Err(e) => {
-            log::warn!("Failed to get current exe path, cannot get command of uninstalling idd, Zzerror: {:?}", e);
-            "".to_string()
-        }
     }
 }
 
@@ -4959,8 +4782,8 @@ mod tests {
         let remove = remove_service_settings_command(&app_name).unwrap();
         assert!(get_final_uninstall(true).unwrap().contains(&remove));
         for keeps in [
-            get_uninstall(false, false).unwrap(),
-            get_uninstall(true, true).unwrap(),
+            get_uninstall(false).unwrap(),
+            get_uninstall(true).unwrap(),
             get_before_uninstall(true).unwrap(),
         ] {
             assert!(!keeps.contains("ServiceProfiles"), "{keeps}");

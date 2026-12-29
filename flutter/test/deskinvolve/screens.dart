@@ -23,10 +23,13 @@ Future<void> _font(String family, String file) async {
 Future<void> loadFonts() async {
   await _font(Look.font, 'assets/fonts/PlusJakartaSans.ttf');
   // Any Hindi font does for the tests; the apps use the system's.
-  await _font(
-    Look.fallback.first,
+  for (final file in [
     '/System/Library/Fonts/Supplemental/DevanagariMT.ttc',
-  );
+    'C:/Windows/Fonts/Nirmala.ttc',
+    'C:/Windows/Fonts/Nirmala.ttf',
+  ]) {
+    await _font(Look.fallback.first, file);
+  }
   final root = Platform.environment['FLUTTER_ROOT'] ?? '';
   await _font(
     'MaterialIcons',

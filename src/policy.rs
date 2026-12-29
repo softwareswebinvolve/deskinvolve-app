@@ -320,7 +320,6 @@ const BOTH: &[&str] = &[
     "--after-install",
     "--before-uninstall",
     "--uninstall",
-    "--uninstall-cert",
     "--remove",
     "--check-hwcodec-config",
     "-gtk-sudo",
@@ -339,9 +338,6 @@ const SUPPORT_ONLY: &[&str] = &[
     "--whiteboard",
     "--terminal-helper",
     "--portable-service",
-    "--install-idd",
-    "--uninstall-amyuni-idd",
-    "--uninstall-remote-printer",
     "--get-id",
     "--elevate",
     "--run-as-system",
@@ -423,7 +419,12 @@ mod tests {
         assert!(seen.remove("--service-control"));
         // Recordings and the remote printer: neither app has them.
         for refused in ["--play", "--install-remote-printer"] {
-            assert!(seen.remove(refused), "{refused}");
+            seen.remove(refused);
+            assert!(!command_line_allowed(&args(refused)), "{refused}");
+        }
+        // They would change a real RustDesk on the same computer: we install none of these.
+        for refused in ["--uninstall-cert", "--uninstall-amyuni-idd", "--uninstall-remote-printer"] {
+            assert!(!seen.contains(refused), "{refused}");
             assert!(!command_line_allowed(&args(refused)), "{refused}");
         }
         for known in ["--forget-permanent-access", "--service", "--import-config", "--uninstall", "--tray"] {
