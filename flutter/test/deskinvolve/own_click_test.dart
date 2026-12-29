@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 class _Connection {
   int number = 0;
   int? answer;
+  bool heldUp = false;
 
   void answered(int question, int time) {
     if (question == number) answer = time;
@@ -20,6 +21,7 @@ class _Connection {
         },
         answer: (question) async =>
             question == '$number' && answer != null ? '$answer' : '',
+        heldUp: () => heldUp,
         limit: const Duration(milliseconds: 600),
         every: const Duration(milliseconds: 5),
       );
@@ -71,16 +73,56 @@ void main() {
     expect(await result, isFalse);
   });
 
+  test('a press that was handled late does not count', () async {
+    // The window did not react for 1.5 seconds, and a caller's click waited all that time.
+    var time = Duration.zero;
+    final holdUps = HoldUps(clock: () => time);
+    void pass(int milliseconds) => time += Duration(milliseconds: milliseconds);
+    for (var i = 0; i < 20; i++) {
+      pass(i.isEven ? 100 : 250);
+      holdUps.tick();
+    }
+    expect(holdUps.now, isFalse, reason: 'an ordinary busy computer');
+    pass(1500);
+    expect(holdUps.now, isTrue, reason: 'the press comes before the timer');
+    holdUps.tick();
+    expect(holdUps.now, isTrue, reason: 'or after it');
+
+    final connection = _Connection()
+      ..heldUp = true
+      ..answer = 0;
+    expect(await connection.guard.madeHere(1), isFalse);
+    expect(connection.number, 0);
+
+    for (var i = 0; i < 11; i++) {
+      pass(100);
+      holdUps.tick();
+    }
+    expect(holdUps.now, isFalse, reason: 'pressing again works');
+  });
+
+  test('the timer notices a real hold-up', () async {
+    final holdUps = HoldUps()..start();
+    await Future.delayed(const Duration(milliseconds: 250));
+    expect(holdUps.now, isFalse);
+    final busy = Stopwatch()..start();
+    while (busy.elapsedMilliseconds < 700) {}
+    expect(holdUps.now, isTrue);
+  });
+
   test('errors and a connection that is gone do not count', () async {
     Future<bool> made(Future<String> Function() ask, String answer) => OwnClick(
           ask: (_) => ask(),
           answer: (_) async => answer,
+          heldUp: () => false,
           limit: const Duration(milliseconds: 50),
         ).madeHere(1);
     expect(await made(() async => '', '0'), isFalse);
     expect(await made(() async => throw 'gone', '0'), isFalse);
     expect(await made(() => Completer<String>().future, '0'), isFalse);
     expect(await made(() async => '1', 'nonsense'), isFalse);
+    // Without the process that serves callers nobody can be connected.
+    expect(await made(() async => OwnClick.nobody, ''), isTrue);
   });
 
   test('no setting switches the guard off', () {

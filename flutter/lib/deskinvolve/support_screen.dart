@@ -35,6 +35,7 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
   void initState() {
     super.initState();
     windowManager.addListener(this);
+    watchHoldUps();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) => _read());
     _sayOpen(true);
     _read();
@@ -153,6 +154,7 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
         isOn: _permanentOn,
         needsInstall: !installed ||
             (isMacOS && !bind.mainIsInstalledDaemon(prompt: false)),
+        pressedHere: pressedHere,
         makePassword: () => bind.mainGetCommon(key: 'new-permanent-password'),
         turnOff: () => bind.mainSetPermanentPasswordWithResult(password: ''),
         onInstall: () {
@@ -185,6 +187,7 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
               id: RegExp(r'^[0-9]+$').hasMatch(id) ? id : '',
               // While someone is connected it is hidden, and changed afterwards.
               password: password == '-' || _sessions > 0 ? '' : password,
+              pressedHere: pressedHere,
               help: _help,
               reach: _reach,
               hindi: words.hindi,

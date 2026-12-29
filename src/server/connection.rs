@@ -7252,6 +7252,8 @@ mod raii {
 
     impl Drop for AuthedConnID {
         fn drop(&mut self) {
+            // Clicks and keys that are still on their way do not count as the person's.
+            super::CLICK_TIME.store(get_time(), Ordering::SeqCst);
             if self.1 == AuthConnType::Remote || self.1 == AuthConnType::ViewCamera {
                 scrap::codec::Encoder::update(scrap::codec::EncodingUpdate::Remove(self.0));
                 video_service::VIDEO_QOS

@@ -77,6 +77,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
   void initState() {
     super.initState();
     windowManager.addListener(this);
+    watchHoldUps();
     _signs = Timer.periodic(
       const Duration(seconds: 1),
       (_) => sayCmWindowIsThere(),

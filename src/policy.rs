@@ -21,6 +21,8 @@ pub const NAME_NOT_ALLOWED: &str =
     "Please use your own name in DeskInvolve. Names that look like a company or this app are not accepted.";
 /// Longest name shown for a caller.
 const MAX_NAME: usize = 40;
+/// Most accents and vowel signs on one letter.
+const MAX_MARKS: usize = 4;
 
 /// Shown to a caller who wanted something that needs an answer here.
 pub const NOBODY_ACCEPTED: &str = "Nobody at the other computer accepted.";
@@ -120,8 +122,23 @@ pub fn caller_name(name: &str) -> Option<String> {
         .map(|c| if c.is_whitespace() { ' ' } else { c })
         .filter(|c| !invisible(*c))
         .collect();
+    // Piled-up accents would cover the lines around the name. Hindi needs up to three.
+    let mut marks = 0;
+    let shown: String = shown
+        .chars()
+        .filter(|c| {
+            let mark = unicode_normalization::char::is_combining_mark(*c);
+            marks = if mark { marks + 1 } else { 0 };
+            marks <= MAX_MARKS
+        })
+        .collect();
     let shown = shown.split(' ').filter(|x| !x.is_empty()).collect::<Vec<_>>();
-    Some(shown.join(" ").chars().take(MAX_NAME).collect())
+    let shown = shown.join(" ");
+    if shown.chars().count() <= MAX_NAME {
+        return Some(shown);
+    }
+    let cut: String = shown.chars().take(MAX_NAME - 1).collect();
+    Some(format!("{}…", cut.trim_end()))
 }
 
 /// What a caller says about themselves, made safe to show before anyone has accepted: plain text
@@ -491,7 +508,16 @@ mod tests {
     fn names_are_one_short_visible_line() {
         assert_eq!(caller_name("  A\n\tsha\u{202E}x\u{0} ").as_deref(), Some("A shax"));
         assert_eq!(caller_name("\u{200B}\u{FEFF}").as_deref(), Some(""));
-        assert_eq!(caller_name(&"x".repeat(500)).unwrap().len(), MAX_NAME);
+        let long = caller_name(&"x".repeat(500)).unwrap();
+        assert_eq!(long, format!("{}…", "x".repeat(MAX_NAME - 1)));
+        let exact = "x".repeat(MAX_NAME);
+        assert_eq!(caller_name(&exact), Some(exact));
+        let piled = format!("A{}sha", "\u{301}".repeat(30));
+        let calm = format!("A{}sha", "\u{301}".repeat(MAX_MARKS));
+        assert_eq!(caller_name(&piled), Some(calm));
+        for hindi in ["श्रीमती लक्ष्मी नारायणन", "ज़ाकिर हुसैन", "कर्त्तव्य सिंह", "मुँहफट", "फ़िरोज़ाँ"] {
+            assert_eq!(caller_name(hindi).as_deref(), Some(hindi));
+        }
     }
 
     #[test]

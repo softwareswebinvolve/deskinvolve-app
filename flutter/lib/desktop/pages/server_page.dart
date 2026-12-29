@@ -4,8 +4,7 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/deskinvolve/app.dart' show currentWords;
-import 'package:flutter_hbb/deskinvolve/own_click.dart';
+import 'package:flutter_hbb/deskinvolve/app.dart' show clickedHere, currentWords;
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/deskinvolve/connection_screen.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
@@ -1082,13 +1081,6 @@ Future<void> checkClickTime(int id, Function() callback) async {
     showToast(currentWords().pressAgain);
   }
 }
-
-final _ownClick = OwnClick(
-  ask: (id) => bind.mainGetCommon(key: 'click-ask:$id'),
-  answer: (number) => bind.mainGetCommon(key: 'click-answer:$number'),
-);
-
-Future<bool> clickedHere(int id) => _ownClick.madeHere(id);
 
 /// Never in DeskInvolve: a caller could press Accept and switch permissions on.
 bool allowRemoteCMModification() => false;

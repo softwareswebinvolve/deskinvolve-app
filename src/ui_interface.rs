@@ -624,6 +624,105 @@ pub fn check_mouse_time() {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+static NO_SERVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Asks the process that carries out callers' clicks and keys when the last one was. The answer
+/// comes to `click_time_answer`. `None` when there is no such process, so nobody can be connected.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn ask_click_time() -> Option<i64> {
+    if NO_SERVER.load(std::sync::atomic::Ordering::SeqCst) {
+        return None;
+    }
+    let number = crate::ui_cm_interface::new_click_question(None);
+    allow_err!(SENDER
+        .lock()
+        .unwrap()
+        .send(ipc::Data::ClickTime(number, 0)));
+    Some(number)
+}
+
+/// How long after a caller's last click or key, or the end of a session, the main window's
+/// sensitive buttons do nothing. What a caller did last may be carried out late.
+const AFTER_CALLER: i64 = 5_000;
+
+/// Asked by the core itself before what a caller must not do in Support's own window. The buttons
+/// ask as well, and tell the person to press again.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn person_pressed(what: &str) -> bool {
+    if !hbb_common::brand::IS_SUPPORT {
+        return true;
+    }
+    let pressed = hbb_common::get_time();
+    let ok = match ask_click_time() {
+        None => true,
+        Some(number) => (0..150).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            crate::ui_cm_interface::click_time_answer(number).is_some()
+        }) && long_after_caller(pressed, crate::ui_cm_interface::click_time_answer(number)),
+    };
+    if !ok {
+        log::warn!("Refused, a caller may have pressed it: {what}");
+    }
+    ok
+}
+
+fn long_after_caller(pressed: i64, last: Option<i64>) -> bool {
+    last.map_or(false, |last| pressed.saturating_sub(last) > AFTER_CALLER)
+}
+
+/// Only a clear "nothing is there" counts. A process that is slow or refuses us does exist.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn nothing_there(err: &hbb_common::anyhow::Error) -> bool {
+    use std::io::ErrorKind::{ConnectionRefused, NotFound};
+    err.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .map_or(false, |err| matches!(err.kind(), NotFound | ConnectionRefused))
+    })
+}
+
+#[cfg(test)]
+mod click_question_tests {
+    use super::*;
+    use hbb_common::anyhow::{anyhow, Error};
+    use std::io::ErrorKind;
+
+    #[test]
+    fn nothing_sensitive_soon_after_a_caller_or_without_an_answer() {
+        assert!(!long_after_caller(100_000, None));
+        assert!(!long_after_caller(100_000, Some(99_000)));
+        assert!(!long_after_caller(100_000, Some(95_000)));
+        assert!(!long_after_caller(100_000, Some(101_000)));
+        assert!(long_after_caller(100_000, Some(94_999)));
+        assert!(long_after_caller(100_000, Some(0)));
+    }
+
+    #[test]
+    fn the_password_stays_hidden_shortly_after_a_session() {
+        let now = std::time::Instant::now();
+        assert!(!hidden_after_session(None, now));
+        assert!(hidden_after_session(Some(now), now));
+        let later = now + std::time::Duration::from_millis(AFTER_CALLER as u64);
+        assert!(!hidden_after_session(Some(now), later));
+    }
+
+    #[test]
+    fn only_a_missing_server_means_that_nobody_is_connected() {
+        let io = |kind| Error::from(std::io::Error::from(kind));
+        assert!(nothing_there(&io(ErrorKind::NotFound)));
+        assert!(nothing_there(&io(ErrorKind::ConnectionRefused).context("ipc")));
+        for kind in [
+            ErrorKind::TimedOut,
+            ErrorKind::PermissionDenied,
+            ErrorKind::WouldBlock,
+        ] {
+            assert!(!nothing_there(&io(kind)));
+        }
+        assert!(!nothing_there(&anyhow!("deadline has elapsed")));
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 static APP_WINDOW_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Kept up by the thread that also reads the status, so it ends when this program ends, but not
@@ -647,7 +746,26 @@ pub fn temporary_password() -> String {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     return password_security::temporary_password();
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    return TEMPORARY_PASSWD.lock().unwrap().clone();
+    {
+        if hidden_after_session(*LAST_SESSION.lock().unwrap(), std::time::Instant::now()) {
+            return String::new();
+        }
+        TEMPORARY_PASSWD.lock().unwrap().clone()
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+lazy_static::lazy_static! {
+    /// When someone was last seen connected to this computer's screen.
+    static ref LAST_SESSION: Mutex<Option<std::time::Instant>> = Default::default();
+}
+
+/// Not for a caller's eyes, nor for a last picture that is still on its way to them.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn hidden_after_session(last: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    last.map_or(false, |last| {
+        now.saturating_duration_since(last).as_millis() < AFTER_CALLER as u128
+    })
 }
 
 #[inline]
@@ -1409,7 +1527,12 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
     let is_cm = crate::common::is_cm();
 
     loop {
-        if let Ok(mut c) = ipc::connect(1000, "").await {
+        let connected = ipc::connect(1000, "").await;
+        NO_SERVER.store(
+            connected.as_ref().err().map_or(false, nothing_there),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+        if let Ok(mut c) = connected {
             let mut timer = crate::rustdesk_interval(time::interval(time::Duration::from_secs(1)));
             loop {
                 tokio::select! {
@@ -1426,6 +1549,9 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
                             Ok(Some(ipc::Data::MouseMoveTime(v))) => {
                                 mouse_time = v;
                                 UI_STATUS.lock().unwrap().mouse_time = v;
+                            }
+                            Ok(Some(ipc::Data::ClickTime(question, time))) => {
+                                crate::ui_cm_interface::click_time_answered(None, question, time);
                             }
                             Ok(Some(ipc::Data::Options(Some(v)))) => {
                                 *OPTIONS.lock().unwrap() = v;
@@ -1444,6 +1570,9 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
                             #[cfg(feature = "flutter")]
                             Ok(Some(ipc::Data::VideoConnCount(Some(n)))) => {
                                 video_conn_count = n;
+                                if n > 0 {
+                                    *LAST_SESSION.lock().unwrap() = Some(std::time::Instant::now());
+                                }
                             }
                             Ok(Some(ipc::Data::OnlineStatus(Some((mut x, _c))))) => {
                                 if x > 0 {

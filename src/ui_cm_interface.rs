@@ -179,18 +179,21 @@ lazy_static::lazy_static! {
 #[derive(Default)]
 struct ClickQuestion {
     number: i64,
+    /// Who was asked: this connection, or in the main window our own server process.
+    asked: Option<i32>,
     answer: Option<i64>,
 }
 
 impl ClickQuestion {
-    fn ask(&mut self) -> i64 {
+    fn ask(&mut self, whom: Option<i32>) -> i64 {
         self.number += 1;
+        self.asked = whom;
         self.answer = None;
         self.number
     }
 
-    fn answered(&mut self, number: i64, time: i64) {
-        if number == self.number {
+    fn answered(&mut self, from: Option<i32>, number: i64, time: i64) {
+        if number == self.number && from == self.asked {
             self.answer = Some(time);
         }
     }
@@ -403,9 +406,17 @@ pub fn check_click_time(id: i32) {
 pub fn ask_click_time(id: i32) -> Option<i64> {
     let clients = CLIENTS.read().unwrap();
     let client = clients.get(&id)?;
-    let number = CLICK_QUESTION.lock().unwrap().ask();
+    let number = new_click_question(Some(id));
     client.tx.send(Data::ClickTime(number, 0)).ok()?;
     Some(number)
+}
+
+pub fn new_click_question(whom: Option<i32>) -> i64 {
+    CLICK_QUESTION.lock().unwrap().ask(whom)
+}
+
+pub fn click_time_answered(from: Option<i32>, number: i64, time: i64) {
+    CLICK_QUESTION.lock().unwrap().answered(from, number, time);
 }
 
 /// The answer to exactly this question, once it is there.
@@ -631,7 +642,7 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                                     cm_inner_send(_id, data);
                                 }
                                 Data::ClickTime(question, ms) => {
-                                    CLICK_QUESTION.lock().unwrap().answered(question, ms);
+                                    click_time_answered(Some(self.conn_id), question, ms);
                                 }
                                 Data::ChatMessage { text } => {
                                     self.cm.new_message(self.conn_id, text);
@@ -1915,17 +1926,25 @@ mod tests {
     #[test]
     fn only_the_answer_to_this_very_question_counts() {
         let mut clicks = ClickQuestion::default();
-        let first = clicks.ask();
+        let first = clicks.ask(Some(7));
         assert_eq!(clicks.answer(first), None, "no answer yet");
-        clicks.answered(first, 1000);
+        clicks.answered(Some(7), first, 1000);
         assert_eq!(clicks.answer(first), Some(1000));
-        let second = clicks.ask();
+        let second = clicks.ask(Some(7));
         assert_eq!(clicks.answer(second), None, "the old answer is gone");
-        clicks.answered(first, 0);
+        clicks.answered(Some(7), first, 0);
         assert_eq!(clicks.answer(second), None, "a late answer to the first one");
         assert_eq!(clicks.answer(first), None);
-        clicks.answered(second, 2000);
+        clicks.answered(Some(7), second, 2000);
         assert_eq!(clicks.answer(second), Some(2000));
+        let window = clicks.ask(None);
+        clicks.answered(Some(7), window, 1);
+        assert_eq!(clicks.answer(window), None, "a connection answers for another");
+        clicks.answered(None, window, 3000);
+        assert_eq!(clicks.answer(window), Some(3000));
+        let third = clicks.ask(Some(8));
+        clicks.answered(Some(7), third, 1);
+        assert_eq!(clicks.answer(third), None, "another connection knows the number");
         assert_eq!(ask_click_time(-1), None, "nobody there to ask");
     }
 

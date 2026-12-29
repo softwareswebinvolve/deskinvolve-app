@@ -28,7 +28,12 @@ class SupportHomeView extends StatefulWidget {
     required this.onPermanent,
     required this.onAbout,
     required this.onUpdate,
+    required this.pressedHere,
   });
+
+  /// Whether the person here pressed the button. Asked before anything a caller must not do.
+  /// Never asked by what makes the computer safer.
+  final Future<bool> Function() pressedHere;
 
   /// Empty until the computer has one.
   final String id;
@@ -62,6 +67,7 @@ class _SupportHomeViewState extends State<SupportHomeView> {
   final _name = TextEditingController();
   final _scroll = ScrollController();
   var _copied = false;
+  var _asking = false;
 
   @override
   void dispose() {
@@ -70,7 +76,20 @@ class _SupportHomeViewState extends State<SupportHomeView> {
     super.dispose();
   }
 
+  /// One question at a time; more presses meanwhile change nothing.
+  void _guarded(VoidCallback action) async {
+    if (_asking) return;
+    _asking = true;
+    try {
+      if (await widget.pressedHere() && mounted) action();
+    } finally {
+      _asking = false;
+    }
+  }
+
   void _copy(Words words) async {
+    // It may have changed while the question was answered.
+    if (_password.isEmpty) return;
     widget.onCopy(words.copyText(Look.grouped(_id), _password));
     setState(() => _copied = true);
     await Future.delayed(const Duration(seconds: 2));
@@ -142,7 +161,8 @@ class _SupportHomeViewState extends State<SupportHomeView> {
               children: [
                 Expanded(child: Text(words.update)),
                 TextButton(
-                  onPressed: widget.onUpdate,
+                  key: const Key('update'),
+                  onPressed: () => _guarded(widget.onUpdate),
                   child: Text(words.download),
                 ),
               ],
@@ -171,7 +191,7 @@ class _SupportHomeViewState extends State<SupportHomeView> {
           ElevatedButton(
             key: const Key('allow'),
             style: _big,
-            onPressed: widget.onFix,
+            onPressed: () => _guarded(widget.onFix),
             child: Text(words.needsPermission, textAlign: TextAlign.center),
           ),
           const SizedBox(height: 6),
@@ -219,7 +239,11 @@ class _SupportHomeViewState extends State<SupportHomeView> {
           ),
         ),
         if (widget.reach == Reach.paused)
-          ElevatedButton(onPressed: widget.onFix, child: Text(words.turnOn)),
+          ElevatedButton(
+            key: const Key('turn-on'),
+            onPressed: () => _guarded(widget.onFix),
+            child: Text(words.turnOn),
+          ),
       ],
     );
   }
@@ -289,7 +313,9 @@ class _SupportHomeViewState extends State<SupportHomeView> {
               IconButton(
                 tooltip: words.newPassword,
                 color: Look.blue,
-                onPressed: hasPassword ? widget.onNewPassword : null,
+                key: const Key('new-password'),
+                onPressed:
+                    hasPassword ? () => _guarded(widget.onNewPassword) : null,
                 icon: const Icon(Icons.refresh),
               ),
             ],
@@ -297,7 +323,9 @@ class _SupportHomeViewState extends State<SupportHomeView> {
           const SizedBox(height: 6),
           OutlinedButton.icon(
             key: const Key('copy'),
-            onPressed: _ready && hasPassword ? () => _copy(words) : null,
+            onPressed: _ready && hasPassword
+                ? () => _guarded(() => _copy(words))
+                : null,
             icon: Icon(_copied ? Icons.check : Icons.copy, size: 17),
             label: Text(_copied ? words.copied : words.copy),
           ),
@@ -360,7 +388,7 @@ class _SupportHomeViewState extends State<SupportHomeView> {
             ElevatedButton(
               key: const Key('get-help'),
               style: _big,
-              onPressed: () => widget.onHelp(_name.text.trim()),
+              onPressed: () => _guarded(() => widget.onHelp(_name.text.trim())),
               child: Text(
                 problem == null ? words.getHelp : words.askAgain,
                 textAlign: TextAlign.center,
@@ -447,8 +475,11 @@ class PermanentAccessView extends StatefulWidget {
     required this.onInstall,
     required this.onCopy,
     required this.onClose,
+    required this.pressedHere,
   });
 
+  /// See [SupportHomeView.pressedHere].
+  final Future<bool> Function() pressedHere;
   final bool isOn;
   final bool needsInstall;
 
@@ -470,8 +501,20 @@ class _PermanentAccessViewState extends State<PermanentAccessView> {
   late var _on = widget.isOn;
   var _password = '';
   var _busy = false;
+  var _turningOff = false;
   var _failed = false;
   var _copied = false;
+
+  Future<void> _guarded(Future<void> Function() action) async {
+    setState(() => _busy = true);
+    var here = false;
+    try {
+      here = await widget.pressedHere();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+    if (here && mounted) await action();
+  }
 
   Future<void> _run(Future<bool> Function() work) async {
     setState(() {
@@ -517,10 +560,13 @@ class _PermanentAccessViewState extends State<PermanentAccessView> {
           ),
           const SizedBox(height: 10),
           ElevatedButton.icon(
-            onPressed: () {
-              widget.onCopy(_password);
-              setState(() => _copied = true);
-            },
+            key: const Key('permanent-copy'),
+            onPressed: _busy
+                ? null
+                : () => _guarded(() async {
+                      widget.onCopy(_password);
+                      setState(() => _copied = true);
+                    }),
             icon: Icon(_copied ? Icons.check : Icons.copy, size: 17),
             label: Text(_copied ? words.copied : words.copyPassword),
           ),
@@ -539,10 +585,13 @@ class _PermanentAccessViewState extends State<PermanentAccessView> {
             const SizedBox(height: 12),
             OutlinedButton(
               key: const Key('permanent-off'),
-              onPressed: _busy
+              onPressed: _turningOff
                   ? null
                   : () => _run(() async {
-                        final ok = await widget.turnOff();
+                        _turningOff = true;
+                        final ok = await widget
+                            .turnOff()
+                            .whenComplete(() => _turningOff = false);
                         if (ok) _on = false;
                         return ok;
                       }),
@@ -555,7 +604,10 @@ class _PermanentAccessViewState extends State<PermanentAccessView> {
             if (!widget.onMac) ...[
               const SizedBox(height: 12),
               ElevatedButton(
-                onPressed: widget.onInstall,
+                key: const Key('install'),
+                onPressed: _busy
+                    ? null
+                    : () => _guarded(() async => widget.onInstall()),
                 child: Text(words.install),
               ),
             ],
@@ -566,11 +618,13 @@ class _PermanentAccessViewState extends State<PermanentAccessView> {
               key: const Key('permanent-make'),
               onPressed: _busy
                   ? null
-                  : () => _run(() async {
-                        _password = await widget.makePassword();
-                        if (_password.isNotEmpty) _on = true;
-                        return _password.isNotEmpty;
-                      }),
+                  : () => _guarded(
+                        () => _run(() async {
+                          _password = await widget.makePassword();
+                          if (_password.isNotEmpty) _on = true;
+                          return _password.isNotEmpty;
+                        }),
+                      ),
               child: Text(words.permanentMake),
             ),
           ],

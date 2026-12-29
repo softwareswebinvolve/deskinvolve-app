@@ -10,6 +10,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'about.dart';
 import 'look.dart';
 import 'mac_permissions.dart';
+import 'own_click.dart';
 import 'words.dart';
 
 /// What both apps need from the core.
@@ -47,6 +48,32 @@ bool takePasswordFirst() {
   if (bind.mainGetLocalOption(key: _passwordFirst) != 'Y') return false;
   bind.mainSetLocalOption(key: _passwordFirst, value: '');
   return true;
+}
+
+final _holdUps = HoldUps();
+
+/// Started by each window that has buttons a caller must not press.
+void watchHoldUps() => _holdUps.start();
+
+OwnClick _ownClick(Duration apart) => OwnClick(
+      apart: apart,
+      heldUp: () => _holdUps.now,
+      ask: (connection) =>
+          bind.mainGetCommon(key: 'click-ask:${connection ?? 'window'}'),
+      answer: (number) => bind.mainGetCommon(key: 'click-answer:$number'),
+    );
+
+/// Whether the last click or key came from the person here and not from the caller, in the
+/// window beside the session.
+Future<bool> clickedHere(int connection) =>
+    _ownClick(const Duration(seconds: 2)).madeHere(connection);
+
+/// The same for a button in Support's own window. Says so when the press did not count.
+Future<bool> pressedHere() async {
+  // As long as in the core (`AFTER_CALLER`), also after a session has ended.
+  if (await _ownClick(const Duration(seconds: 5)).madeHere(null)) return true;
+  showToast(currentWords().pressAgain);
+  return false;
 }
 
 AppInfo appInfo() => AppInfo.fromJson(
@@ -134,7 +161,9 @@ Future<void> showMacPermissions(
         stream: Stream.periodic(const Duration(seconds: 1)),
         builder: (_, __) => MacPermissionsView(
           allowed: readMacPermissions(support: support),
-          onOpen: openMacPermission,
+          onOpen: (permission) async {
+            if (!support || await pressedHere()) openMacPermission(permission);
+          },
           onClose: () => Navigator.of(context).pop(),
         ),
       ),

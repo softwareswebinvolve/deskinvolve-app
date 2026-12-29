@@ -72,6 +72,7 @@ void main() {
               hindi: hindi,
               permanentOn: false,
               updateReady: false,
+              pressedHere: () async => true,
               onHelp: (_) {},
               onCancelHelp: () {},
               onNewPassword: () {},
