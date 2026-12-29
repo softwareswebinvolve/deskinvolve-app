@@ -1,12 +1,25 @@
 #!/bin/bash
 # Turns a built release app into a disk image: licence, free ad-hoc signature, checks.
-#   deskinvolve/mac_package.sh <built .app> <output .dmg>
+#   deskinvolve/mac_package.sh <built .app> <output folder>
+# The image is named <app>-<version>-<first 12 characters of the commit>-<arm64 or x86_64>.dmg, so
+# an old file cannot be taken for a new one. The version is RELEASE in src/our_update.rs.
 # An ad-hoc signature needs no Apple account. macOS therefore warns when the app is first opened.
 set -euo pipefail
-[ $# = 2 ] || { echo "usage: $0 <built .app> <output .dmg>"; exit 2; }
+[ $# = 2 ] || { echo "usage: $0 <built .app> <output folder>"; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
-built=$1 image=$2
+built=$1
 name=$(basename "$built" .app)
+version=$(sed -n 's/^pub const RELEASE: &str = "\([0-9]*\.[0-9]*\.[0-9]*\)";$/\1/p' "$root/src/our_update.rs")
+[ -n "$version" ] || { echo "no version in src/our_update.rs"; exit 1; }
+[ "$(plutil -extract CFBundleShortVersionString raw "$built/Contents/Info.plist")" = "$version" ] ||
+  { echo "the app was not built as version $version"; exit 1; }
+[ -z "$(git -C "$root" status --porcelain)" ] || { echo "commit first: the name carries the commit"; exit 1; }
+commit=$(git -C "$root" rev-parse HEAD)
+grep -aqF -- "$commit" "$built/Contents/Frameworks/liblibrustdesk.dylib" ||
+  { echo "the app was not built from $commit"; exit 1; }
+arch=$(lipo -archs "$built/Contents/MacOS/$name")
+case "$arch" in arm64|x86_64) ;; *) echo "unexpected architecture: $arch"; exit 1 ;; esac
+image="$2/$name-$version-${commit:0:12}-$arch.dmg"
 stage=$(mktemp -d)
 mount="$stage/mounted"
 cleanup() {
