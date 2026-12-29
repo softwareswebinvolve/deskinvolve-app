@@ -17,6 +17,7 @@ import 'package:window_manager/window_manager.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../consts.dart';
+import '../deskinvolve/connection_screen.dart';
 import '../common.dart';
 import '../common/widgets/overlay.dart';
 import '../desktop/pages/server_page.dart' show checkClickTime;
@@ -341,6 +342,7 @@ class ChatModel with ChangeNotifier {
         client.unreadChatMessageCount.value = 0;
       }
       requestChatInputFocus();
+      connectionDetailsOpen.value = true;
       await windowManager.show();
       if (isWindows) {
         await setWindowsCmWindowBounds(kConnectionManagerWindowSizeOpenChat);

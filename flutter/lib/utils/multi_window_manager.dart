@@ -227,7 +227,6 @@ class RustDeskMultiWindowManager {
     String? password,
     String loginMethod = '',
     bool? forceRelay,
-    String? switchUuid,
     bool? isRDP,
     bool? isSharedPassword,
     String? connToken,
@@ -238,9 +237,6 @@ class RustDeskMultiWindowManager {
       "password": password,
       "forceRelay": forceRelay
     };
-    if (switchUuid != null) {
-      params['switch_uuid'] = switchUuid;
-    }
     if (isRDP != null) {
       params['isRDP'] = isRDP;
     }
@@ -276,7 +272,6 @@ class RustDeskMultiWindowManager {
     String? password,
     String loginMethod = '',
     bool? isSharedPassword,
-    String? switchUuid,
     bool? forceRelay,
   }) async {
     return await newSession(
@@ -287,7 +282,6 @@ class RustDeskMultiWindowManager {
       password: password,
       loginMethod: loginMethod,
       forceRelay: forceRelay,
-      switchUuid: switchUuid,
       isSharedPassword: isSharedPassword,
     );
   }
@@ -318,7 +312,6 @@ class RustDeskMultiWindowManager {
     String? password,
     String loginMethod = '',
     bool? isSharedPassword,
-    String? switchUuid,
     bool? forceRelay,
     String? connToken,
   }) async {
@@ -330,7 +323,6 @@ class RustDeskMultiWindowManager {
       password: password,
       loginMethod: loginMethod,
       forceRelay: forceRelay,
-      switchUuid: switchUuid,
       isSharedPassword: isSharedPassword,
       connToken: connToken,
     );

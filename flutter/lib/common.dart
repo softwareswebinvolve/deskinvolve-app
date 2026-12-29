@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math';
 
 import 'package:back_button_interceptor/back_button_interceptor.dart';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
@@ -9,6 +8,8 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
+import 'package:flutter_hbb/deskinvolve/links.dart';
+import 'package:flutter_hbb/deskinvolve/team_screen.dart';
 import 'package:flutter_hbb/desktop/widgets/refresh_wrapper.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/main.dart';
@@ -577,6 +578,11 @@ class MyTheme {
   );
 
   static ThemeMode getThemeModePreference() {
+    // Our screens are made for one look, so nothing changes with the system's theme.
+    if (bind.isIncomingOnly()) return ThemeMode.light;
+    if (bind.mainGetLocalOption(key: kCommConfKeyTheme).isEmpty) {
+      return ThemeMode.light;
+    }
     return themeModeFromString(bind.mainGetLocalOption(key: kCommConfKeyTheme));
   }
 
@@ -2190,7 +2196,7 @@ var webInitialLink = "";
 /// initUniLinks should only be used on macos/windows.
 /// we use dbus for linux currently.
 Future<bool> initUniLinks() async {
-  if (isLinux) {
+  if (isLinux || bind.isIncomingOnly()) {
     return false;
   }
   // check cold boot
@@ -2212,338 +2218,41 @@ Future<bool> initUniLinks() async {
   }
 }
 
-/// Listen for uni links.
-///
-/// * handleByFlutter: Should uni links be handled by Flutter.
+/// Listen for links while the Team app is running. The Support app has no links.
 ///
 /// Returns a [StreamSubscription] which can listen the uni links.
-StreamSubscription? listenUniLinks({handleByFlutter = true}) {
-  if (isLinux || isWeb) {
+StreamSubscription? listenUniLinks() {
+  if (isLinux || isWeb || bind.isIncomingOnly()) {
     return null;
   }
 
   final sub = uriLinkStream.listen((Uri? uri) {
-    debugPrint("A uri was received: $uri. handleByFlutter $handleByFlutter");
-    if (uri != null) {
-      if (handleByFlutter) {
-        handleUriLink(uri: uri);
-      } else {
-        bind.sendUrlScheme(url: uri.toString());
-      }
-    } else {
-      print("uni listen error: uri is empty.");
-    }
+    if (uri != null) handleUriLink(uri: uri);
   }, onError: (err) {
     print("uni links error: $err");
   });
   return sub;
 }
 
-enum UriLinkType {
-  remoteDesktop,
-  fileTransfer,
-  viewCamera,
-  portForward,
-  rdp,
-  terminal,
-}
-
 setEnvTerminalAdmin() {
   bind.mainSetEnv(key: 'IS_TERMINAL_ADMIN', value: 'Y');
 }
 
-// uri link handler
+/// A link (or `--connect <id>`) can only name a computer. The Team app then asks before it
+/// connects; the Support app ignores links. See `deskinvolve/links.dart` for what is accepted.
 bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
-  List<String>? args;
-  if (cmdArgs != null && cmdArgs.isNotEmpty) {
-    args = cmdArgs;
-    // rustdesk <uri link>
-    if (args[0].startsWith(bind.mainUriPrefixSync())) {
-      final uri = Uri.tryParse(args[0]);
-      if (uri != null) {
-        args = urlLinkToCmdArgs(uri);
-      }
-    }
-  } else if (uri != null) {
-    args = urlLinkToCmdArgs(uri);
-  } else if (uriString != null) {
-    final uri = Uri.tryParse(uriString);
-    if (uri != null) {
-      args = urlLinkToCmdArgs(uri);
-    }
-  }
-  if (args == null) {
-    return false;
-  }
-
-  if (args.isEmpty) {
-    windowOnTop(null);
-    return true;
-  }
-
-  UriLinkType? type;
-  String? id;
-  String? password;
-  String? switchUuid;
-  bool? forceRelay;
-  var loginMethod = '';
-  for (int i = 0; i < args.length; i++) {
-    switch (args[i]) {
-      case '--connect':
-      case '--play':
-        type = UriLinkType.remoteDesktop;
-        id = args[i + 1];
-        i++;
-        break;
-      case '--file-transfer':
-        type = UriLinkType.fileTransfer;
-        id = args[i + 1];
-        i++;
-        break;
-      case '--view-camera':
-        type = UriLinkType.viewCamera;
-        id = args[i + 1];
-        i++;
-        break;
-      case '--port-forward':
-        type = UriLinkType.portForward;
-        id = args[i + 1];
-        i++;
-        break;
-      case '--rdp':
-        type = UriLinkType.rdp;
-        id = args[i + 1];
-        i++;
-        break;
-      case '--terminal':
-        type = UriLinkType.terminal;
-        id = args[i + 1];
-        i++;
-        break;
-      case '--terminal-admin':
-        setEnvTerminalAdmin();
-        type = UriLinkType.terminal;
-        id = args[i + 1];
-        i++;
-        break;
-      case '--password':
-        password = args[i + 1];
-        i++;
-        break;
-      case '--request-approval':
-        loginMethod = 'request-approval';
-        break;
-      case '--switch_uuid':
-        switchUuid = args[i + 1];
-        i++;
-        break;
-      case '--relay':
-        forceRelay = true;
-        break;
-      default:
-        break;
-    }
-  }
-  if (loginMethod == 'request-approval') {
-    password = null;
-  }
-  if (type != null && id != null) {
-    switch (type) {
-      case UriLinkType.remoteDesktop:
-        Future.delayed(Duration.zero, () {
-          rustDeskWinManager.newRemoteDesktop(id!,
-              loginMethod: loginMethod,
-              password: password,
-              switchUuid: switchUuid,
-              forceRelay: forceRelay);
-        });
-        break;
-      case UriLinkType.fileTransfer:
-        Future.delayed(Duration.zero, () {
-          rustDeskWinManager.newFileTransfer(id!,
-              loginMethod: loginMethod,
-              password: password, forceRelay: forceRelay);
-        });
-        break;
-      case UriLinkType.viewCamera:
-        Future.delayed(Duration.zero, () {
-          rustDeskWinManager.newViewCamera(id!,
-              loginMethod: loginMethod,
-              password: password, forceRelay: forceRelay);
-        });
-        break;
-      case UriLinkType.portForward:
-        Future.delayed(Duration.zero, () {
-          rustDeskWinManager.newPortForward(id!, false,
-              loginMethod: loginMethod,
-              password: password, forceRelay: forceRelay);
-        });
-        break;
-      case UriLinkType.rdp:
-        Future.delayed(Duration.zero, () {
-          rustDeskWinManager.newPortForward(id!, true,
-              loginMethod: loginMethod,
-              password: password, forceRelay: forceRelay);
-        });
-        break;
-      case UriLinkType.terminal:
-        Future.delayed(Duration.zero, () {
-          rustDeskWinManager.newTerminal(id!,
-              loginMethod: loginMethod,
-              password: password, forceRelay: forceRelay);
-        });
-        break;
-    }
-
-    return true;
-  }
-
-  return false;
-}
-
-List<String>? urlLinkToCmdArgs(Uri uri) {
-  String? command;
-  String? id;
-  final options = [
-    "connect",
-    "play",
-    "file-transfer",
-    "view-camera",
-    "port-forward",
-    "rdp",
-    "terminal",
-    "terminal-admin",
-  ];
-  if (uri.authority.isEmpty &&
-      uri.path.split('').every((char) => char == '/')) {
-    return [];
-  } else if (uri.authority == "connection" && uri.path.startsWith("/new/")) {
-    // For compatibility
-    command = '--connect';
-    id = uri.path.substring("/new/".length);
-  } else if (uri.authority == "config") {
-    if (isAndroid || isIOS) {
-      final allowDeepLinkServerSettings =
-          bind.mainGetBuildinOption(key: kOptionAllowDeepLinkServerSettings) ==
-              'Y';
-      if (!allowDeepLinkServerSettings) {
-        debugPrint(
-            "Ignore rustdesk://config because $kOptionAllowDeepLinkServerSettings is not enabled.");
-        // Keep the user-facing error generic; detailed rejection reason is in debug logs.
-        // Delay toast to avoid missing overlay during cold-start deeplink handling.
-        Timer(Duration(seconds: 1), () {
-          showToast(translate('Failed'));
-        });
-        return null;
-      }
-      final config = uri.path.substring("/".length);
-      // add a timer to make showToast work
-      Timer(Duration(seconds: 1), () {
-        importConfig(null, null, config);
-      });
-    }
-    return null;
-  } else if (uri.authority == "password") {
-    if (isAndroid || isIOS) {
-      final allowDeepLinkPassword =
-          bind.mainGetBuildinOption(key: kOptionAllowDeepLinkPassword) == 'Y';
-      if (!allowDeepLinkPassword) {
-        debugPrint(
-            "Ignore rustdesk://password because $kOptionAllowDeepLinkPassword is not enabled.");
-        // Keep the user-facing error generic; detailed rejection reason is in debug logs.
-        // Delay toast to avoid missing overlay during cold-start deeplink handling.
-        Timer(Duration(seconds: 1), () {
-          showToast(translate('Failed'));
-        });
-        return null;
-      }
-      final password = uri.path.substring("/".length);
-      if (password.isNotEmpty) {
-        Timer(Duration(seconds: 1), () async {
-          final ok =
-              await bind.mainSetPermanentPasswordWithResult(password: password);
-          showToast(translate(ok ? 'Successful' : 'Failed'));
-        });
-      }
-    }
-  } else if (options.contains(uri.authority)) {
-    command = '--${uri.authority}';
-    if (uri.path.length > 1) {
-      id = uri.path.substring(1);
-    }
-  } else if (uri.authority.length > 2 &&
-      (uri.path.length <= 1 ||
-          (uri.path == '/r' || uri.path.startsWith('/r@')))) {
-    // rustdesk://<connect-id>
-    // rustdesk://<connect-id>/r
-    // rustdesk://<connect-id>/r@<server>
-    command = '--connect';
-    id = uri.authority;
-    if (uri.path.length > 1) {
-      id = id + uri.path;
-    }
-  }
-
-  var queryParameters =
-      uri.queryParameters.map((k, v) => MapEntry(k.toLowerCase(), v));
-  final requestApproval = queryParameters['request-approval'] == 'true';
-  if (requestApproval) {
-    queryParameters.remove('password');
-  }
-
-  var key = queryParameters["key"];
-  if (id != null) {
-    if (key != null) {
-      id = "$id?key=$key";
-    }
-  }
-
-  if (isMobile && id != null) {
-    final forceRelay = queryParameters["relay"] != null;
-    final password = queryParameters["password"];
-    final loginMethod = requestApproval ? 'request-approval' : '';
-
-    // Determine connection type based on command
-    if (command == '--file-transfer') {
-      connect(Get.context!, id,
-          loginMethod: loginMethod,
-          isFileTransfer: true, forceRelay: forceRelay, password: password);
-    } else if (command == '--view-camera') {
-      connect(Get.context!, id,
-          loginMethod: loginMethod,
-          isViewCamera: true, forceRelay: forceRelay, password: password);
-    } else if (command == '--terminal') {
-      connect(Get.context!, id,
-          loginMethod: loginMethod,
-          isTerminal: true, forceRelay: forceRelay, password: password);
-    } else if (command == '--terminal-admin') {
-      setEnvTerminalAdmin();
-      connect(Get.context!, id,
-          loginMethod: loginMethod,
-          isTerminal: true, forceRelay: forceRelay, password: password);
-    } else {
-      // Default to remote desktop for '--connect', '--play', or direct connection
-      connect(Get.context!, id,
-          loginMethod: loginMethod, forceRelay: forceRelay, password: password);
-    }
-    return null;
-  }
-
-  List<String> args = List.empty(growable: true);
-  if (command != null && id != null) {
-    args.add(command);
-    args.add(id);
-    var param = queryParameters;
-    String? password = param["password"];
-    if (password != null) args.addAll(['--password', password]);
-    if (requestApproval) args.add('--request-approval');
-    String? switch_uuid = param["switch_uuid"];
-    if (switch_uuid != null) args.addAll(['--switch_uuid', switch_uuid]);
-    if (param["relay"] != null) args.add("--relay");
-    return args;
-  }
-
-  return null;
+  if (!bind.isOutgoingOnly()) return false;
+  final id = uri != null
+      ? linkComputerId(uri.toString())
+      : uriString != null
+          ? linkComputerId(uriString)
+          : argumentsComputerId(cmdArgs ?? const []);
+  if (id == null) return false;
+  Future.delayed(Duration.zero, () async {
+    await windowOnTop(null);
+    askToConnect(id);
+  });
+  return true;
 }
 
 connectMainDesktop(String id,
@@ -3770,29 +3479,8 @@ Color? disabledTextColor(BuildContext context, bool enabled) {
       : Theme.of(context).textTheme.titleLarge?.color?.withOpacity(0.6);
 }
 
-Widget loadPowered(BuildContext context) {
-  if (bind.mainGetBuildinOption(key: "hide-powered-by-me") == 'Y') {
-    return SizedBox.shrink();
-  }
-  return MouseRegion(
-    cursor: SystemMouseCursors.click,
-    child: GestureDetector(
-      onTap: () {
-        launchUrl(Uri.parse('https://rustdesk.com'));
-      },
-      child: Opacity(
-          opacity: 0.5,
-          child: Text(
-            translate("powered_by_me"),
-            overflow: TextOverflow.clip,
-            style: Theme.of(context)
-                .textTheme
-                .bodySmall
-                ?.copyWith(fontSize: 9, decoration: TextDecoration.underline),
-          )),
-    ),
-  ).marginOnly(top: 6);
-}
+/// About names the project this app is based on.
+Widget loadPowered(BuildContext context) => const SizedBox.shrink();
 
 const _kDefaultLogoAsset = 'assets/logo.png';
 const _kLightLogoAsset = 'assets/logo_light.png';
@@ -3872,7 +3560,7 @@ Widget loadIcon(double size) {
           ));
 }
 
-var imcomingOnlyHomeSize = Size(280, 300);
+var imcomingOnlyHomeSize = Size(400, 620);
 Size getIncomingOnlyHomeSize() {
   final magicWidth = isWindows ? 11.0 : 2.0;
   final magicHeight = 10.0;
@@ -4116,7 +3804,6 @@ void earlyAssert() {
 
 void checkUpdate() {
   if (!isWeb) {
-    if (!bind.isCustomClient()) {
       platformFFI.registerEventHandler(
           kCheckSoftwareUpdateFinish, kCheckSoftwareUpdateFinish,
           (Map<String, dynamic> evt) async {
@@ -4127,7 +3814,6 @@ void checkUpdate() {
       Timer(const Duration(seconds: 1), () async {
         bind.mainGetSoftwareUpdateUrl();
       });
-    }
   }
 }
 

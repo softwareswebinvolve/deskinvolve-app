@@ -257,7 +257,6 @@ void main() {
   }
 
   for (final (option, action) in [
-    (kOptionHideToolbarSwitchSides, kShortcutActionSwitchSides),
     (kOptionHideToolbarScreenshot, kShortcutActionScreenshot),
   ]) {
     testWidgets('hiding $action removes its menu entry', (tester) async {

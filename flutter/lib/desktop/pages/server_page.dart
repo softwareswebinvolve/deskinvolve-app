@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/deskinvolve/connection_screen.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/cm_file_model.dart';
@@ -95,7 +96,7 @@ class _DesktopServerPageState extends State<DesktopServerPage>
         builder: (context, serverModel, child) {
           final body = Scaffold(
             backgroundColor: Theme.of(context).colorScheme.background,
-            body: ConnectionManager(),
+            body: ConnectionScreen(clients: serverModel.clients),
           );
           return isLinux
               ? buildVirtualWindowFrame(context, body)
@@ -175,14 +176,6 @@ class ConnectionManagerState extends State<ConnectionManager>
   @override
   Widget build(BuildContext context) {
     final serverModel = Provider.of<ServerModel>(context);
-    pointerHandler(PointerEvent e) {
-      if (serverModel.cmHiddenTimer != null) {
-        serverModel.cmHiddenTimer!.cancel();
-        serverModel.cmHiddenTimer = null;
-        debugPrint("CM hidden timer has been canceled");
-      }
-    }
-
     return serverModel.clients.isEmpty
         ? Column(
             children: [
@@ -194,13 +187,11 @@ class ConnectionManagerState extends State<ConnectionManager>
               ),
             ],
           )
-        : Listener(
-            onPointerDown: pointerHandler,
-            onPointerMove: pointerHandler,
+        : Container(
             child: DesktopTab(
               showTitle: false,
               showMaximize: false,
-              showMinimize: true,
+              showMinimize: false,
               showClose: true,
               onWindowCloseButton: handleWindowCloseButton,
               controller: serverModel.tabController,
@@ -1008,23 +999,11 @@ class _CmControlPanel extends StatelessWidget {
           ),
         ),
         Offstage(
-          offstage: !client.fromSwitch,
-          child: buildButton(context,
-              color: Colors.purple,
-              onClick: () => handleSwitchBack(context),
-              icon: Icon(Icons.reply, color: Colors.white),
-              text: "Switch Sides",
-              textColor: Colors.white),
-        ),
-        Offstage(
           offstage: !showElevation,
           child: buildButton(
             context,
             color: MyTheme.accent,
-            onClick: () {
-              handleElevate(context);
-              windowManager.minimize();
-            },
+            onClick: () => handleElevate(context),
             icon: Icon(
               Icons.security_rounded,
               color: Colors.white,
@@ -1086,7 +1065,6 @@ class _CmControlPanel extends StatelessWidget {
           child: buildButton(context, color: Colors.green[700], onClick: () {
             handleAccept(context);
             handleElevate(context);
-            windowManager.minimize();
           },
               text: 'Accept and Elevate',
               icon: Icon(
@@ -1107,10 +1085,7 @@ class _CmControlPanel extends StatelessWidget {
                     buildButton(
                       context,
                       color: MyTheme.accent,
-                      onClick: () {
-                        handleAccept(context);
-                        windowManager.minimize();
-                      },
+                      onClick: () => handleAccept(context),
                       text: 'Accept',
                       textColor: Colors.white,
                     ),
@@ -1214,10 +1189,6 @@ class _CmControlPanel extends StatelessWidget {
     if (await bind.cmGetClientsLength() == 0) {
       windowManager.close();
     }
-  }
-
-  void handleSwitchBack(BuildContext context) {
-    bind.cmSwitchBack(connId: client.id);
   }
 
   void handleVoiceCall(bool accept) {

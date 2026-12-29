@@ -229,7 +229,7 @@ class ShortcutModel {
       includeTabShortcuts: isDesktop,
       includeToolbarShortcut: desktopLayout,
       includeCloseTabShortcut: isDesktop,
-      includeSwitchSidesShortcut: isDesktop,
+      includeSwitchSidesShortcut: false,
       includeRecordingShortcut: !isWeb && !isIOS,
       includeResetCanvasShortcut: isMobile,
       includePinToolbarShortcut: desktopLayout,
