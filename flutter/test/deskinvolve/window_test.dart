@@ -198,7 +198,10 @@ void main() {
         name: 'Ravi Kumar',
         id: '123456789',
         kind: 'screen',
-        onAccept: () => answers.add('accept'),
+        onAccept: () async {
+          answers.add('accept');
+          return true;
+        },
         onReject: () => answers.add('reject'),
       ),
       size: const Size(300, 490),

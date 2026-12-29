@@ -370,7 +370,8 @@ pub enum Data {
         enabled: bool,
     },
     SystemInfo(Option<String>),
-    ClickTime(i64),
+    /// Number of the question, and when a caller last clicked.
+    ClickTime(i64, i64),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     MouseMoveTime(i64),
     Authorize,
@@ -873,9 +874,9 @@ async fn handle(data: Data, stream: &mut Connection) {
             );
             allow_err!(stream.send(&Data::SystemInfo(Some(info))).await);
         }
-        Data::ClickTime(_) => {
+        Data::ClickTime(question, _) => {
             let t = crate::server::CLICK_TIME.load(Ordering::SeqCst);
-            allow_err!(stream.send(&Data::ClickTime(t)).await);
+            allow_err!(stream.send(&Data::ClickTime(question, t)).await);
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         Data::MouseMoveTime(_) => {

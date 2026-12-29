@@ -202,12 +202,18 @@ class Words {
         'तभी स्वीकार करें जब आप उन्हें जानते हों और आपको इसका इंतज़ार था। अचानक फ़ोन आया है तो “मना करें” दबाएं।',
       );
   String get accept => _('Accept', 'स्वीकार करें');
+  String get acceptAgain => _(
+        'Nothing has happened yet. Please press Accept again.',
+        'अभी कुछ नहीं हुआ है। कृपया “स्वीकार करें” दोबारा दबाएं।',
+      );
+  String get pressAgain => _(
+        'Nothing has happened yet. Please press again.',
+        'अभी कुछ नहीं हुआ है। कृपया दोबारा दबाएं।',
+      );
   String get reject => _('Reject', 'मना करें');
   String get connected => _('Someone is connected', 'कोई जुड़ा हुआ है');
   String get hasLeft => _('They have left', 'वे जा चुके हैं');
-  String notChecked(String name) => name.isEmpty
-      ? noName
-      : _('$name (not checked)', '$name (जांचा नहीं गया)');
+  String get nameNotChecked => _('Name not checked', 'नाम जांचा नहीं गया');
   String get disconnect => _('Disconnect', 'डिस्कनेक्ट करें');
   String get details => _('Details and chat', 'जानकारी और चैट');
 

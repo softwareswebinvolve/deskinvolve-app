@@ -2819,6 +2819,18 @@ fn deskinvolve_common(key: &str) -> String {
         "new-permanent-password" if brand::IS_SUPPORT => {
             crate::ipc::new_permanent_password().unwrap_or_default()
         }
+        // See `own_click.dart`.
+        #[cfg(not(any(target_os = "ios")))]
+        key if key.starts_with("click-ask:") => key["click-ask:".len()..]
+            .parse()
+            .ok()
+            .and_then(crate::ui_cm_interface::ask_click_time)
+            .map_or_else(String::new, |number| number.to_string()),
+        key if key.starts_with("click-answer:") => key["click-answer:".len()..]
+            .parse()
+            .ok()
+            .and_then(crate::ui_cm_interface::click_time_answer)
+            .map_or_else(String::new, |time| time.to_string()),
         _ => match key.strip_prefix("name-allowed:") {
             Some(name) => crate::policy::caller_name(name)
                 .map_or(false, |name| !name.is_empty())

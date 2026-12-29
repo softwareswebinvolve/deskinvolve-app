@@ -25,6 +25,11 @@ for target in "$@"; do
     for file in LICENCE NOTICE.txt; do
       [ -s "$target/Contents/Resources/$file" ] || { echo "MISSING $file in $target"; bad=1; }
     done
+    # Without this text and right, macOS gives the app no microphone.
+    if plutil -extract NSMicrophoneUsageDescription raw -o - "$target/Contents/Info.plist" >/dev/null 2>&1 ||
+      codesign -d --entitlements - "$target" 2>/dev/null | grep -qaF device.audio-input; then
+      echo "MICROPHONE right in $target"; bad=1
+    fi
     # Support opens no links; the connecting app only its own.
     links=$(plutil -extract CFBundleURLTypes json -o - "$target/Contents/Info.plist" 2>/dev/null || true)
     case "$(basename "$target")" in

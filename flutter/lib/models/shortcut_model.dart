@@ -234,7 +234,7 @@ class ShortcutModel {
       includeResetCanvasShortcut: isMobile,
       includePinToolbarShortcut: desktopLayout,
       includeViewModeShortcut: true,
-      includeVoiceCallShortcut: !isWeb && !isIOS,
+      includeVoiceCallShortcut: false,
       excludedActions: Set.unmodifiable({
         if (!isDesktop) ...[
           kShortcutActionSwitchDisplayAll,
@@ -472,23 +472,6 @@ void registerSessionShortcutActions(
     ffi.chatModel.changeCurrentKey(MessageKey(ffi.id, ChatModel.clientModeID));
     ffi.chatModel.toggleChatOverlay();
   });
-
-  // Toggle Voice Call — start when idle, hang up when active. Mirrors the
-  // toolbar's `_VoiceCallMenu` state-driven button. Web bridge throws
-  // UnimplementedError on both sessionRequestVoiceCall and
-  // sessionCloseVoiceCall; iOS has no audio capture implementation.
-  if (!isWeb && !isIOS) {
-    ffi.shortcutModel.register(kShortcutActionToggleVoiceCall, () {
-      final status = ffi.chatModel.voiceCallStatus.value;
-      if (status == VoiceCallStatus.connected ||
-          status == VoiceCallStatus.waitingForResponse) {
-        bind.sessionCloseVoiceCall(sessionId: sessionId);
-      } else if (bind.mainGetBuildinOption(key: kOptionHideToolbarVoiceCall) !=
-          'Y') {
-        bind.sessionRequestVoiceCall(sessionId: sessionId);
-      }
-    });
-  }
 
   // ── Inline _KeyboardMenu items + actions with no toolbar TToggleMenu/TRadioMenu ─
   // The toolbar's TToggleMenu / TRadioMenu helpers (toolbarDisplayToggle,

@@ -4,7 +4,8 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common/widgets/audio_input.dart';
+import 'package:flutter_hbb/deskinvolve/app.dart' show currentWords;
+import 'package:flutter_hbb/deskinvolve/own_click.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/deskinvolve/connection_screen.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
@@ -574,13 +575,8 @@ class _CmHeaderState extends State<_CmHeader>
   bool get wantKeepAlive => true;
 
   Widget _buildClientAvatar() {
-    return buildAvatarWidget(
-          avatar: client.avatar,
-          size: 70,
-          borderRadius: 15,
-          fallback: _buildInitialAvatar(),
-        ) ??
-        _buildInitialAvatar();
+    // Only the first letter: a picture from the other side is never opened.
+    return _buildInitialAvatar();
   }
 
   Widget _buildInitialAvatar() {
@@ -881,127 +877,6 @@ class _CmControlPanel extends StatelessWidget {
       mainAxisAlignment: MainAxisAlignment.end,
       children: [
         Offstage(
-          offstage: !client.inVoiceCall,
-          child: Row(
-            children: [
-              Expanded(
-                child: buildButton(context,
-                    color: MyTheme.accent,
-                    onClick: null, onTapDown: (details) async {
-                  final devicesInfo =
-                      await AudioInput.getDevicesInfo(true, true);
-                  List<String> devices = devicesInfo['devices'] as List<String>;
-                  if (devices.isEmpty) {
-                    msgBox(
-                      gFFI.sessionId,
-                      'custom-nocancel-info',
-                      'Prompt',
-                      'no_audio_input_device_tip',
-                      '',
-                      gFFI.dialogManager,
-                    );
-                    return;
-                  }
-
-                  String currentDevice = devicesInfo['current'] as String;
-                  final x = details.globalPosition.dx;
-                  final y = details.globalPosition.dy;
-                  final position = RelativeRect.fromLTRB(x, y, x, y);
-                  showMenu(
-                    context: context,
-                    position: position,
-                    items: devices
-                        .map((d) => PopupMenuItem<String>(
-                              value: d,
-                              height: 18,
-                              padding: EdgeInsets.zero,
-                              onTap: () => AudioInput.setDevice(d, true, true),
-                              child: IgnorePointer(
-                                  child: RadioMenuButton(
-                                value: d,
-                                groupValue: currentDevice,
-                                onChanged: (v) {
-                                  if (v != null)
-                                    AudioInput.setDevice(v, true, true);
-                                },
-                                child: Container(
-                                  child: Text(
-                                    d,
-                                    overflow: TextOverflow.ellipsis,
-                                    maxLines: 1,
-                                  ),
-                                  constraints: BoxConstraints(
-                                      maxWidth:
-                                          kConnectionManagerWindowSizeClosedChat
-                                                  .width -
-                                              80),
-                                ),
-                              )),
-                            ))
-                        .toList(),
-                  );
-                },
-                    icon: Icon(
-                      Icons.call_rounded,
-                      color: Colors.white,
-                      size: 14,
-                    ),
-                    text: "Audio input",
-                    textColor: Colors.white),
-              ),
-              Expanded(
-                child: buildButton(
-                  context,
-                  color: Colors.red,
-                  onClick: () => closeVoiceCall(),
-                  stops: true,
-                  icon: Icon(
-                    Icons.call_end_rounded,
-                    color: Colors.white,
-                    size: 14,
-                  ),
-                  text: "Stop voice call",
-                  textColor: Colors.white,
-                ),
-              )
-            ],
-          ),
-        ),
-        Offstage(
-          offstage: !client.incomingVoiceCall,
-          child: Row(
-            children: [
-              Expanded(
-                child: buildButton(context,
-                    color: MyTheme.accent,
-                    onClick: () => handleVoiceCall(true),
-                    icon: Icon(
-                      Icons.call_rounded,
-                      color: Colors.white,
-                      size: 14,
-                    ),
-                    text: "Accept",
-                    textColor: Colors.white),
-              ),
-              Expanded(
-                child: buildButton(
-                  context,
-                  color: Colors.red,
-                  onClick: () => handleVoiceCall(false),
-                  stops: true,
-                  icon: Icon(
-                    Icons.phone_disabled_rounded,
-                    color: Colors.white,
-                    size: 14,
-                  ),
-                  text: "Dismiss",
-                  textColor: Colors.white,
-                ),
-              )
-            ],
-          ),
-        ),
-        Offstage(
           offstage: !showElevation,
           child: buildButton(
             context,
@@ -1197,34 +1072,26 @@ class _CmControlPanel extends StatelessWidget {
       windowManager.close();
     }
   }
-
-  void handleVoiceCall(bool accept) {
-    bind.cmHandleIncomingVoiceCall(id: client.id, accept: accept);
-  }
-
-  void closeVoiceCall() {
-    bind.cmCloseVoiceCall(id: client.id);
-  }
 }
 
-void checkClickTime(int id, Function() callback) async {
-  if (allowRemoteCMModification()) {
+/// Runs [callback] only if the person here clicked, not a caller through a running session.
+Future<void> checkClickTime(int id, Function() callback) async {
+  if (await clickedHere(id)) {
     callback();
-    return;
+  } else {
+    showToast(currentWords().pressAgain);
   }
-  var clickCallbackTime = DateTime.now().millisecondsSinceEpoch;
-  await bind.cmCheckClickTime(connId: id);
-  Timer(const Duration(milliseconds: 120), () async {
-    var d = clickCallbackTime - await bind.cmGetClickTime();
-    // More than upstream's 120 ms: a busy computer delivers a caller's click later.
-    if (d > 500) callback();
-  });
 }
 
-bool allowRemoteCMModification() {
-  return option2bool(kOptionAllowRemoteCmModification,
-      bind.mainGetLocalOption(key: kOptionAllowRemoteCmModification));
-}
+final _ownClick = OwnClick(
+  ask: (id) => bind.mainGetCommon(key: 'click-ask:$id'),
+  answer: (number) => bind.mainGetCommon(key: 'click-answer:$number'),
+);
+
+Future<bool> clickedHere(int id) => _ownClick.madeHere(id);
+
+/// Never in DeskInvolve: a caller could press Accept and switch permissions on.
+bool allowRemoteCMModification() => false;
 
 class _FileTransferLogPage extends StatefulWidget {
   _FileTransferLogPage({Key? key}) : super(key: key);
