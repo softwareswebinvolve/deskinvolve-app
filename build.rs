@@ -90,8 +90,32 @@ fn install_android_deps() {
     println!("cargo:rustc-link-lib=OpenSLES");
 }
 
+/// "About" links to the exact source of this build, as the AGPL asks. Release builds without a
+/// known commit fail.
+fn source_commit() {
+    println!("cargo:rerun-if-env-changed=DESKINVOLVE_SOURCE_COMMIT");
+    println!("cargo:rerun-if-changed=.git/logs/HEAD");
+    let commit = std::env::var("DESKINVOLVE_SOURCE_COMMIT").unwrap_or_else(|_| {
+        std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .map(|x| String::from_utf8_lossy(&x.stdout).trim().to_owned())
+            .unwrap_or_default()
+    });
+    let known = commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit());
+    if !known && std::env::var("PROFILE").as_deref() == Ok("release") {
+        eprintln!("DeskInvolve build: the source commit is unknown, set DESKINVOLVE_SOURCE_COMMIT");
+        std::process::exit(1);
+    }
+    println!(
+        "cargo:rustc-env=DESKINVOLVE_COMMIT={}",
+        if known { &commit } else { "main" }
+    );
+}
+
 fn main() {
     hbb_common::gen_version();
+    source_commit();
     install_android_deps();
     #[cfg(all(windows, feature = "inline"))]
     build_manifest();

@@ -29,10 +29,13 @@ pub mod ipc;
     feature = "flutter"
 )))]
 pub mod ui;
-pub(crate) mod update_metadata;
+#[cfg(windows)]
 pub(crate) mod update_hash;
-#[cfg(target_os = "macos")]
-mod manual_update;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub mod help_request;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub mod our_update;
+pub mod policy;
 mod version;
 pub use version::*;
 #[cfg(any(target_os = "android", target_os = "ios", feature = "flutter"))]
@@ -48,7 +51,6 @@ mod trusted_devices;
 mod clipboard;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod core_main;
-mod custom_server;
 mod lang;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod port_forward;
@@ -59,9 +61,6 @@ mod tray;
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod whiteboard;
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-mod updater;
 
 mod ui_cm_interface;
 mod ui_interface;
