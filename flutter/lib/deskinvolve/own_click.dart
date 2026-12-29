@@ -20,6 +20,12 @@ class OwnClick {
   /// all, or empty while there is no answer.
   final Future<String> Function(String number) answer;
   static const nobody = 'nobody';
+
+  /// Or this: an old server is in the way, and only a restart of the computer helps.
+  static const oldServer = 'old-server';
+
+  /// Whether that was the answer to the latest question.
+  bool restartNeeded = false;
   final Duration limit;
   final Duration every;
 
@@ -30,6 +36,7 @@ class OwnClick {
   final bool Function() heldUp;
 
   Future<bool> madeHere(int? connection) async {
+    restartNeeded = false;
     if (heldUp()) return false;
     final waiting = Stopwatch()..start();
     try {
@@ -40,6 +47,8 @@ class OwnClick {
       while (waiting.elapsed < limit) {
         final before = await answer(number).timeout(limit);
         if (before == nobody) return true;
+        restartNeeded = before == oldServer;
+        if (restartNeeded) return false;
         if (before.isNotEmpty) {
           return int.parse(before) - asked > apart.inMilliseconds;
         }

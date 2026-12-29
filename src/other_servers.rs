@@ -3,53 +3,104 @@
 //! the first still has a caller, for example when the first one's socket was deleted.
 
 use hbb_common::sysinfo::{ProcessStatus, System};
-use std::{path::Path, sync::Mutex, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::Duration,
+};
 
 /// An old process that is just ending gets this long.
 const ENDING: i64 = 1_000;
 
+/// Presses are refused for so long because of an old server that only a restart helps.
+const TOO_LONG: i64 = 30_000;
+
+lazy_static::lazy_static! {
+    /// As it was at the start: the app can be moved while it is open.
+    static ref OWN_PATH: PathBuf = {
+        let path = std::env::current_exe().unwrap_or_default();
+        path.canonicalize().unwrap_or(path)
+    };
+}
+
+/// At the start of every process of the app.
+pub fn remember_own_path() {
+    lazy_static::initialize(&OWN_PATH);
+}
+
 /// What runs beside this process, or `None` when that cannot be found out.
 pub fn find() -> Option<Vec<u32>> {
-    let own = std::env::current_exe().ok()?.canonicalize().ok()?;
     let mut sys = System::new();
     sys.refresh_processes();
     let me = std::process::id();
     // This process is always there, so without it the list is not to be trusted.
-    let _own_user = sys
+    let own = sys
         .processes()
         .values()
-        .find(|process| process.pid().as_u32() == me)?
-        .user_id();
+        .find(|process| process.pid().as_u32() == me)?;
+    if cfg!(target_os = "macos") && own.user_id().is_none() {
+        return None;
+    }
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    // The system tells the new place of an app that was moved.
+    let own_paths = [OWN_PATH.clone(), real(own.exe())];
     // A server of the installed service does not count windows: they talk to it.
     let windows_serve = !crate::is_server();
     let found = sys.processes().values().filter(|process| {
         if process.pid().as_u32() == me || process.status() == ProcessStatus::Zombie {
             return false;
         }
-        // On a Mac each logged-in person has a server for their own screen.
-        #[cfg(target_os = "macos")]
-        if process.user_id().is_some() && process.user_id() != _own_user {
+        // Each signed-in person has a server for their own screen. A Mac hides who runs a process
+        // of someone else, and its arguments.
+        if cfg!(target_os = "macos") && elsewhere(own.user_id(), process.user_id(), true) {
             return false;
         }
-        let path = process.exe();
-        let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
-        may_serve(&own, &path, process.name(), process.cmd(), windows_serve)
+        // Windows tells the session of every process.
+        if cfg!(windows) && elsewhere(own.session_id(), process.session_id(), false) {
+            return false;
+        }
+        let path = real(process.exe());
+        may_serve(
+            &own_paths,
+            &path,
+            process.name(),
+            process.cmd(),
+            windows_serve,
+        )
     });
     Some(found.map(|process| process.pid().as_u32()).collect())
 }
 
+/// Belongs to another person or another session, whose clicks do not reach this screen.
+fn elsewhere<T: PartialEq>(own: Option<T>, other: Option<T>, when_unknown: bool) -> bool {
+    match (own, other) {
+        (Some(own), Some(other)) => own != other,
+        _ => when_unknown,
+    }
+}
+
 /// Our own program as `--server`, or as a window that can be the server as well. `cmd` is empty when
 /// the system does not show it to us.
-fn may_serve(own: &Path, path: &Path, name: &str, cmd: &[String], windows_serve: bool) -> bool {
-    let own_name = own.file_name().unwrap_or_default().to_string_lossy();
+fn may_serve(
+    own: &[PathBuf],
+    path: &Path,
+    name: &str,
+    cmd: &[String],
+    windows_serve: bool,
+) -> bool {
     let name = path
         .file_name()
         .map_or_else(|| name.into(), |name| name.to_string_lossy());
-    if !name.eq_ignore_ascii_case(&own_name) {
+    let own_name = |own: &PathBuf| {
+        own.file_name().map_or(false, |own| {
+            name.eq_ignore_ascii_case(&own.to_string_lossy())
+        })
+    };
+    if !own.iter().any(own_name) {
         return false;
     }
     // The downloaded Windows file has the same name as the program that it starts.
-    let same = path == own || path.as_os_str().is_empty();
+    let same = own.iter().any(|own| own == path) || path.as_os_str().is_empty();
     match cmd.get(1).map(|arg| arg.as_str()) {
         Some("--server") => true,
         Some("--elevate" | "--run-as-system" | "--quick_support" | "--noinstall") => {
@@ -117,6 +168,15 @@ impl Others {
         }
         self.seen.iter().map(|(_, last)| *last).max()
     }
+
+    /// One of them has been in the way for too long, and still is.
+    fn too_long(&self, now: i64) -> bool {
+        self.started.map_or(false, |start| now - start > TOO_LONG)
+            && self
+                .seen
+                .iter()
+                .any(|(pid, last)| pid.is_some() && now - last <= 5_000)
+    }
 }
 
 lazy_static::lazy_static! {
@@ -147,6 +207,28 @@ pub fn settled() -> bool {
 pub fn last() -> Option<i64> {
     let now = crate::click_clock::now_ms();
     OTHERS.lock().unwrap().last(now)
+}
+
+pub fn too_long() -> bool {
+    let now = crate::click_clock::now_ms();
+    OTHERS.lock().unwrap().too_long(now)
+}
+
+/// The same for a window that finds no server but an old process: since when each was there.
+#[derive(Default)]
+pub struct Blocking(Vec<(u32, i64)>);
+
+impl Blocking {
+    /// Returns whether one of `found` has been there for too long.
+    pub fn found(&mut self, now: i64, found: &[u32]) -> bool {
+        self.0.retain(|(pid, _)| found.contains(pid));
+        for pid in found {
+            if !self.0.iter().any(|(known, _)| known == pid) {
+                self.0.push((*pid, now));
+            }
+        }
+        self.0.iter().any(|(_, since)| now - since > TOO_LONG)
+    }
 }
 
 #[cfg(test)]
@@ -186,9 +268,11 @@ mod tests {
             assert!(others.searched(now, Some(vec![7])));
             assert!(others.settled);
             assert_eq!(others.last(now + 900), Some(now));
+            assert_eq!(others.too_long(now + 900), now == 60_000);
         }
         assert!(!others.searched(61_000, Some(vec![])));
         assert_eq!(others.last(61_000), Some(60_000), "then 5 seconds more");
+        assert!(!others.too_long(65_001));
     }
 
     #[test]
@@ -206,13 +290,51 @@ mod tests {
     }
 
     #[test]
+    fn a_window_without_a_server_knows_how_long_an_old_process_is_there() {
+        let mut blocking = Blocking::default();
+        assert!(!blocking.found(1_000, &[7]));
+        assert!(!blocking.found(31_000, &[7, 8]));
+        assert!(blocking.found(31_001, &[7, 8]));
+        assert!(!blocking.found(31_002, &[8]), "only the newer one is left");
+        assert!(!blocking.found(90_000, &[7]), "gone in between");
+    }
+
+    #[test]
+    fn processes_of_other_people_and_sessions_do_not_count() {
+        // Mac: the user, hidden for a process of someone else.
+        assert!(!elsewhere(Some(501), Some(501), true));
+        assert!(elsewhere(Some(501), Some(502), true));
+        assert!(elsewhere(Some(501), None, true));
+        // Windows: the session.
+        assert!(!elsewhere(Some(1), Some(1), false));
+        assert!(elsewhere(Some(1), Some(2), false));
+        assert!(elsewhere(Some(1), Some(0), false), "the service itself");
+        assert!(!elsewhere(Some(1), None, false));
+    }
+
+    /// `launchd` belongs to root, like a process of another person: nothing but its path is shown.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_mac_hides_the_details_of_other_people() {
+        let mut sys = System::new();
+        sys.refresh_processes();
+        let process = sys.process(1usize.into()).unwrap();
+        if !crate::platform::is_root() {
+            assert!(process.user_id().is_none() && process.cmd().is_empty());
+            let own = sys.process((std::process::id() as usize).into()).unwrap();
+            assert!(elsewhere(own.user_id(), process.user_id(), true));
+        }
+    }
+
+    #[test]
     fn which_processes_may_serve() {
-        let own = Path::new("/a/Support");
+        // Moved while it was open.
+        let own = ["/a/Support".into(), "/moved/Support".into()];
         let serves = |path: &str, cmd: &[&str], windows_serve| {
             let cmd: Vec<_> = cmd.iter().map(|arg| arg.to_string()).collect();
             let name = path.rsplit('/').next().filter(|name| !name.is_empty());
             let name = name.unwrap_or("Support");
-            may_serve(own, Path::new(path), name, &cmd, windows_serve)
+            may_serve(&own, Path::new(path), name, &cmd, windows_serve)
         };
         for windows_serve in [true, false] {
             assert!(serves("/a/Support", &["x", "--server"], windows_serve));
@@ -226,6 +348,10 @@ mod tests {
                 assert!(!serves("/a/Support", &["x", arg], windows_serve));
             }
             assert!(!serves("/downloads/Support", &["x"], windows_serve));
+            assert_eq!(
+                serves("/moved/Support", &["x"], windows_serve),
+                windows_serve
+            );
             assert!(!serves("/a/Other", &["x", "--server"], windows_serve));
         }
         for window in [&["x"][..], &["x", "--elevate"], &["x", "--run-as-system"]] {

@@ -18,7 +18,7 @@ pub fn since_boot() -> Duration {
     #[cfg(not(windows))]
     {
         use hbb_common::libc;
-        // `CLOCK_MONOTONIC` and `Instant` stand still while the computer sleeps.
+        // `Instant` stands still while the computer sleeps, and on Linux `CLOCK_MONOTONIC` too.
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC_RAW;
         #[cfg(not(any(target_os = "macos", target_os = "ios")))]
@@ -46,9 +46,17 @@ pub fn clicked_at(ms: i64) {
     LAST_CLICK.fetch_max(ms, Ordering::SeqCst);
 }
 
-/// The answer to `ipc::Data::ClickTime`: milliseconds since the last click. Another server process
-/// that still runs may click at any time.
+/// Instead of a time: an old server beside this one has been in the way for so long that only a
+/// restart of the computer helps. Counts as a click just now.
+pub const OLD_SERVER: i64 = i64::MIN / 4;
+
+/// The answer to `ipc::Data::ClickTime`: milliseconds since the last click, or `OLD_SERVER`. Another
+/// server process that still runs may click at any time.
 pub fn since_last_click() -> i64 {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if crate::other_servers::too_long() {
+        return OLD_SERVER;
+    }
     let last = LAST_CLICK.load(Ordering::SeqCst);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let last = last.max(crate::other_servers::last().unwrap_or(0));
@@ -66,6 +74,12 @@ pub async fn since_last_click_when_known() -> i64 {
         hbb_common::sleep(0.02).await;
     }
     since_last_click()
+}
+
+/// Other tests in the same process click too.
+#[cfg(test)]
+pub fn forget_clicks() {
+    LAST_CLICK.store(0, Ordering::SeqCst);
 }
 
 #[cfg(test)]

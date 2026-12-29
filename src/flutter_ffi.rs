@@ -2874,6 +2874,7 @@ fn deskinvolve_common(key: &str) -> String {
             match number.and_then(crate::ui_interface::click_answer) {
                 Some(LastClick::Nobody) => "nobody".to_owned(),
                 Some(LastClick::Before(ms)) => ms.to_string(),
+                Some(LastClick::OldServer) => "old-server".to_owned(),
                 None => String::new(),
             }
         }

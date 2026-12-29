@@ -122,6 +122,20 @@ void main() {
     expect(await made(() async => '1', OwnClick.nobody), isTrue);
   });
 
+  test('an old server in the way asks for a restart', () async {
+    var answer = OwnClick.oldServer;
+    final click = OwnClick(
+      ask: (_) async => '1',
+      answer: (_) async => answer,
+      heldUp: () => false,
+    );
+    expect(await click.madeHere(1), isFalse);
+    expect(click.restartNeeded, isTrue);
+    answer = '9000';
+    expect(await click.madeHere(1), isTrue);
+    expect(click.restartNeeded, isFalse);
+  });
+
   test('a question that was asked late makes the click seem later', () async {
     Future<bool> made(String before) => OwnClick(
           ask: (_) async {

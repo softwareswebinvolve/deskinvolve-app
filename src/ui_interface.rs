@@ -655,25 +655,40 @@ impl ServerSeen {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 lazy_static::lazy_static! {
     static ref SERVER_SEEN: Mutex<ServerSeen> = Default::default();
-    static ref OTHER_SERVER: Mutex<Option<(std::time::Instant, bool)>> = Default::default();
+    static ref OLD_SERVERS: Mutex<OldServers> = Default::default();
 }
 
-/// Takes a while, so never on the window's own thread.
+/// The latest search for processes that can be the server while nothing listens.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn nobody_connected() -> bool {
+#[derive(Default)]
+struct OldServers {
+    searched: Option<std::time::Instant>,
+    run: bool,
+    too_long: bool,
+    blocking: crate::other_servers::Blocking,
+}
+
+/// Without an answer from a server. Takes a while, so never on the window's own thread.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn without_server() -> Option<LastClick> {
     let seen = *SERVER_SEEN.lock().unwrap();
-    seen.nobody(std::time::Instant::now(), || {
-        let mut known = OTHER_SERVER.lock().unwrap();
-        match *known {
-            Some((when, runs)) if when.elapsed().as_millis() < 1000 => runs,
-            _ => {
-                // A server process that does not listen (any more) can still have a caller.
-                let runs = crate::other_servers::find().map_or(true, |found| !found.is_empty());
-                *known = Some((std::time::Instant::now(), runs));
-                runs
-            }
-        }
-    })
+    if !seen.missing {
+        return None;
+    }
+    let mut old = OLD_SERVERS.lock().unwrap();
+    if old.searched.map_or(true, |when| when.elapsed().as_millis() >= 1000) {
+        // A server process that does not listen (any more) can still have a caller.
+        let found = crate::other_servers::find();
+        old.run = found.as_ref().map_or(true, |found| !found.is_empty());
+        let now = crate::click_clock::now_ms();
+        old.too_long = old.blocking.found(now, &found.unwrap_or_default());
+        old.searched = Some(std::time::Instant::now());
+    }
+    if old.too_long {
+        return Some(LastClick::OldServer);
+    }
+    seen.nobody(std::time::Instant::now(), || old.run)
+        .then_some(LastClick::Nobody)
 }
 
 /// Asks the process that carries out callers' clicks and keys how long ago the last one was. The
@@ -695,17 +710,49 @@ pub enum LastClick {
     Nobody,
     /// So many milliseconds before the question.
     Before(i64),
+    /// An old server is in the way, and only a restart of the computer helps.
+    OldServer,
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+impl From<i64> for LastClick {
+    fn from(before: i64) -> Self {
+        if before == crate::click_clock::OLD_SERVER {
+            Self::OldServer
+        } else {
+            Self::Before(before)
+        }
+    }
 }
 
 /// `None` as long as there is no answer to exactly this question.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn click_answer(number: i64) -> Option<LastClick> {
-    match crate::ui_cm_interface::click_time_answer(number) {
-        Some(before) => Some(LastClick::Before(before)),
-        // Known only after the question when the window has just opened.
-        None => (crate::ui_cm_interface::is_window_question(number) && nobody_connected())
-            .then_some(LastClick::Nobody),
+    let answer = crate::ui_cm_interface::click_time_answer(number).map(LastClick::from);
+    if !crate::ui_cm_interface::is_window_question(number) {
+        return answer;
     }
+    // This process can have been the server itself, or still be it.
+    if !crate::other_servers::settled() {
+        return None;
+    }
+    let own = LastClick::from(crate::click_clock::since_last_click());
+    let lost = SERVER_SEEN.lock().unwrap().lost;
+    window_answer(answer, own, hidden_after_session(lost, std::time::Instant::now()))
+        // Known only after the question when the window has just opened.
+        .or_else(without_server)
+}
+
+/// A new server knows nothing about the one before it, which was lost just now.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn window_answer(answer: Option<LastClick>, own: LastClick, just_lost: bool) -> Option<LastClick> {
+    if !long_after_caller(Some(own)) {
+        return Some(own);
+    }
+    if just_lost && answer != Some(LastClick::OldServer) {
+        return Some(LastClick::Before(0));
+    }
+    answer
 }
 
 /// How long after a caller's last click or key, or the end of a session, the main window's
@@ -736,7 +783,7 @@ fn long_after_caller(answer: Option<LastClick>) -> bool {
     match answer {
         Some(LastClick::Nobody) => true,
         Some(LastClick::Before(ms)) => ms > AFTER_CALLER,
-        None => false,
+        Some(LastClick::OldServer) | None => false,
     }
 }
 
@@ -768,6 +815,22 @@ mod click_question_tests {
     }
 
     #[test]
+    fn the_window_does_not_trust_a_new_server_about_the_old_one() {
+        use LastClick::*;
+        let long_ago = Before(1_000_000);
+        for answer in [None, Some(long_ago), Some(Before(3)), Some(OldServer)] {
+            assert_eq!(window_answer(answer, long_ago, false), answer);
+            for own in [Before(5_000), Before(0), OldServer] {
+                assert_eq!(window_answer(answer, own, false), Some(own), "itself");
+            }
+            assert!(!long_after_caller(window_answer(answer, long_ago, true)));
+        }
+        assert_eq!(window_answer(Some(OldServer), long_ago, true), Some(OldServer));
+        assert!(!long_after_caller(Some(OldServer)));
+        assert_eq!(LastClick::from(crate::click_clock::OLD_SERVER), OldServer);
+    }
+
+    #[test]
     fn nobody_is_connected_only_when_no_server_can_be_there() {
         let start = std::time::Instant::now();
         let at = |ms| start + std::time::Duration::from_millis(ms);
@@ -792,9 +855,14 @@ mod click_question_tests {
     /// The first press on "Install", with the real thread that looks for a server.
     #[test]
     fn on_a_fresh_computer_the_first_press_counts_at_once() {
+        crate::click_clock::forget_clicks();
         let start = std::time::Instant::now();
         assert!(person_pressed("test"));
         assert!(start.elapsed().as_millis() < 2_000, "{:?}", start.elapsed());
+        // This process carried out a caller's click itself.
+        crate::click_clock::clicked();
+        assert!(hbb_common::brand::IS_TEAM || !person_pressed("test"));
+        crate::click_clock::forget_clicks();
     }
 
     #[test]

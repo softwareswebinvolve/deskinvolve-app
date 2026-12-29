@@ -210,6 +210,10 @@ class Words {
         'Nothing has happened yet. Please press again.',
         'अभी कुछ नहीं हुआ है। कृपया दोबारा दबाएं।',
       );
+  String get restartComputer => _(
+        'Please restart this computer.',
+        'कृपया इस कंप्यूटर को रीस्टार्ट करें।',
+      );
   String get reject => _('Reject', 'मना करें');
   String get connected => _('Someone is connected', 'कोई जुड़ा हुआ है');
   String get hasLeft => _('They have left', 'वे जा चुके हैं');

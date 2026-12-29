@@ -35,6 +35,10 @@ codesign --verify --deep --strict --verbose=2 "$app_path"
 
 # DeskInvolve never uses the microphone (upstream requires this right here).
 actual_entitlements=$(codesign -d --entitlements :- "$app_path" 2>/dev/null)
+if [[ -z "$actual_entitlements" ]]; then
+  echo "The entitlements of $app_path cannot be read" >&2
+  exit 1
+fi
 if [[ "$actual_entitlements" == *com.apple.security.device.audio-input* ]]; then
   echo "Unexpected com.apple.security.device.audio-input entitlement" >&2
   exit 1

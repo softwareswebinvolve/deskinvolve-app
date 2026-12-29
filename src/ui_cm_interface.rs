@@ -199,7 +199,12 @@ impl ClickQuestion {
     /// `since` was right at some moment after the question. The time the answer took is taken off
     /// as a whole, so the click may only seem later than it was.
     fn answered(&mut self, from: Option<i32>, number: i64, since: i64, now: i64) {
-        if number == self.number && from == self.asked && since >= 0 {
+        if number != self.number || from != self.asked {
+            return;
+        }
+        if since == crate::click_clock::OLD_SERVER {
+            self.answer = Some(since);
+        } else if since >= 0 {
             self.answer = Some(since.saturating_sub(now.saturating_sub(self.at)));
         }
     }
@@ -1971,6 +1976,9 @@ mod tests {
         let nonsense = clicks.ask(None);
         clicks.answered(None, nonsense, -1, clicks.at);
         assert_eq!(clicks.answer(nonsense), None);
+        let old = clicks.ask(None);
+        clicks.answered(None, old, crate::click_clock::OLD_SERVER, clicks.at + 9);
+        assert_eq!(clicks.answer(old), Some(crate::click_clock::OLD_SERVER));
     }
 
     #[test]

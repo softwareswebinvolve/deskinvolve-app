@@ -41,6 +41,25 @@ void main() {
         onDrag: () {},
       );
 
+  testWidgets('a refused Accept can ask for a restart', (tester) async {
+    await show(
+      tester,
+      AcceptView(
+        name: 'Ravi Kumar',
+        id: '987654321',
+        kind: 'screen',
+        onAccept: () async => false,
+        refused: (words) => words.restartComputer,
+        onReject: () {},
+      ),
+      size: const Size(300, 490),
+    );
+    await tester.tap(find.byKey(const Key('accept')));
+    await tester.pumpAndSettle();
+    expect(find.text('Please restart this computer.'), findsOneWidget);
+    expect(find.textContaining('press Accept again'), findsNothing);
+  });
+
   const question = Size(300, 490);
   const barSize = Size(300, ConnectedBar.height + 4);
 
