@@ -26,6 +26,13 @@ type Message = RendezvousMessage;
 #[cfg(not(target_os = "ios"))]
 pub(super) fn start_listening() -> ResultType<()> {
     crate::policy::require_support("listen on the local network")?;
+    // Asked before the port is opened. Our apps have it switched off for good.
+    if !config::option2bool(
+        "enable-lan-discovery",
+        &Config::get_option("enable-lan-discovery"),
+    ) {
+        hbb_common::bail!("Discovery on the local network is off");
+    }
     let addr = SocketAddr::from(([0, 0, 0, 0], get_broadcast_port()));
     let socket = std::net::UdpSocket::bind(addr)?;
     socket.set_read_timeout(Some(std::time::Duration::from_millis(1000)))?;
@@ -350,4 +357,14 @@ async fn handle_received_peers(mut rx: UnboundedReceiver<config::DiscoveryPeer>)
     #[cfg(feature = "flutter")]
     crate::flutter_ffi::main_load_lan_peers();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn neither_app_listens_on_the_local_network() {
+        // Returns at once instead of opening the port.
+        assert!(super::start_listening().is_err());
+    }
 }

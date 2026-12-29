@@ -88,7 +88,13 @@ async fn unavailable_host_clears_local_trust_before_removal() {
     config::refresh_from_server().await.unwrap();
     let imported: Config2 = hbb_common::config::load_path(Config2::file());
     assert_eq!(Config::get(), settings);
-    assert_eq!(imported.options, options);
+    // Values that our apps lock or preset always count, so they are not written.
+    use hbb_common::config::{DEFAULT_SETTINGS, OVERWRITE_SETTINGS};
+    for (name, value) in options {
+        let built_in = DEFAULT_SETTINGS.read().unwrap().get(&name) == Some(&value)
+            || OVERWRITE_SETTINGS.read().unwrap().get(&name) == Some(&value);
+        assert!(built_in || imported.options.get(&name) == Some(&value), "{name}");
+    }
     assert!(configuration::devices().await.is_empty());
     previous.sync_trusted_devices().unwrap();
     config::sync_config(settings, imported).unwrap();
