@@ -1,3 +1,18 @@
+# DeskInvolve
+
+This is a **modified version of [RustDesk](https://github.com/rustdesk/rustdesk) 1.5.5**, changed by
+Webinvolve since 29 December 2026. It is not made or supported by the RustDesk developers. Every
+change, with its date, is in the
+[history of this branch](https://github.com/softwareswebinvolve/deskinvolve-app/commits/deskinvolve-apps).
+
+- **DeskInvolve Support** is for the person who needs help. It can only be connected to.
+- **DeskInvolve** is for the person who helps. It can only connect to others.
+
+Both are free software under the [AGPL-3.0](LICENCE), without any warranty. The copyright notices of
+Purslane Tech Pte. Ltd. and the RustDesk contributors stay in place. The original README follows.
+
+---
+
 <p align="center">
   <img src="res/logo-header.svg" alt="RustDesk - Your remote desktop"><br>
   <a href="#raw-steps-to-build">Build</a> •
