@@ -33,10 +33,9 @@ codesign "${sign_args[@]}" --generate-entitlement-der \
   --entitlements "$entitlements" "$app_path"
 codesign --verify --deep --strict --verbose=2 "$app_path"
 
+# DeskInvolve never uses the microphone (upstream requires this right here).
 actual_entitlements=$(codesign -d --entitlements :- "$app_path" 2>/dev/null)
-audio_input=$(plutil -extract 'com\.apple\.security\.device\.audio-input' raw - \
-  <<<"$actual_entitlements")
-if [[ "$audio_input" != "true" ]]; then
-  echo "Missing com.apple.security.device.audio-input entitlement" >&2
+if [[ "$actual_entitlements" == *com.apple.security.device.audio-input* ]]; then
+  echo "Unexpected com.apple.security.device.audio-input entitlement" >&2
   exit 1
 fi
