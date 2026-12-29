@@ -186,8 +186,9 @@ pub fn is_support_file_copy_paste_num(ver: i64) -> bool {
     ver >= hbb_common::get_version_number("1.3.8")
 }
 
-pub fn is_support_remote_print(ver: &str) -> bool {
-    hbb_common::get_version_number(ver) >= hbb_common::get_version_number("1.3.9")
+/// Remote printing is not part of DeskInvolve: our packages carry no printer driver.
+pub fn is_support_remote_print(_ver: &str) -> bool {
+    false
 }
 
 pub fn is_support_file_paste_if_macos(ver: &str) -> bool {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -86,22 +87,31 @@ class ConnectionScreen extends StatefulWidget {
 class _ConnectionScreenState extends State<ConnectionScreen>
     with WindowListener {
   Size? _size;
+  late final Timer _screens;
 
   @override
   void initState() {
     super.initState();
     windowManager.addListener(this);
+    // A screen that is unplugged or changed does not count as a move.
+    _screens = Timer.periodic(
+      const Duration(seconds: 2),
+      (_) => _keepInView(),
+    );
   }
 
   @override
   void dispose() {
+    _screens.cancel();
     windowManager.removeListener(this);
     super.dispose();
   }
 
   /// Dragging the bar off the screen would hide the session and the Disconnect button.
   @override
-  void onWindowMoved() async {
+  void onWindowMoved() => _keepInView();
+
+  Future<void> _keepInView() async {
     // Windows reports screens in pixels and windows in scaled units.
     final screens = (await getScreenList())
         .map(

@@ -623,6 +623,17 @@ pub fn check_mouse_time() {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+static APP_WINDOW_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Kept up by the thread that also reads the status, so it ends when this program ends, but not
+/// when the window is only busy or covered.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn app_window(open: bool) {
+    APP_WINDOW_OPEN.store(open, std::sync::atomic::Ordering::SeqCst);
+    SENDER.lock().unwrap().send(ipc::Data::AppWindow(open)).ok();
+}
+
 #[inline]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn get_connect_status() -> UiStatus {
@@ -1472,6 +1483,9 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
                         allow_err!(c.send(&data).await);
                     }
                     _ = timer.tick() => {
+                        if APP_WINDOW_OPEN.load(std::sync::atomic::Ordering::SeqCst) {
+                            c.send(&ipc::Data::AppWindow(true)).await.ok();
+                        }
                         c.send(&ipc::Data::OnlineStatus(None)).await.ok();
                         c.send(&ipc::Data::Options(None)).await.ok();
                         c.send(&ipc::Data::Config(("id".to_owned(), None))).await.ok();

@@ -183,10 +183,11 @@ lazy_static::lazy_static! {
         hbb_common::tokio::sync::watch::channel(false).0;
 }
 
-/// Called by Flutter once the connection window is on the screen. Sessions wait for this.
+/// Flutter says when the connection window is on the screen and when it is hidden again.
+/// Sessions wait for it.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn window_shown() {
-    WINDOW_SHOWN.send_replace(true);
+pub fn window_shown(shown: bool) {
+    WINDOW_SHOWN.send_replace(shown);
 }
 
 #[derive(Clone)]
@@ -837,8 +838,13 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
             let tx = task_runner.tx.clone();
             tokio::spawn(async move {
                 let mut shown = WINDOW_SHOWN.subscribe();
-                if shown.wait_for(|x| *x).await.is_ok() {
-                    tx.send(Data::ConnectionWindowShown).ok();
+                loop {
+                    let now = *shown.borrow_and_update();
+                    if tx.send(Data::ConnectionWindowShown(now)).is_err()
+                        || shown.changed().await.is_err()
+                    {
+                        break;
+                    }
                 }
             });
         }

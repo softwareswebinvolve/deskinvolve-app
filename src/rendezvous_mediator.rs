@@ -339,7 +339,22 @@ impl RendezvousMediator {
         }
         scrap::codec::test_av1();
         *LAST_NOT_DEPLOYED_REGISTER.lock().await = None;
+        // Closing the app, quitting it and turning permanent access on or off take effect at once.
+        tokio::spawn(async {
+            let mut before = crate::policy::reachable();
+            loop {
+                sleep(1.).await;
+                let now = crate::policy::reachable();
+                if now != before {
+                    before = now;
+                    Self::restart();
+                }
+            }
+        });
         loop {
+            // Before `reachable()`, so that a change after it is not lost.
+            SHOULD_EXIT.store(false, Ordering::SeqCst);
+            MANUAL_RESTARTED.store(false, Ordering::SeqCst);
             let timeout = Arc::new(RwLock::new(CONNECT_TIMEOUT));
             let conn_start_time = Instant::now();
             *SOLVING_PK_MISMATCH.lock().await = "".to_owned();
@@ -348,8 +363,6 @@ impl RendezvousMediator {
             {
                 let mut futs = Vec::new();
                 let servers = Config::get_rendezvous_servers();
-                SHOULD_EXIT.store(false, Ordering::SeqCst);
-                MANUAL_RESTARTED.store(false, Ordering::SeqCst);
                 for host in servers.clone() {
                     let server = server.clone();
                     let timeout = timeout.clone();

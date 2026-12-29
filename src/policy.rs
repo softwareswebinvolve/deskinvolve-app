@@ -6,6 +6,11 @@ use hbb_common::{
     brand::{IS_SUPPORT, IS_TEAM},
     ResultType,
 };
+use base::message_proto::{login_request, LoginRequest};
+use std::{
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 pub const NOT_A_COMPUTER_ID: &str =
     "Please enter the ID shown in DeskInvolve Support on the other computer. It is a number.";
@@ -15,42 +20,75 @@ pub const NAME_NOT_ALLOWED: &str =
 /// Longest name shown for a caller.
 const MAX_NAME: usize = 40;
 
-/// Set while the Support window is closed.
-pub const APP_CLOSED: &str = "app-closed";
+/// Shown to a caller who wanted something that needs an answer here.
+pub const NOBODY_ACCEPTED: &str = "Nobody at the other computer accepted.";
+/// How long the question for the camera, a terminal or a tunnel stays open.
+pub const ACCEPT_LIMIT: Duration = Duration::from_secs(60);
+
+/// How long the window counts as open after it last said so. It says so every second, so this
+/// covers a busy computer; and a program that was quit or killed is noticed without its help.
+const OPEN_LEASE: Duration = Duration::from_secs(10);
+
+lazy_static::lazy_static! {
+    /// When the Support window last said that it is open. In memory only: after a restart of the
+    /// service or the computer it counts as closed.
+    static ref LAST_OPEN: Mutex<Option<Instant>> = Default::default();
+}
+
+/// The Support window says every second whether it is open.
+pub fn app_window(open: bool) {
+    *LAST_OPEN.lock().unwrap() = open.then(Instant::now);
+}
+
+fn window_is_open(now: Instant) -> bool {
+    LAST_OPEN
+        .lock()
+        .unwrap()
+        .map_or(false, |last| now.saturating_duration_since(last) < OPEN_LEASE)
+}
 
 /// Whether anyone may connect to this computer now. Our screens tell people to close the app when
 /// a call feels wrong, so closing it has to end sessions and keep everyone out, also when the
 /// installed service runs on. Permanent access is the one exception, and the screens say so.
 pub fn reachable() -> bool {
-    use hbb_common::config::Config;
-    if config_is_on("stop-service") {
-        return false;
-    }
-    !config_is_on(APP_CLOSED) || Config::has_local_permanent_password()
+    reachable_at(Instant::now())
 }
 
-/// The installed service starts with the computer, before anyone opened the window. Until the
-/// window says that it is open, nobody may connect.
-pub fn service_started(installed_service: bool) {
-    if installed_service {
-        hbb_common::config::Config::set_option(APP_CLOSED.to_owned(), "Y".to_owned());
-    }
+fn reachable_at(now: Instant) -> bool {
+    use hbb_common::config::Config;
+    !config_is_on("stop-service")
+        && (window_is_open(now) || Config::has_local_permanent_password())
 }
 
 fn config_is_on(option: &str) -> bool {
     hbb_common::config::Config::get_option(option) == "Y"
 }
 
-/// Permissions of the controlled side that nothing can switch on in Support:
+/// Permissions of the controlled side that nothing can switch on. Remote printing does not exist
+/// in either app. In Support also not:
 /// * privacy mode and blocked input would take away the person's view of the session and the
 ///   Disconnect button;
 /// * outside Windows, "audio" is the microphone.
 pub fn never_allowed(option: &str) -> bool {
     use base::config::keys;
+    if option == keys::OPTION_ENABLE_REMOTE_PRINTER {
+        return true;
+    }
     IS_SUPPORT
         && (option == keys::OPTION_ENABLE_PRIVACY_MODE
             || option == keys::OPTION_ENABLE_BLOCK_INPUT
             || (option == keys::OPTION_ENABLE_AUDIO && !cfg!(windows)))
+}
+
+/// The camera, a terminal and a tunnel into the network always need a new Accept from the person
+/// here, also with the one-time password and with permanent access.
+pub fn needs_accept(login: &LoginRequest) -> bool {
+    use login_request::Union::*;
+    IS_SUPPORT
+        && matches!(
+            login.union,
+            Some(ViewCamera(_)) | Some(Terminal(_)) | Some(PortForward(_))
+        )
 }
 
 /// What a caller says about themselves, made safe to show: one line, no invisible or
@@ -206,7 +244,6 @@ const SUPPORT_ONLY: &[&str] = &[
     "--portable-service",
     "--install-idd",
     "--uninstall-amyuni-idd",
-    "--install-remote-printer",
     "--uninstall-remote-printer",
     "--get-id",
     "--elevate",
@@ -289,26 +326,51 @@ mod tests {
     }
 
     #[test]
-    fn closing_the_app_keeps_everyone_out_except_with_permanent_access() {
+    fn only_an_open_window_or_permanent_access_lets_anyone_in() {
         use hbb_common::config::Config;
-        let set = |k: &str, v: &str| Config::set_option(k.to_owned(), v.to_owned());
         Config::set_permanent_password("");
-        service_started(false);
-        assert!(reachable());
-        // After a restart of the computer, although the window was open before.
-        service_started(true);
+        // Started, but no window yet.
+        app_window(false);
         assert!(!reachable());
+        app_window(true);
+        assert!(reachable());
+        // Closed by the person.
+        app_window(false);
+        assert!(!reachable());
+        // Quit or killed: nothing is said any more.
+        app_window(true);
+        let now = Instant::now();
+        assert!(reachable_at(now + Duration::from_secs(8)));
+        assert!(!reachable_at(now + Duration::from_secs(11)));
+        app_window(false);
         if IS_SUPPORT {
             assert!(Config::set_permanent_password(
                 &hbb_common::brand::generate_permanent_password()
             ));
             assert!(reachable());
-            set("stop-service", "Y");
+            Config::set_option("stop-service".into(), "Y".into());
             assert!(!reachable());
-            set("stop-service", "");
+            Config::set_option("stop-service".into(), "".into());
             Config::set_permanent_password("");
         }
-        set(APP_CLOSED, "");
+    }
+
+    #[test]
+    fn camera_terminal_and_tunnel_always_ask() {
+        let login = |union| LoginRequest {
+            union,
+            ..Default::default()
+        };
+        for asks in [
+            login_request::Union::ViewCamera(Default::default()),
+            login_request::Union::Terminal(Default::default()),
+            login_request::Union::PortForward(Default::default()),
+        ] {
+            assert_eq!(needs_accept(&login(Some(asks))), IS_SUPPORT);
+        }
+        let files = login_request::Union::FileTransfer(Default::default());
+        assert!(!needs_accept(&login(Some(files))));
+        assert!(!needs_accept(&login(None)));
     }
 
     #[test]
@@ -359,6 +421,8 @@ mod tests {
             IS_SUPPORT && !cfg!(windows)
         );
         assert!(!never_allowed(keys::OPTION_ENABLE_KEYBOARD));
+        assert!(never_allowed(keys::OPTION_ENABLE_REMOTE_PRINTER));
+        assert!(!crate::is_support_remote_print("99.0.0"));
     }
 
     #[test]
