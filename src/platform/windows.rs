@@ -1595,6 +1595,19 @@ fn resolve_firewall_rules(
     "1"
 }
 
+/// Registers `deskinvolve://` links. The Support app opens no links, so it registers nothing.
+fn link_type_commands(is_team: bool, ext: &str, nested_exe: &str) -> String {
+    if !is_team {
+        return String::new();
+    }
+    format!("reg add HKEY_CLASSES_ROOT\\{ext} /f
+    reg add HKEY_CLASSES_ROOT\\{ext} /f /v \"URL Protocol\" /t REG_SZ /d \"\"
+    reg add HKEY_CLASSES_ROOT\\{ext}\\shell /f
+    reg add HKEY_CLASSES_ROOT\\{ext}\\shell\\open /f
+    reg add HKEY_CLASSES_ROOT\\{ext}\\shell\\open\\command /f
+    reg add HKEY_CLASSES_ROOT\\{ext}\\shell\\open\\command /f /ve /t REG_SZ /d \"\\\"{nested_exe}\\\" \\\"%%1\\\"\"")
+}
+
 fn get_after_install(
     exe: &str,
     reg_value_start_menu_shortcuts: Option<String>,
@@ -1610,6 +1623,7 @@ fn get_after_install(
             .get_value("FIREWALLRULES")
     });
     let nested_exe = escape_nested_cmd_ampersands(exe);
+    let link_type = link_type_commands(hbb_common::brand::IS_TEAM, &ext, &nested_exe);
 
     // reg delete HKEY_CURRENT_USER\Software\Classes for
     // https://github.com/rustdesk/rustdesk/commit/f4bdfb6936ae4804fc8ab1cf560db192622ad01a
@@ -1650,12 +1664,7 @@ fn get_after_install(
     reg add HKEY_CLASSES_ROOT\\.{ext}\\shell\\open /f
     reg add HKEY_CLASSES_ROOT\\.{ext}\\shell\\open\\command /f
     reg add HKEY_CLASSES_ROOT\\.{ext}\\shell\\open\\command /f /ve /t REG_SZ /d \"\\\"{nested_exe}\\\" --play \\\"%%1\\\"\"
-    reg add HKEY_CLASSES_ROOT\\{ext} /f
-    reg add HKEY_CLASSES_ROOT\\{ext} /f /v \"URL Protocol\" /t REG_SZ /d \"\"
-    reg add HKEY_CLASSES_ROOT\\{ext}\\shell /f
-    reg add HKEY_CLASSES_ROOT\\{ext}\\shell\\open /f
-    reg add HKEY_CLASSES_ROOT\\{ext}\\shell\\open\\command /f
-    reg add HKEY_CLASSES_ROOT\\{ext}\\shell\\open\\command /f /ve /t REG_SZ /d \"\\\"{nested_exe}\\\" \\\"%%1\\\"\"
+    {link_type}
     reg add HKEY_CLASSES_ROOT\\.{ext} /f /v FIREWALLRULES /t REG_SZ /d \"{firewall_rules}\"
     if not \"%errorlevel%\"==\"0\" echo WARNING: Failed to save FIREWALLRULES. Continuing installation; future upgrades may use the default. 1>&2
     if \"{firewall_rules}\"==\"1\" (
@@ -4893,6 +4902,16 @@ pub(super) fn get_pids_with_first_arg_by_wmic<S1: AsRef<str>, S2: AsRef<str>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_team_registers_links() {
+        assert_eq!(link_type_commands(false, "deskinvolvesupport", "a.exe"), "");
+        let team = link_type_commands(true, "deskinvolve", "a.exe");
+        assert!(team.contains("HKEY_CLASSES_ROOT\\deskinvolve /f /v \"URL Protocol\""));
+
+        let commands = get_after_install("deskinvolve-unit-test.exe", None, None, None);
+        assert_eq!(commands.contains("URL Protocol"), hbb_common::brand::IS_TEAM);
+    }
 
     #[test]
     fn vbs_files_use_utf16le_with_bom_and_crlf() {
