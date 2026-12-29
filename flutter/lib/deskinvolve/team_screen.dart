@@ -68,14 +68,17 @@ class _TeamScreenState extends State<TeamScreen> with WindowListener {
 
   List<RecentComputer> _recent() => gFFI.recentPeersModel.peers
       .where((peer) => typedComputerId(peer.id) != null)
-      .map((peer) => RecentComputer(
-          id: peer.id, name: _name(peer), online: peer.online))
+      .map(
+        (peer) =>
+            RecentComputer(id: peer.id, name: _name(peer), online: peer.online),
+      )
       .toList();
 
-  static String _name(Peer peer) =>
-      [peer.alias, peer.hostname, peer.username].firstWhere(
-          (name) => name.trim().isNotEmpty,
-          orElse: () => '');
+  static String _name(Peer peer) => [
+        peer.alias,
+        peer.hostname,
+        peer.username,
+      ].firstWhere((name) => name.trim().isNotEmpty, orElse: () => '');
 
   @override
   Widget build(BuildContext context) {
@@ -84,38 +87,42 @@ class _TeamScreenState extends State<TeamScreen> with WindowListener {
       words: words,
       child: AnimatedBuilder(
         animation: gFFI.recentPeersModel,
-        builder: (_, __) => Obx(() => TeamHomeView(
-              recent: _recent(),
-              quality: Quality.fromImageQuality(
-                  bind.mainGetUserDefaultOption(key: 'image_quality')),
-              staffName: bind.mainGetLocalOption(key: _staffName),
-              hindi: words.hindi,
-              updateReady: stateGlobal.updateUrl.value.isNotEmpty,
-              needsPermission: _allowed.values.contains(false),
-              onConnect: (id) => connect(context, id),
-              onFiles: (id) => connect(context, id, isFileTransfer: true),
-              onForget: (id) async {
-                await bind.mainRemovePeer(id: id);
-                await bind.mainLoadRecentPeers();
-              },
-              onQuality: (quality) async {
-                for (final option in quality.options.entries) {
-                  await bind.mainSetUserDefaultOption(
-                      key: option.key, value: option.value);
-                }
-                if (mounted) setState(() {});
-              },
-              onStaffName: (name) =>
-                  bind.mainSetLocalOption(key: _staffName, value: name),
-              onLanguage: (hindi) async {
-                await chooseLanguage(hindi);
-                if (mounted) setState(() {});
-              },
-              onFixPermission: () =>
-                  showMacPermissions(context, support: false),
-              onAbout: () => showAbout(context),
-              onUpdate: () => openUrl(stateGlobal.updateUrl.value),
-            )),
+        builder: (_, __) => Obx(
+          () => TeamHomeView(
+            recent: _recent(),
+            quality: Quality.fromImageQuality(
+              bind.mainGetUserDefaultOption(key: 'image_quality'),
+            ),
+            staffName: bind.mainGetLocalOption(key: _staffName),
+            hindi: words.hindi,
+            updateReady: stateGlobal.updateUrl.value.isNotEmpty,
+            needsPermission: _allowed.values.contains(false),
+            onConnect: (id) => connect(context, id),
+            onFiles: (id) => connect(context, id, isFileTransfer: true),
+            onForget: (id) async {
+              await bind.mainRemovePeer(id: id);
+              await bind.mainLoadRecentPeers();
+            },
+            onQuality: (quality) async {
+              for (final option in quality.options.entries) {
+                await bind.mainSetUserDefaultOption(
+                  key: option.key,
+                  value: option.value,
+                );
+              }
+              if (mounted) setState(() {});
+            },
+            onStaffName: (name) =>
+                bind.mainSetLocalOption(key: _staffName, value: name),
+            onLanguage: (hindi) async {
+              await chooseLanguage(hindi);
+              if (mounted) setState(() {});
+            },
+            onFixPermission: () => showMacPermissions(context, support: false),
+            onAbout: () => showAbout(context),
+            onUpdate: () => openUrl(stateGlobal.updateUrl.value),
+          ),
+        ),
       ),
     );
   }
@@ -130,10 +137,13 @@ Future<void> askToConnect(String id) async {
   _asking = true;
   try {
     final yes = await showOurDialog<bool>(
-        context,
-        currentWords(),
-        (context) => AskToConnectView(
-            id: id, onAnswer: (yes) => Navigator.of(context).pop(yes)));
+      context,
+      currentWords(),
+      (context) => AskToConnectView(
+        id: id,
+        onAnswer: (yes) => Navigator.of(context).pop(yes),
+      ),
+    );
     if (yes == true) {
       connect(context, id, loginMethod: 'request-approval');
     }

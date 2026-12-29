@@ -37,8 +37,9 @@ void main() {
         onUpdate: () => calls.add('update'),
       );
 
-  testWidgets('one click asks for help, and nothing is asked before it',
-      (tester) async {
+  testWidgets('one click asks for help, and nothing is asked before it', (
+    tester,
+  ) async {
     await show(tester, home());
     await shot(tester, 'support-home');
     expect(calls, isEmpty);
@@ -47,8 +48,9 @@ void main() {
     expect(calls, ['help:Asha']);
   });
 
-  testWidgets('the ID is grouped and Copy takes ID and password together',
-      (tester) async {
+  testWidgets('the ID is grouped and Copy takes ID and password together', (
+    tester,
+  ) async {
     await show(tester, home());
     expect(find.text('123 456 789'), findsOneWidget);
     await tester.tap(find.byKey(const Key('copy')));
@@ -65,8 +67,9 @@ void main() {
     expect(calls, isEmpty);
   });
 
-  testWidgets('waiting can be cancelled, and the ID stays visible',
-      (tester) async {
+  testWidgets('waiting can be cancelled, and the ID stays visible', (
+    tester,
+  ) async {
     await show(tester, home(help: Help.waiting));
     await shot(tester, 'support-waiting');
     expect(find.text('Waiting for Webinvolve'), findsOneWidget);
@@ -106,8 +109,9 @@ void main() {
     expect(calls, ['fix']);
   });
 
-  testWidgets('the scam warning is on the first screen in both languages',
-      (tester) async {
+  testWidgets('the scam warning is on the first screen in both languages', (
+    tester,
+  ) async {
     for (final hindi in [false, true]) {
       await show(tester, home(hindi: hindi), hindi: hindi);
       final warning = tester.getRect(find.byKey(const Key('scam')));
@@ -119,10 +123,11 @@ void main() {
   });
 
   group('permanent access', () {
-    Widget view(
-            {bool isOn = false,
-            bool needsInstall = false,
-            String made = 'shown-once-example'}) =>
+    Widget view({
+      bool isOn = false,
+      bool needsInstall = false,
+      String made = 'shown-once-example',
+    }) =>
         PermanentAccessView(
           isOn: isOn,
           needsInstall: needsInstall,
@@ -139,8 +144,9 @@ void main() {
           onClose: () => calls.add('close'),
         );
 
-    testWidgets('makes a password only after the button, and shows it once',
-        (tester) async {
+    testWidgets('makes a password only after the button, and shows it once', (
+      tester,
+    ) async {
       await show(tester, view(), padded: true, size: const Size(400, 420));
       await shot(tester, 'support-permanent-access');
       expect(calls, isEmpty);
@@ -159,8 +165,9 @@ void main() {
       expect(find.byKey(const Key('permanent-make')), findsOneWidget);
     });
 
-    testWidgets('says so when the password could not be stored',
-        (tester) async {
+    testWidgets('says so when the password could not be stored', (
+      tester,
+    ) async {
       await show(tester, view(made: ''), padded: true);
       await tester.tap(find.byKey(const Key('permanent-make')));
       await tester.pumpAndSettle();

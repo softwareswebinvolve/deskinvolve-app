@@ -20,9 +20,8 @@ final connectionDetailsOpen = false.obs;
 /// What this window has to show for the current connections.
 class Connections {
   Connections(List<Client> clients)
-      : waiting = clients
-            .where((c) => !c.authorized && !c.disconnected)
-            .firstOrNull,
+      : waiting =
+            clients.where((c) => !c.authorized && !c.disconnected).firstOrNull,
         connected =
             clients.where((c) => c.authorized && !c.disconnected).toList(),
         left = clients.where((c) => c.disconnected).toList();
@@ -79,8 +78,10 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
         widget.clients.isEmpty;
     final size = full
         ? kConnectionManagerWindowSizeClosedChat
-        : Size(kConnectionManagerWindowSizeClosedChat.width,
-            ConnectedBar.height + 4);
+        : Size(
+            kConnectionManagerWindowSizeClosedChat.width,
+            ConnectedBar.height + 4,
+          );
     if (size == _size) return;
     _size = size;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -115,65 +116,76 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
       _fitWindow(state);
       return OurScreen(
         words: currentWords(),
-        child: Stack(children: [
-          Column(children: [
-            ConnectedBar(
-              names: state.names,
-              connected: state.connected.isNotEmpty,
-              open: open,
-              onDisconnect: () {
-                if (state.connected.isEmpty) {
-                  _closeLeft(state.left);
-                } else {
-                  for (final client in state.connected) {
-                    bind.cmCloseConnection(connId: client.id);
-                  }
-                }
-              },
-              onDetails: _toggleDetails,
-              onDrag: () => windowManager.startDragging(),
-            ),
-            // Always there, because it also follows the list of connections. When the window
-            // is only as high as the bar, it is cut off.
-            Expanded(
-              child: ClipRect(
-                child: LayoutBuilder(builder: (context, size) {
-                  final height = max(
-                      size.maxHeight,
-                      kConnectionManagerWindowSizeClosedChat.height -
-                          ConnectedBar.height -
-                          4);
-                  return OverflowBox(
-                    alignment: Alignment.topCenter,
-                    minHeight: height,
-                    maxHeight: height,
-                    child: ExcludeSemantics(
-                      excluding: !open,
-                      child: Theme(
-                          data: MyTheme.lightTheme, child: ConnectionManager()),
+        child: Stack(
+          children: [
+            Column(
+              children: [
+                ConnectedBar(
+                  names: state.names,
+                  connected: state.connected.isNotEmpty,
+                  open: open,
+                  onDisconnect: () {
+                    if (state.connected.isEmpty) {
+                      _closeLeft(state.left);
+                    } else {
+                      for (final client in state.connected) {
+                        bind.cmCloseConnection(connId: client.id);
+                      }
+                    }
+                  },
+                  onDetails: _toggleDetails,
+                  onDrag: () => windowManager.startDragging(),
+                ),
+                // Always there, because it also follows the list of connections. When the window
+                // is only as high as the bar, it is cut off.
+                Expanded(
+                  child: ClipRect(
+                    child: LayoutBuilder(
+                      builder: (context, size) {
+                        final height = max(
+                          size.maxHeight,
+                          kConnectionManagerWindowSizeClosedChat.height -
+                              ConnectedBar.height -
+                              4,
+                        );
+                        return OverflowBox(
+                          alignment: Alignment.topCenter,
+                          minHeight: height,
+                          maxHeight: height,
+                          child: ExcludeSemantics(
+                            excluding: !open,
+                            child: Theme(
+                              data: MyTheme.lightTheme,
+                              child: ConnectionManager(),
+                            ),
+                          ),
+                        );
+                      },
                     ),
-                  );
-                }),
-              ),
+                  ),
+                ),
+              ],
             ),
-          ]),
-          if (waiting != null)
-            Positioned.fill(
-              child: Material(
-                color: Colors.white,
-                child: AcceptView(
-                  key: ValueKey(waiting.id),
-                  name: waiting.name,
-                  id: waiting.peerId,
-                  kind: Connections.kind(waiting),
-                  // A click made through a running session does not count.
-                  onAccept: () => checkClickTime(waiting.id,
-                      () => gFFI.serverModel.sendLoginResponse(waiting, true)),
-                  onReject: () => bind.cmCloseConnection(connId: waiting.id),
+            if (waiting != null)
+              Positioned.fill(
+                child: Material(
+                  color: Colors.white,
+                  child: AcceptView(
+                    key: ValueKey(waiting.id),
+                    name: waiting.name,
+                    id: waiting.peerId,
+                    kind: Connections.kind(waiting),
+                    // A click made through a running session does not count.
+                    onAccept: () => checkClickTime(
+                      waiting.id,
+                      () => gFFI.serverModel.sendLoginResponse(waiting, true),
+                    ),
+                    onReject: () => bind.cmCloseConnection(connId: waiting.id),
+                  ),
                 ),
               ),
-            ),
-        ]),
+          ],
+        ),
       );
     });
   }

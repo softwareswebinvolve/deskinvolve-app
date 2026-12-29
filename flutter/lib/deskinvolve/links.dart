@@ -9,9 +9,9 @@ String? typedComputerId(String text) {
 
 /// `deskinvolve://123456789` or `deskinvolve://connect/123456789`, and nothing more.
 String? linkComputerId(String link) {
-  return RegExp(r'^deskinvolve://(?:connect/)?([0-9]{6,12})/?$')
-      .firstMatch(link)
-      ?.group(1);
+  return RegExp(
+    r'^deskinvolve://(?:connect/)?([0-9]{6,12})/?$',
+  ).firstMatch(link)?.group(1);
 }
 
 String? argumentsComputerId(List<String> args) {

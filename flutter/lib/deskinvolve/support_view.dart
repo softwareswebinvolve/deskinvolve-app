@@ -87,8 +87,7 @@ class _SupportHomeViewState extends State<SupportHomeView> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               const Logo(height: 36, under: 'Support'),
-              LanguageSwitch(
-                  hindi: widget.hindi, onChanged: widget.onLanguage),
+              LanguageSwitch(hindi: widget.hindi, onChanged: widget.onLanguage),
             ],
           ),
           const SizedBox(height: 14),
@@ -105,23 +104,27 @@ class _SupportHomeViewState extends State<SupportHomeView> {
               TextButton.icon(
                 onPressed: widget.onPermanent,
                 icon: Icon(
-                    widget.permanentOn
-                        ? Icons.check_circle
-                        : Icons.lock_clock_outlined,
-                    size: 17,
-                    color: widget.permanentOn ? Look.green : Look.blue),
+                  widget.permanentOn
+                      ? Icons.check_circle
+                      : Icons.lock_clock_outlined,
+                  size: 17,
+                  color: widget.permanentOn ? Look.green : Look.blue,
+                ),
                 label: Text(words.permanent),
               ),
-              TextButton(
-                  onPressed: widget.onAbout, child: Text(words.about)),
+              TextButton(onPressed: widget.onAbout, child: Text(words.about)),
             ],
           ),
           if (widget.updateReady)
-            Row(children: [
-              Expanded(child: Text(words.update)),
-              TextButton(
-                  onPressed: widget.onUpdate, child: Text(words.download)),
-            ]),
+            Row(
+              children: [
+                Expanded(child: Text(words.update)),
+                TextButton(
+                  onPressed: widget.onUpdate,
+                  child: Text(words.download),
+                ),
+              ],
+            ),
         ],
       ),
     );
@@ -150,30 +153,38 @@ class _SupportHomeViewState extends State<SupportHomeView> {
         ElevatedButton(
           key: const Key('get-help'),
           style: ButtonStyle(
-              minimumSize: WidgetStateProperty.all(const Size(0, 64)),
-              textStyle: WidgetStateProperty.all(const TextStyle(
-                  fontFamily: Look.font,
-                  fontFamilyFallback: Look.fallback,
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700))),
-          onPressed: widget.id.isEmpty
-              ? null
-              : () => widget.onHelp(_name.text.trim()),
+            minimumSize: WidgetStateProperty.all(const Size(0, 64)),
+            textStyle: WidgetStateProperty.all(
+              const TextStyle(
+                fontFamily: Look.font,
+                fontFamilyFallback: Look.fallback,
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          onPressed:
+              widget.id.isEmpty ? null : () => widget.onHelp(_name.text.trim()),
           child: Text(words.getHelp, textAlign: TextAlign.center),
         ),
         const SizedBox(height: 8),
         TextField(
           controller: _name,
           maxLength: 60,
-          decoration:
-              InputDecoration(hintText: words.yourName, counterText: ''),
+          decoration: InputDecoration(
+            hintText: words.yourName,
+            counterText: '',
+          ),
         ),
         if (problem != null)
           Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Text(problem,
-                  key: const Key('help-problem'),
-                  style: Look.body.copyWith(color: Look.red))),
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              problem,
+              key: const Key('help-problem'),
+              style: Look.body.copyWith(color: Look.red),
+            ),
+          ),
       ],
     );
   }
@@ -183,15 +194,17 @@ class _SupportHomeViewState extends State<SupportHomeView> {
         child: Column(
           children: [
             const SizedBox(
-                width: 26,
-                height: 26,
-                child: CircularProgressIndicator(strokeWidth: 3)),
+              width: 26,
+              height: 26,
+              child: CircularProgressIndicator(strokeWidth: 3),
+            ),
             const SizedBox(height: 10),
             Text(title, style: Look.title, textAlign: TextAlign.center),
             if (more != null)
               Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: Text(more, textAlign: TextAlign.center)),
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(more, textAlign: TextAlign.center),
+              ),
             TextButton(
                 onPressed: widget.onCancelHelp, child: Text(words.cancel)),
           ],
@@ -223,16 +236,23 @@ class _SupportHomeViewState extends State<SupportHomeView> {
         fix = words.showMe;
         break;
     }
-    return Row(children: [
-      Dot(color),
-      const SizedBox(width: 9),
-      Expanded(
-          child: Text(text,
-              key: const Key('reach'),
-              style: Look.body
-                  .copyWith(fontWeight: FontWeight.w600, color: color))),
-      if (fix != null) TextButton(onPressed: widget.onFix, child: Text(fix)),
-    ]);
+    return Row(
+      children: [
+        Dot(color),
+        const SizedBox(width: 9),
+        Expanded(
+          child: Text(
+            text,
+            key: const Key('reach'),
+            style: Look.body.copyWith(
+              fontWeight: FontWeight.w600,
+              color: color,
+            ),
+          ),
+        ),
+        if (fix != null) TextButton(onPressed: widget.onFix, child: Text(fix)),
+      ],
+    );
   }
 
   Widget _readOut(Words words) {
@@ -248,47 +268,56 @@ class _SupportHomeViewState extends State<SupportHomeView> {
             fit: BoxFit.scaleDown,
             alignment: Alignment.centerLeft,
             child: SelectableText(
-                widget.id.isEmpty ? '…' : Look.grouped(widget.id),
-                key: const Key('id'),
-                maxLines: 1,
-                style: const TextStyle(
-                    fontSize: 30,
-                    height: 1.25,
-                    letterSpacing: 0.5,
-                    fontWeight: FontWeight.w700,
-                    color: Look.heading)),
+              widget.id.isEmpty ? '…' : Look.grouped(widget.id),
+              key: const Key('id'),
+              maxLines: 1,
+              style: const TextStyle(
+                fontSize: 30,
+                height: 1.25,
+                letterSpacing: 0.5,
+                fontWeight: FontWeight.w700,
+                color: Look.heading,
+              ),
+            ),
           ),
-          Row(children: [
-            Expanded(
-              child: Column(
+          Row(
+            children: [
+              Expanded(
+                child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(words.password, style: Look.small),
-                    SelectableText(hasPassword ? widget.password : '…',
-                        key: const Key('password'),
-                        maxLines: 1,
-                        style: const TextStyle(
-                            fontSize: 22,
-                            letterSpacing: 3,
-                            fontFeatures: Look.plainLetters,
-                            fontWeight: FontWeight.w600,
-                            color: Look.heading)),
-                  ]),
-            ),
-            IconButton(
+                    SelectableText(
+                      hasPassword ? widget.password : '…',
+                      key: const Key('password'),
+                      maxLines: 1,
+                      style: const TextStyle(
+                        fontSize: 22,
+                        letterSpacing: 3,
+                        fontFeatures: Look.plainLetters,
+                        fontWeight: FontWeight.w600,
+                        color: Look.heading,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
                 tooltip: words.newPassword,
                 color: Look.blue,
                 onPressed: hasPassword ? widget.onNewPassword : null,
-                icon: const Icon(Icons.refresh)),
-          ]),
+                icon: const Icon(Icons.refresh),
+              ),
+            ],
+          ),
           const SizedBox(height: 6),
           OutlinedButton.icon(
-              key: const Key('copy'),
-              onPressed: widget.id.isNotEmpty && hasPassword
-                  ? () => _copy(words)
-                  : null,
-              icon: Icon(_copied ? Icons.check : Icons.copy, size: 17),
-              label: Text(_copied ? words.copied : words.copy)),
+            key: const Key('copy'),
+            onPressed:
+                widget.id.isNotEmpty && hasPassword ? () => _copy(words) : null,
+            icon: Icon(_copied ? Icons.check : Icons.copy, size: 17),
+            label: Text(_copied ? words.copied : words.copy),
+          ),
         ],
       ),
     );
@@ -296,15 +325,24 @@ class _SupportHomeViewState extends State<SupportHomeView> {
 
   Widget _scam(Words words) => Panel(
         color: Look.amberTint,
-        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Icon(Icons.warning_amber_rounded,
-              color: Look.amberText, size: 20),
-          const SizedBox(width: 9),
-          Expanded(
-              child: Text(words.scam,
-                  key: const Key('scam'),
-                  style: Look.small.copyWith(color: Look.amberText))),
-        ]),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Icon(
+              Icons.warning_amber_rounded,
+              color: Look.amberText,
+              size: 20,
+            ),
+            const SizedBox(width: 9),
+            Expanded(
+              child: Text(
+                words.scam,
+                key: const Key('scam'),
+                style: Look.small.copyWith(color: Look.amberText),
+              ),
+            ),
+          ],
+        ),
       );
 }
 
@@ -372,61 +410,76 @@ class _PermanentAccessViewState extends State<PermanentAccessView> {
           Text(words.permanentOnce),
           const SizedBox(height: 10),
           Panel(
-              color: Look.tint,
-              child: SelectableText(_password,
-                  key: const Key('permanent-password'),
-                  textAlign: TextAlign.center,
-                  style: Look.title.copyWith(
-                      letterSpacing: 2, fontFeatures: Look.plainLetters))),
+            color: Look.tint,
+            child: SelectableText(
+              _password,
+              key: const Key('permanent-password'),
+              textAlign: TextAlign.center,
+              style: Look.title.copyWith(
+                letterSpacing: 2,
+                fontFeatures: Look.plainLetters,
+              ),
+            ),
+          ),
           const SizedBox(height: 10),
           ElevatedButton(
-              onPressed: () => widget.onCopy(_password),
-              child: Text(words.copyPassword)),
+            onPressed: () => widget.onCopy(_password),
+            child: Text(words.copyPassword),
+          ),
           TextButton(onPressed: widget.onClose, child: Text(words.done)),
         ] else ...[
           Text(words.permanentExplained),
           const SizedBox(height: 10),
           if (_on) ...[
-            Row(children: [
-              const Icon(Icons.check_circle, color: Look.green, size: 20),
-              const SizedBox(width: 8),
-              Expanded(child: Text(words.permanentOn)),
-            ]),
+            Row(
+              children: [
+                const Icon(Icons.check_circle, color: Look.green, size: 20),
+                const SizedBox(width: 8),
+                Expanded(child: Text(words.permanentOn)),
+              ],
+            ),
             const SizedBox(height: 12),
             OutlinedButton(
-                key: const Key('permanent-off'),
-                onPressed: _busy
-                    ? null
-                    : () => _run(() async {
-                          final ok = await widget.turnOff();
-                          if (ok) _on = false;
-                          return ok;
-                        }),
-                child: Text(words.permanentOff)),
+              key: const Key('permanent-off'),
+              onPressed: _busy
+                  ? null
+                  : () => _run(() async {
+                        final ok = await widget.turnOff();
+                        if (ok) _on = false;
+                        return ok;
+                      }),
+              child: Text(words.permanentOff),
+            ),
           ] else if (widget.needsInstall) ...[
             Text(words.permanentInstall),
             const SizedBox(height: 12),
             ElevatedButton(
-                onPressed: widget.onInstall, child: Text(words.install)),
+              onPressed: widget.onInstall,
+              child: Text(words.install),
+            ),
           ] else ...[
             Text(words.permanentHow),
             const SizedBox(height: 12),
             ElevatedButton(
-                key: const Key('permanent-make'),
-                onPressed: _busy
-                    ? null
-                    : () => _run(() async {
-                          _password = await widget.makePassword();
-                          if (_password.isNotEmpty) _on = true;
-                          return _password.isNotEmpty;
-                        }),
-                child: Text(words.permanentMake)),
+              key: const Key('permanent-make'),
+              onPressed: _busy
+                  ? null
+                  : () => _run(() async {
+                        _password = await widget.makePassword();
+                        if (_password.isNotEmpty) _on = true;
+                        return _password.isNotEmpty;
+                      }),
+              child: Text(words.permanentMake),
+            ),
           ],
           if (_failed)
             Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Text(words.failed,
-                    style: Look.body.copyWith(color: Look.red))),
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                words.failed,
+                style: Look.body.copyWith(color: Look.red),
+              ),
+            ),
           TextButton(onPressed: widget.onClose, child: Text(words.close)),
         ],
       ],

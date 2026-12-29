@@ -38,21 +38,27 @@ class Look {
       style: ButtonStyle(
         elevation: WidgetStateProperty.all(0),
         foregroundColor: WidgetStateProperty.all(Colors.white),
-        backgroundColor: WidgetStateProperty.resolveWith((states) =>
-            states.contains(WidgetState.disabled)
-                ? muted
-                : states.contains(WidgetState.hovered)
-                    ? blueHover
-                    : blue),
-        textStyle: WidgetStateProperty.all(const TextStyle(
+        backgroundColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.disabled)
+              ? muted
+              : states.contains(WidgetState.hovered)
+                  ? blueHover
+                  : blue,
+        ),
+        textStyle: WidgetStateProperty.all(
+          const TextStyle(
             fontFamily: font,
             fontFamilyFallback: fallback,
             fontSize: 15,
-            fontWeight: FontWeight.w600)),
+            fontWeight: FontWeight.w600,
+          ),
+        ),
         padding: WidgetStateProperty.all(
-            const EdgeInsets.symmetric(horizontal: 18, vertical: 14)),
+          const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+        ),
         shape: WidgetStateProperty.all(
-            RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))),
+          RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        ),
       ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
@@ -60,10 +66,11 @@ class Look {
         foregroundColor: blue,
         side: const BorderSide(color: blue),
         textStyle: const TextStyle(
-            fontFamily: font,
-            fontFamilyFallback: fallback,
-            fontSize: 14,
-            fontWeight: FontWeight.w600),
+          fontFamily: font,
+          fontFamilyFallback: fallback,
+          fontSize: 14,
+          fontWeight: FontWeight.w600,
+        ),
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       ),
@@ -72,10 +79,11 @@ class Look {
       style: TextButton.styleFrom(
         foregroundColor: blue,
         textStyle: const TextStyle(
-            fontFamily: font,
-            fontFamilyFallback: fallback,
-            fontSize: 13.5,
-            fontWeight: FontWeight.w600),
+          fontFamily: font,
+          fontFamilyFallback: fallback,
+          fontSize: 13.5,
+          fontWeight: FontWeight.w600,
+        ),
       ),
     ),
     inputDecorationTheme: InputDecorationTheme(
@@ -91,11 +99,15 @@ class Look {
   );
 
   static OutlineInputBorder _border(Color color) => OutlineInputBorder(
-      borderRadius: BorderRadius.circular(10),
-      borderSide: BorderSide(color: color));
+        borderRadius: BorderRadius.circular(10),
+        borderSide: BorderSide(color: color),
+      );
 
-  static const title =
-      TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: heading);
+  static const title = TextStyle(
+    fontSize: 18,
+    fontWeight: FontWeight.w700,
+    color: heading,
+  );
   static const body = TextStyle(fontSize: 14, height: 1.45, color: text);
   static const small = TextStyle(fontSize: 12.5, height: 1.4, color: muted);
 
@@ -120,11 +132,12 @@ class Look {
 
 /// Puts one of our screens into our colours, font and language.
 class OurScreen extends StatelessWidget {
-  const OurScreen(
-      {super.key,
-      required this.words,
-      required this.child,
-      this.background = Colors.white});
+  const OurScreen({
+    super.key,
+    required this.words,
+    required this.child,
+    this.background = Colors.white,
+  });
 
   final Words words;
   final Widget child;
@@ -138,7 +151,9 @@ class OurScreen extends StatelessWidget {
           child: Material(
             color: background,
             textStyle: Look.body.copyWith(
-                fontFamily: Look.font, fontFamilyFallback: Look.fallback),
+              fontFamily: Look.font,
+              fontFamilyFallback: Look.fallback,
+            ),
             child: child,
           ),
         ),
@@ -157,48 +172,68 @@ class Logo extends StatelessWidget {
   Widget build(BuildContext context) => Semantics(
         label: 'DeskInvolve ${under ?? ''}',
         excludeSemantics: true,
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
-          SvgPicture.asset('assets/deskinvolve_mark.svg',
-              width: height, height: height),
-          const SizedBox(width: 9),
-          Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Desk',
-                  style: TextStyle(
-                      fontSize: height * 0.44,
-                      height: 1.08,
-                      fontWeight: FontWeight.w800,
-                      color: Look.heading)),
-              Text('Involve',
-                  style: TextStyle(
-                      fontSize: height * 0.44,
-                      height: 1.08,
-                      fontWeight: FontWeight.w400,
-                      color: Look.heading)),
-            ],
-          ),
-          if (under != null) ...[
-            const SizedBox(width: 10),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(
-                  color: Look.tint, borderRadius: BorderRadius.circular(6)),
-              child: Text(under!,
-                  style: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: Look.blueHover)),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SvgPicture.asset(
+              'assets/deskinvolve_mark.svg',
+              width: height,
+              height: height,
             ),
+            const SizedBox(width: 9),
+            Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Desk',
+                  style: TextStyle(
+                    fontSize: height * 0.44,
+                    height: 1.08,
+                    fontWeight: FontWeight.w800,
+                    color: Look.heading,
+                  ),
+                ),
+                Text(
+                  'Involve',
+                  style: TextStyle(
+                    fontSize: height * 0.44,
+                    height: 1.08,
+                    fontWeight: FontWeight.w400,
+                    color: Look.heading,
+                  ),
+                ),
+              ],
+            ),
+            if (under != null) ...[
+              const SizedBox(width: 10),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: Look.tint,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  under!,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: Look.blueHover,
+                  ),
+                ),
+              ),
+            ],
           ],
-        ]),
+        ),
       );
 }
 
 class LanguageSwitch extends StatelessWidget {
-  const LanguageSwitch(
-      {super.key, required this.hindi, required this.onChanged});
+  const LanguageSwitch({
+    super.key,
+    required this.hindi,
+    required this.onChanged,
+  });
 
   final bool hindi;
   final ValueChanged<bool> onChanged;
@@ -216,21 +251,26 @@ class LanguageSwitch extends StatelessWidget {
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             decoration: BoxDecoration(
-                color: on ? Look.tint : Colors.transparent,
-                borderRadius: BorderRadius.circular(7)),
-            child: Text(label,
-                style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: on ? Look.blueHover : Look.muted)),
+              color: on ? Look.tint : Colors.transparent,
+              borderRadius: BorderRadius.circular(7),
+            ),
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: on ? Look.blueHover : Look.muted,
+              ),
+            ),
           ),
         ),
       );
     }
 
     return Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [side('English', false), side('हिंदी', true)]);
+      mainAxisSize: MainAxisSize.min,
+      children: [side('English', false), side('हिंदी', true)],
+    );
   }
 }
 
@@ -241,9 +281,10 @@ class Dot extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-      width: 9,
-      height: 9,
-      decoration: BoxDecoration(color: color, shape: BoxShape.circle));
+        width: 9,
+        height: 9,
+        decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+      );
 }
 
 class Panel extends StatelessWidget {
@@ -254,16 +295,23 @@ class Panel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(14),
-      decoration:
-          BoxDecoration(color: color, borderRadius: BorderRadius.circular(12)),
-      child: child);
+        width: double.infinity,
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: color,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: child,
+      );
 }
 
 /// Opens one of our screens as a dialog in our colours and language.
-Future<T?> showOurDialog<T>(BuildContext context, Words words, WidgetBuilder builder,
-        {double width = 420}) =>
+Future<T?> showOurDialog<T>(
+  BuildContext context,
+  Words words,
+  WidgetBuilder builder, {
+  double width = 420,
+}) =>
     showDialog<T>(
       context: context,
       builder: (_) => Dialog(

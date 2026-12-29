@@ -6,8 +6,11 @@ import 'quality.dart';
 import 'words.dart';
 
 class RecentComputer {
-  const RecentComputer(
-      {required this.id, required this.name, required this.online});
+  const RecentComputer({
+    required this.id,
+    required this.name,
+    required this.online,
+  });
 
   final String id;
 
@@ -93,7 +96,9 @@ class _TeamHomeViewState extends State<TeamHomeView> {
                 children: [
                   const Logo(under: 'Team'),
                   LanguageSwitch(
-                      hindi: widget.hindi, onChanged: widget.onLanguage),
+                    hindi: widget.hindi,
+                    onChanged: widget.onLanguage,
+                  ),
                 ],
               ),
               const SizedBox(height: 16),
@@ -110,25 +115,32 @@ class _TeamHomeViewState extends State<TeamHomeView> {
                     ? Text(words.noRecent, style: Look.small)
                     : ListView.builder(
                         itemCount: widget.recent.length,
-                        itemBuilder: (_, i) => _computer(words, widget.recent[i])),
+                        itemBuilder: (_, i) =>
+                            _computer(words, widget.recent[i]),
+                      ),
               ),
-              Row(children: [
-                Expanded(
-                  child: TextField(
-                    key: const Key('staff-name'),
-                    controller: _staffName,
-                    maxLength: 60,
-                    onChanged: (name) => widget.onStaffName(name.trim()),
-                    decoration: InputDecoration(
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      key: const Key('staff-name'),
+                      controller: _staffName,
+                      maxLength: 60,
+                      onChanged: (name) => widget.onStaffName(name.trim()),
+                      decoration: InputDecoration(
                         labelText: words.staffName,
                         counterText: '',
-                        labelStyle: Look.small),
+                        labelStyle: Look.small,
+                      ),
+                    ),
                   ),
-                ),
-                const SizedBox(width: 12),
-                TextButton(
-                    onPressed: widget.onAbout, child: Text(words.about)),
-              ]),
+                  const SizedBox(width: 12),
+                  TextButton(
+                    onPressed: widget.onAbout,
+                    child: Text(words.about),
+                  ),
+                ],
+              ),
             ],
           ),
         ),
@@ -140,12 +152,15 @@ class _TeamHomeViewState extends State<TeamHomeView> {
         padding: const EdgeInsets.only(bottom: 12),
         child: Panel(
           color: Look.amberTint,
-          child: Row(children: [
-            Expanded(
+          child: Row(
+            children: [
+              Expanded(
                 child: Text(text,
-                    style: Look.body.copyWith(color: Look.amberText))),
-            TextButton(onPressed: onPressed, child: Text(button)),
-          ]),
+                    style: Look.body.copyWith(color: Look.amberText)),
+              ),
+              TextButton(onPressed: onPressed, child: Text(button)),
+            ],
+          ),
         ),
       );
 
@@ -154,43 +169,52 @@ class _TeamHomeViewState extends State<TeamHomeView> {
         children: [
           Text(words.connectTitle, style: Look.title),
           const SizedBox(height: 10),
-          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Expanded(
-              child: TextField(
-                key: const Key('connect-id'),
-                controller: _id,
-                autofocus: true,
-                autocorrect: false,
-                enableSuggestions: false,
-                onSubmitted: (_) => _connect(),
-                style: const TextStyle(
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: TextField(
+                  key: const Key('connect-id'),
+                  controller: _id,
+                  autofocus: true,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  onSubmitted: (_) => _connect(),
+                  style: const TextStyle(
                     fontSize: 20,
                     fontWeight: FontWeight.w600,
-                    color: Look.heading),
-                decoration: InputDecoration(
+                    color: Look.heading,
+                  ),
+                  decoration: InputDecoration(
                     hintText: words.idHint,
                     hintStyle: const TextStyle(
-                        fontSize: 15,
-                        color: Look.muted,
-                        fontWeight: FontWeight.w400),
+                      fontSize: 15,
+                      color: Look.muted,
+                      fontWeight: FontWeight.w400,
+                    ),
                     errorText: _wrong ? words.notAnId : null,
-                    errorMaxLines: 2),
+                    errorMaxLines: 2,
+                  ),
+                ),
               ),
-            ),
-            const SizedBox(width: 10),
-            ElevatedButton(
+              const SizedBox(width: 10),
+              ElevatedButton(
                 key: const Key('connect'),
                 onPressed: _connect,
-                child: Text(words.connect)),
-          ]),
+                child: Text(words.connect),
+              ),
+            ],
+          ),
           const SizedBox(height: 14),
-          Row(children: [
-            _choice(Quality.smooth, words.smooth, words.smoothWhy),
-            const SizedBox(width: 8),
-            _choice(Quality.balanced, words.balanced, words.balancedWhy),
-            const SizedBox(width: 8),
-            _choice(Quality.sharp, words.sharp, words.sharpWhy),
-          ]),
+          Row(
+            children: [
+              _choice(Quality.smooth, words.smooth, words.smoothWhy),
+              const SizedBox(width: 8),
+              _choice(Quality.balanced, words.balanced, words.balancedWhy),
+              const SizedBox(width: 8),
+              _choice(Quality.sharp, words.sharp, words.sharpWhy),
+            ],
+          ),
         ],
       );
 
@@ -207,19 +231,31 @@ class _TeamHomeViewState extends State<TeamHomeView> {
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
             decoration: BoxDecoration(
-                color: on ? Look.tint : Colors.white,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                    color: on ? Look.blue : Look.line, width: on ? 2 : 1)),
-            child:
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(name,
+              color: on ? Look.tint : Colors.white,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: on ? Look.blue : Look.line,
+                width: on ? 2 : 1,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  name,
                   style: Look.body.copyWith(
-                      fontWeight: FontWeight.w700,
-                      color: on ? Look.blueHover : Look.heading)),
-              Text(why, style: Look.small, maxLines: 1,
-                  overflow: TextOverflow.ellipsis),
-            ]),
+                    fontWeight: FontWeight.w700,
+                    color: on ? Look.blueHover : Look.heading,
+                  ),
+                ),
+                Text(
+                  why,
+                  style: Look.small,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -230,39 +266,51 @@ class _TeamHomeViewState extends State<TeamHomeView> {
         key: Key('recent-${computer.id}'),
         padding: const EdgeInsets.symmetric(vertical: 6),
         decoration: const BoxDecoration(
-            border: Border(bottom: BorderSide(color: Look.line))),
-        child: Row(children: [
-          Tooltip(
+          border: Border(bottom: BorderSide(color: Look.line)),
+        ),
+        child: Row(
+          children: [
+            Tooltip(
               message: computer.online ? words.online : words.notOnline,
-              child: Dot(computer.online ? Look.green : Look.line)),
-          const SizedBox(width: 12),
-          Expanded(
-            child:
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(
-                  computer.name.isEmpty
-                      ? Look.grouped(computer.id)
-                      : computer.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Look.body.copyWith(
-                      fontWeight: FontWeight.w600, color: Look.heading)),
-              if (computer.name.isNotEmpty)
-                Text(Look.grouped(computer.id), style: Look.small),
-            ]),
-          ),
-          IconButton(
+              child: Dot(computer.online ? Look.green : Look.line),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    computer.name.isEmpty
+                        ? Look.grouped(computer.id)
+                        : computer.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Look.body.copyWith(
+                      fontWeight: FontWeight.w600,
+                      color: Look.heading,
+                    ),
+                  ),
+                  if (computer.name.isNotEmpty)
+                    Text(Look.grouped(computer.id), style: Look.small),
+                ],
+              ),
+            ),
+            IconButton(
               tooltip: words.forget,
               color: Look.muted,
               onPressed: () => widget.onForget(computer.id),
-              icon: const Icon(Icons.close, size: 18)),
-          TextButton(
+              icon: const Icon(Icons.close, size: 18),
+            ),
+            TextButton(
               onPressed: () => widget.onFiles(computer.id),
-              child: Text(words.files)),
-          OutlinedButton(
+              child: Text(words.files),
+            ),
+            OutlinedButton(
               onPressed: () => widget.onConnect(computer.id),
-              child: Text(words.connect)),
-        ]),
+              child: Text(words.connect),
+            ),
+          ],
+        ),
       );
 }
 
@@ -284,18 +332,24 @@ class AskToConnectView extends StatelessWidget {
         const SizedBox(height: 8),
         Text(words.askConnectMore),
         const SizedBox(height: 16),
-        Row(children: [
-          Expanded(
+        Row(
+          children: [
+            Expanded(
               child: OutlinedButton(
-                  onPressed: () => onAnswer(false),
-                  child: Text(words.cancel))),
-          const SizedBox(width: 10),
-          Expanded(
+                onPressed: () => onAnswer(false),
+                child: Text(words.cancel),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
               child: ElevatedButton(
-                  key: const Key('ask-connect'),
-                  onPressed: () => onAnswer(true),
-                  child: Text(words.connect))),
-        ]),
+                key: const Key('ask-connect'),
+                onPressed: () => onAnswer(true),
+                child: Text(words.connect),
+              ),
+            ),
+          ],
+        ),
       ],
     );
   }

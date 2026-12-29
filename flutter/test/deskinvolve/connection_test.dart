@@ -12,20 +12,22 @@ void main() {
 
   Widget accept({String name = 'Ravi Kumar', String kind = 'screen'}) =>
       AcceptView(
-          name: name,
-          id: '987654321',
-          kind: kind,
-          onAccept: () => calls.add('accept'),
-          onReject: () => calls.add('reject'));
+        name: name,
+        id: '987654321',
+        kind: kind,
+        onAccept: () => calls.add('accept'),
+        onReject: () => calls.add('reject'),
+      );
 
   Widget bar({bool connected = true, String names = 'Ravi Kumar'}) =>
       ConnectedBar(
-          names: names,
-          connected: connected,
-          open: false,
-          onDisconnect: () => calls.add('disconnect'),
-          onDetails: () => calls.add('details'),
-          onDrag: () {});
+        names: names,
+        connected: connected,
+        open: false,
+        onDisconnect: () => calls.add('disconnect'),
+        onDetails: () => calls.add('details'),
+        onDrag: () {},
+      );
 
   const question = Size(300, 490);
   const barSize = Size(300, ConnectedBar.height + 4);
@@ -42,15 +44,20 @@ void main() {
     expect(calls, ['reject', 'accept']);
   });
 
-  testWidgets('both answers are visible with a very long name',
-      (tester) async {
+  testWidgets('both answers are visible with a very long name', (tester) async {
     for (final hindi in [false, true]) {
-      await show(tester, accept(name: 'A very long name ' * 20),
-          size: question, hindi: hindi);
+      await show(
+        tester,
+        accept(name: 'A very long name ' * 20),
+        size: question,
+        hindi: hindi,
+      );
       for (final key in ['accept', 'reject']) {
-        expect(tester.getRect(find.byKey(Key(key))).bottom,
-            lessThanOrEqualTo(question.height),
-            reason: '$key, hindi: $hindi');
+        expect(
+          tester.getRect(find.byKey(Key(key))).bottom,
+          lessThanOrEqualTo(question.height),
+          reason: '$key, hindi: $hindi',
+        );
       }
       expect(tester.takeException(), isNull);
     }
@@ -76,8 +83,12 @@ void main() {
     expect(find.text('Webinvolve is connected'), findsOneWidget);
     await tester.tap(find.byKey(const Key('disconnect')));
     expect(calls, ['disconnect']);
-    await show(tester, bar(names: 'Long name ' * 30),
-        size: barSize, hindi: true);
+    await show(
+      tester,
+      bar(names: 'Long name ' * 30),
+      size: barSize,
+      hindi: true,
+    );
     await shot(tester, 'support-connected-bar-hindi');
     await show(tester, bar(connected: false), size: barSize);
     expect(find.text('Webinvolve has disconnected'), findsOneWidget);

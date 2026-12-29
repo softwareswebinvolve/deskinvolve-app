@@ -40,12 +40,16 @@ Future<void> openUrl(String url) async {
 }
 
 AppInfo appInfo() => AppInfo.fromJson(
-    jsonDecode(bind.mainGetCommonSync(key: 'deskinvolve-info')));
+      jsonDecode(bind.mainGetCommonSync(key: 'deskinvolve-info')),
+    );
 
 String privacyUrl() => '${appInfo().website}/privacy';
 
-void showAbout(BuildContext context) => showOurDialog(context, currentWords(),
-    (_) => AboutView(info: appInfo(), open: openUrl));
+void showAbout(BuildContext context) => showOurDialog(
+      context,
+      currentWords(),
+      (_) => AboutView(info: appInfo(), open: openUrl),
+    );
 
 /// The About page inside the Team app's settings.
 class AboutScreen extends StatelessWidget {
@@ -53,10 +57,12 @@ class AboutScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => OurScreen(
-      words: currentWords(),
-      child: Padding(
+        words: currentWords(),
+        child: Padding(
           padding: const EdgeInsets.all(24),
-          child: AboutView(info: appInfo(), open: openUrl)));
+          child: AboutView(info: appInfo(), open: openUrl),
+        ),
+      );
 }
 
 /// Reads the connection state once and shares it with the rest of the app. The number of open
@@ -78,7 +84,7 @@ Future<int> readConnectStatus() async {
 Map<MacPermission, bool> readMacPermissions({required bool support}) => {
       if (isMacOS)
         for (final permission in MacPermission.needed(support: support))
-          permission: _check(permission, prompt: false)
+          permission: _check(permission, prompt: false),
     };
 
 bool _check(MacPermission permission, {required bool prompt}) {
@@ -98,14 +104,19 @@ void openMacPermission(MacPermission permission) {
   openUrl(permission.settingsUrl);
 }
 
-Future<void> showMacPermissions(BuildContext context,
-        {required bool support}) =>
+Future<void> showMacPermissions(
+  BuildContext context, {
+  required bool support,
+}) =>
     showOurDialog(
-        context,
-        currentWords(),
-        (context) => StreamBuilder<void>(
-            stream: Stream.periodic(const Duration(seconds: 1)),
-            builder: (_, __) => MacPermissionsView(
-                allowed: readMacPermissions(support: support),
-                onOpen: openMacPermission,
-                onClose: () => Navigator.of(context).pop())));
+      context,
+      currentWords(),
+      (context) => StreamBuilder<void>(
+        stream: Stream.periodic(const Duration(seconds: 1)),
+        builder: (_, __) => MacPermissionsView(
+          allowed: readMacPermissions(support: support),
+          onOpen: openMacPermission,
+          onClose: () => Navigator.of(context).pop(),
+        ),
+      ),
+    );

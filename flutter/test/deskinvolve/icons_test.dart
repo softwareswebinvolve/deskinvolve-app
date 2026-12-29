@@ -19,31 +19,39 @@ void main() {
     const key = Key('icon');
 
     Future<void> draw(String name, Color? tile, ColorFilter? filter) async {
-      await tester.pumpWidget(Directionality(
-        textDirection: TextDirection.ltr,
-        child: RepaintBoundary(
-          key: key,
-          child: Center(
-            child: Container(
-              // The empty border macOS expects around an icon.
-              width: tile == null ? 1024 : 824,
-              height: tile == null ? 1024 : 824,
-              padding: EdgeInsets.all(tile == null ? 40 : 150),
-              decoration: tile == null
-                  ? null
-                  : BoxDecoration(
-                      color: tile, borderRadius: BorderRadius.circular(185)),
-              child: SvgPicture.asset('assets/deskinvolve_mark.svg',
-                  colorFilter: filter),
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: RepaintBoundary(
+            key: key,
+            child: Center(
+              child: Container(
+                // The empty border macOS expects around an icon.
+                width: tile == null ? 1024 : 824,
+                height: tile == null ? 1024 : 824,
+                padding: EdgeInsets.all(tile == null ? 40 : 150),
+                decoration: tile == null
+                    ? null
+                    : BoxDecoration(
+                        color: tile,
+                        borderRadius: BorderRadius.circular(185),
+                      ),
+                child: SvgPicture.asset(
+                  'assets/deskinvolve_mark.svg',
+                  colorFilter: filter,
+                ),
+              ),
             ),
           ),
         ),
-      ));
+      );
       await tester.runAsync(
-          () => Future.delayed(const Duration(milliseconds: 300)));
+        () => Future.delayed(const Duration(milliseconds: 300)),
+      );
       await tester.pumpAndSettle();
-      final boundary =
-          tester.renderObject<RenderRepaintBoundary>(find.byKey(key));
+      final boundary = tester.renderObject<RenderRepaintBoundary>(
+        find.byKey(key),
+      );
       await tester.runAsync(() async {
         final image = await boundary.toImage();
         final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
@@ -57,7 +65,10 @@ void main() {
     await draw('support', Colors.white, null);
     await draw('team', Look.heading, null);
     await draw('mark', null, null);
-    await draw('mono', null,
-        const ColorFilter.mode(Colors.black, BlendMode.srcIn));
+    await draw(
+      'mono',
+      null,
+      const ColorFilter.mode(Colors.black, BlendMode.srcIn),
+    );
   }, skip: out.isEmpty);
 }
