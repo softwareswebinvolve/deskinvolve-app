@@ -249,7 +249,8 @@ fn should_use_terminal_os_login_scope(is_terminal: bool, os_login_username: &str
 lazy_static::lazy_static! {
     static ref WALLPAPER_REMOVER: Arc<Mutex<Option<WallPaperRemover>>> = Default::default();
 }
-pub static CLICK_TIME: AtomicI64 = AtomicI64::new(0);
+/// Only for the server's own code: everything that asks uses `click_time_reply`.
+pub(super) static CLICK_TIME: AtomicI64 = AtomicI64::new(0);
 
 /// When a caller last clicked or typed. The connection window accepts nothing close to it.
 pub fn click_time() -> i64 {
@@ -266,7 +267,6 @@ pub fn click_time_reply(question: i64) -> ipc::Data {
     ipc::Data::ClickTime(question, click_time())
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 /// Why a request for administrator rights is refused, if it is. Only Windows' own question, on the
 /// screen of the person here, gives them. An administrator's name and password would do it without
 /// that question for the built-in Administrator account.
@@ -278,6 +278,7 @@ fn refused_elevation(request: &ElevationRequest) -> Option<&'static str> {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub static MOUSE_MOVE_TIME: AtomicI64 = AtomicI64::new(0);
 
 #[derive(Clone, Default)]
@@ -2834,7 +2835,9 @@ impl Connection<'_> {
                 return true;
             }
         }
-        if password::permanent_enabled() || allow_permanent_password {
+        if crate::policy::permanent_access_works_here()
+            && (password::permanent_enabled() || allow_permanent_password)
+        {
             let print_fallback = || {
                 if allow_permanent_password && !password::permanent_enabled() {
                     log::info!("Permanent password accepted via logon-screen fallback");
@@ -7436,9 +7439,6 @@ mod test {
     #[allow(unused)]
     use super::*;
 
-    // The registry is process-global and the harness runs tests in parallel threads, so every
-    // test that admits connections holds this first; a poisoned lock is still a lock.
-    static UNAUTHORIZED_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
     #[test]
     #[cfg(windows)]
     fn an_administrator_name_and_password_is_refused() {
@@ -7462,6 +7462,9 @@ mod test {
     }
 
 
+    // The registry is process-global and the harness runs tests in parallel threads, so every
+    // test that admits connections holds this first; a poisoned lock is still a lock.
+    static UNAUTHORIZED_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn unauthorized_count() -> usize {
         UNAUTHORIZED_CONNS.lock().unwrap().len()

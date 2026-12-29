@@ -430,6 +430,14 @@ fn import_config(path: &str) {
     let path = std::path::Path::new(path);
     log::info!("import config from {:?} and {:?}", path, path2);
     let config: Config = load_path(path.into());
+    let config2: Config2 = load_path(path2.into());
+    // Permanent access never comes from the settings of a user, which can hold an old copy: a new
+    // install starts without it, and an update keeps what the service itself has.
+    let (config, config2) = without_foreign_access(
+        (config, config2),
+        &load_path(Config::file()),
+        &load_path(Config2::file()),
+    );
     if config.is_empty() {
         log::info!("Empty source config, skipped");
         return;
@@ -441,11 +449,56 @@ fn import_config(path: &str) {
             log::info!("config written");
         }
     }
-    let config2: Config2 = load_path(path2.into());
     if get_modified_time(&path2) > get_modified_time(&Config2::file()) {
         if store_path(Config2::file(), config2).is_err() {
             log::info!("config2 written");
         }
+    }
+}
+
+fn without_foreign_access(
+    imported: (config::Config, config::Config2),
+    own: &config::Config,
+    own2: &config::Config2,
+) -> (config::Config, config::Config2) {
+    (
+        imported.0.with_permanent_password_of(own),
+        imported.1.with_trusted_devices_of(own2),
+    )
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+    use hbb_common::toml;
+
+    #[test]
+    fn permanent_access_is_never_imported_from_a_user() {
+        let settings = |id: &str, password: &str| -> config::Config {
+            toml::from_str(&format!(
+                "id = '{id}'\npassword = '{password}'\nsalt = 'salt-{id}'"
+            ))
+            .unwrap()
+        };
+        let devices = |v2: &str| -> config::Config2 {
+            toml::from_str(&format!("trusted_devices = 'x{v2}'\ntrusted_devices_v2 = '{v2}'")).unwrap()
+        };
+        let text = |c: &(config::Config, config::Config2)| {
+            toml::to_string(&c.0).unwrap() + &toml::to_string(&c.1).unwrap()
+        };
+        let user = || (settings("user", "old-secret"), devices("old-device"));
+
+        let fresh = without_foreign_access(user(), &Default::default(), &Default::default());
+        assert_eq!(fresh.0.id, "user", "the ID may stay");
+        for gone in ["old-secret", "salt-user", "old-device"] {
+            assert!(!text(&fresh).contains(gone), "{gone}");
+        }
+
+        let own = (settings("service", "own-secret"), devices("own-device"));
+        let update = text(&without_foreign_access(user(), &own.0, &own.1));
+        assert!(update.contains("own-secret") && update.contains("own-device"));
+        assert!(update.contains("salt-service"));
+        assert!(!update.contains("old-secret") && !update.contains("old-device"));
     }
 }
 

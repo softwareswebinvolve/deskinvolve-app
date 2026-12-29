@@ -71,7 +71,10 @@ pub async fn refresh_from_server() -> ResultType<()> {
     .await;
     match response {
         Ok(Some(Data::SyncConfig(Some(configs)))) => {
+            // Permanent access stays with the service: this copy would survive it.
             let (config, config2) = *configs;
+            let config = config.with_permanent_password_of(&Config::default());
+            let config2 = config2.with_trusted_devices_of(&Config2::default());
             update(move || sync_config(config, config2)).await
         }
         Ok(Some(Data::SecurityConfigError(error))) => bail!(error),

@@ -988,7 +988,9 @@ async fn handle(data: Data, stream: &mut Connection) {
                     let (storage, salt) = Config::get_local_permanent_password_storage_and_salt();
                     value = Some(storage + "\n" + &salt);
                 } else if name == "permanent-password-set" {
-                    value = Some(if Config::has_permanent_password() {
+                    value = Some(if crate::policy::permanent_access_works_here()
+                        && Config::has_permanent_password()
+                    {
                         "Y".to_owned()
                     } else {
                         "N".to_owned()
@@ -1810,6 +1812,10 @@ async fn store_permanent_password(value: String) -> bool {
         log::warn!("Changing permanent password is disabled");
         return false;
     }
+    if !value.is_empty() && !crate::policy::permanent_access_works_here() {
+        log::warn!("Permanent access needs the installed service");
+        return false;
+    }
     let affected = crate::trusted_devices::config::changes_password(&value);
     match crate::trusted_devices::config::update_auth(affected, move || {
         // One step: nobody can get in between the check and the change.
@@ -1902,6 +1908,13 @@ pub fn get_fingerprint() -> String {
     get_config("fingerprint")
         .unwrap_or_default()
         .unwrap_or_default()
+}
+
+/// Ends every session: the server process stops, and the service starts a new one.
+#[cfg(windows)]
+#[tokio::main(flavor = "current_thread")]
+pub async fn end_sessions() -> ResultType<()> {
+    connect(1_000, "").await?.send(&Data::Close).await
 }
 
 pub fn set_permanent_password(v: String) -> ResultType<()> {

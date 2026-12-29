@@ -55,7 +55,46 @@ fn window_is_open(now: Instant) -> bool {
 /// a call feels wrong, so closing it has to end sessions and keep everyone out, also when the
 /// installed service runs on. Permanent access is the one exception, and the screens say so.
 pub fn reachable() -> bool {
-    reachable_at(Instant::now())
+    lazy_static::lazy_static! {
+        static ref LAST_CHECK: Mutex<Option<Instant>> = Default::default();
+    }
+    let now = Instant::now();
+    if let Some(last) = LAST_CHECK.lock().unwrap().replace(now) {
+        fresh_time_after_sleep(last, now);
+    }
+    reachable_at(now)
+}
+
+/// While the computer slept, the window could not say that it is open. This is checked every
+/// second, so a long pause was sleep, or this process itself was held up: the window gets its full
+/// time again if it counted as open before. On Windows the clock runs on during sleep.
+fn fresh_time_after_sleep(last_check: Instant, now: Instant) {
+    let held_up = now.saturating_duration_since(last_check) > OPEN_LEASE / 2;
+    if held_up && window_is_open(last_check) {
+        *LAST_OPEN.lock().unwrap() = Some(now);
+    }
+}
+
+/// Whether a permanent password in the settings counts in this process. On Windows permanent
+/// access belongs to the installed service, which runs as SYSTEM and has its own settings. A
+/// password in the settings of a user is an old copy: the portable app must not open the computer
+/// with it.
+pub fn permanent_access_works_here() -> bool {
+    #[cfg(test)]
+    return tests::PERMANENT_ACCESS_WORKS_HERE.load(std::sync::atomic::Ordering::SeqCst);
+    #[cfg(all(windows, not(test)))]
+    {
+        lazy_static::lazy_static! {
+            static ref IS_SYSTEM: bool = crate::platform::is_root();
+        }
+        return *IS_SYSTEM;
+    }
+    #[cfg(all(not(windows), not(test)))]
+    true
+}
+
+fn has_permanent_access() -> bool {
+    permanent_access_works_here() && hbb_common::config::Config::has_local_permanent_password()
 }
 
 fn reachable_at(now: Instant) -> bool {
@@ -63,7 +102,7 @@ fn reachable_at(now: Instant) -> bool {
     !config_is_on("stop-service")
         // Never with an invented ID and keys, see `Config::is_unreadable`.
         && !Config::is_unreadable()
-        && (window_is_open(now) || Config::has_local_permanent_password())
+        && (window_is_open(now) || has_permanent_access())
 }
 
 /// What the screens get instead of a connection state while the settings cannot be read. The ID is
@@ -294,6 +333,7 @@ const SUPPORT_ONLY: &[&str] = &[
     "--install-service",
     "--uninstall-service",
     "--import-config",
+    "--forget-permanent-access",
     "--tray",
     "--cm",
     "--whiteboard",
@@ -334,6 +374,67 @@ pub fn command_line_allowed(args: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    pub static PERMANENT_ACCESS_WORKS_HERE: AtomicBool = AtomicBool::new(true);
+
+    #[test]
+    fn waking_up_gives_the_window_its_time_again() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        app_window(false);
+        *LAST_OPEN.lock().unwrap() = Some(start);
+        fresh_time_after_sleep(at(1), at(3600));
+        assert!(window_is_open(at(3609)));
+        assert!(!window_is_open(at(3611)), "it has to speak again");
+        // Checked every second as usual: no extra time.
+        *LAST_OPEN.lock().unwrap() = Some(start);
+        for s in 1..12 {
+            fresh_time_after_sleep(at(s - 1), at(s));
+        }
+        assert!(!window_is_open(at(11)));
+        // Closed before the sleep, by the person or by silence: stays closed.
+        fresh_time_after_sleep(at(11), at(3600));
+        assert!(!window_is_open(at(3600)));
+        app_window(false);
+        fresh_time_after_sleep(at(1), at(3600));
+        assert!(!window_is_open(at(3600)));
+    }
+
+    /// The msi, the install scripts and the service start our own program with these.
+    #[test]
+    #[cfg(windows)]
+    fn commands_of_the_installers_are_allowed() {
+        let command = hbb_common::regex::Regex::new(
+            r#"(?:ExeCommand="|\.exe\\*"? |exe(?:_path)?\}[\\"]* |[\\]"\{\}[\\]*" )(--[a-z][a-z_-]+)"#,
+        )
+        .unwrap();
+        let mut seen = std::collections::BTreeSet::new();
+        for source in [
+            include_str!("platform/windows.rs"),
+            include_str!("../res/msi/CustomActions/CustomActions.cpp"),
+            include_str!("../res/msi/Package/Components/RustDesk.wxs"),
+            include_str!("../res/msi/Package/Fragments/CustomActions.wxs"),
+            include_str!("../res/msi/Package/Fragments/ShortcutProperties.wxs"),
+        ] {
+            seen.extend(command.captures_iter(source).map(|c| c[1].to_owned()));
+        }
+        // The runner answers this one itself, before anything of ours.
+        assert!(seen.remove("--service-control"));
+        // Recordings and the remote printer: neither app has them.
+        for refused in ["--play", "--install-remote-printer"] {
+            assert!(seen.remove(refused), "{refused}");
+            assert!(!command_line_allowed(&args(refused)), "{refused}");
+        }
+        for known in ["--forget-permanent-access", "--service", "--import-config", "--uninstall", "--tray"] {
+            assert!(seen.contains(known), "{known} is not found any more: {seen:?}");
+        }
+        if IS_SUPPORT {
+            for command in &seen {
+                assert!(command_line_allowed(&[command.clone()]), "{command}");
+            }
+        }
+    }
 
     fn args(line: &str) -> Vec<String> {
         line.split_whitespace().map(|x| x.to_owned()).collect()
@@ -452,6 +553,10 @@ mod tests {
                 &hbb_common::brand::generate_permanent_password()
             ));
             assert!(reachable());
+            // An old copy in the settings of a user does not open the portable app.
+            PERMANENT_ACCESS_WORKS_HERE.store(false, Ordering::SeqCst);
+            assert!(!reachable());
+            PERMANENT_ACCESS_WORKS_HERE.store(true, Ordering::SeqCst);
             Config::set_option("stop-service".into(), "Y".into());
             assert!(!reachable());
             Config::set_option("stop-service".into(), "".into());

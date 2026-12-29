@@ -817,6 +817,15 @@ UINT __stdcall RemoveServiceSettings(__in MSIHANDLE hInstall)
             }
             done = DeleteFolder(folder);
         }
+        if (!done) {
+            // They can hold the password for permanent access, so the person has to know.
+            PMSIHANDLE record = MsiCreateRecord(1);
+            WCHAR text[MAX_PATH + 128];
+            if (SUCCEEDED(StringCchPrintfW(text, ARRAYSIZE(text), L"Some settings could not be removed. Please restart the computer and delete this folder: %s", folder))) {
+                MsiRecordSetStringW(record, 0, text);
+                MsiProcessMessage(hInstall, (INSTALLMESSAGE)(INSTALLMESSAGE_WARNING | MB_OK | MB_ICONWARNING), record);
+            }
+        }
         WcaLog(LOGMSG_STANDARD, done ? "Service settings removed: '%ls'." : "Service settings NOT fully removed: '%ls'.", folder);
     }
 

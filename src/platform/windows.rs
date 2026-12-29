@@ -1622,6 +1622,8 @@ fn service_settings_folder(app_name: &str) -> ResultType<PathBuf> {
         .join(app_name))
 }
 
+const SETTINGS_REMAIN_EXIT_CODE: u32 = 0x5253_0010;
+
 /// After a real uninstall nobody may get in with a password from before it. The service has
 /// stopped when this runs. Updates and installs over the old version do not use it.
 fn remove_service_settings_command(app_name: &str) -> ResultType<String> {
@@ -1630,15 +1632,41 @@ fn remove_service_settings_command(app_name: &str) -> ResultType<String> {
         .to_str()
         .ok_or_else(|| anyhow!("The settings path is not valid Unicode"))?;
     validate_install_value(folder)?;
-    Ok(format!("if exist \"{folder}\" rd /s /q \"{folder}\""))
+    // The service may hold its log file for a moment after it has stopped.
+    Ok(format!(
+        "for /L %%i in (1,1,10) do if exist \"{folder}\" (rd /s /q \"{folder}\" & if exist \"{folder}\" ping -n 2 127.0.0.1 > nul)"
+    ))
+}
+
+/// The last command of an uninstall. The app itself is gone by then, so the script says it.
+fn report_service_settings_command(app_name: &str) -> ResultType<String> {
+    let folder = service_settings_folder(app_name)?;
+    let folder = folder
+        .to_str()
+        .ok_or_else(|| anyhow!("The settings path is not valid Unicode"))?;
+    validate_install_value(folder)?;
+    Ok(format!(
+        "if exist \"{folder}\" (\n\
+         \"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -Command \"Add-Type -AssemblyName System.Windows.Forms; [void][Windows.Forms.MessageBox]::Show('Some settings could not be removed. Please restart the computer and delete this folder: {folder}', '{app_name}')\"\n\
+         exit /b {SETTINGS_REMAIN_EXIT_CODE}\n)"
+    ))
 }
 
 /// Ends permanent access in the service and in this user's own settings, which a portable start
 /// or a new install would use again.
 pub fn forget_permanent_access() {
     if is_self_service_running() {
-        if let Err(error) = crate::ipc::set_permanent_password(String::new()) {
-            log::warn!("The service did not remove the permanent password: {error:#}");
+        // Refused while somebody is connected, so then the sessions end first.
+        for attempt in 1..=3 {
+            let Err(error) = crate::ipc::set_permanent_password(String::new()) else {
+                break;
+            };
+            log::warn!("The service did not remove the permanent password ({attempt}): {error:#}");
+            if let Err(error) = crate::ipc::end_sessions() {
+                log::warn!("The sessions could not be ended: {error:#}");
+            }
+            // The service starts the new server process within a second or two.
+            std::thread::sleep(std::time::Duration::from_secs(2));
         }
     }
     if !Config::set_permanent_password("") {
@@ -2030,7 +2058,7 @@ pub fn uninstall_me(kill_self: bool) -> ResultType<()> {
 fn get_final_uninstall(kill_self: bool) -> ResultType<String> {
     let app_name = crate::get_app_name();
     Ok(format!(
-        "{}\n{}\n{}",
+        "{}\n{}\n{}\n{}",
         get_uninstall(kill_self, true)?,
         remove_service_settings_command(&app_name)?,
         restore_sas_command(
@@ -2038,6 +2066,7 @@ fn get_final_uninstall(kill_self: bool) -> ResultType<String> {
             local_machine_dword(&format!("Software\\{app_name}"), SAS_POLICY_BEFORE),
             local_machine_dword(SAS_POLICY_KEY, SAS_POLICY),
         ),
+        report_service_settings_command(&app_name)?,
     ))
 }
 
@@ -3322,6 +3351,11 @@ pub fn uninstall_service(show_new_window: bool, _: bool) -> bool {
                 log::warn!("Failed to revoke local trust; continuing removal: {error:#}");
             }
         }
+    }
+    // The service keeps its own settings, so permanent access is back when it starts again. This
+    // copy would open the computer for whoever installs the app next.
+    if !Config::set_permanent_password("") {
+        log::error!("The permanent password could not be removed from the user's settings");
     }
     let filter = format!(" /FI \"PID ne {}\"", get_current_pid());
     let (_, _, _, exe) = get_install_info();
