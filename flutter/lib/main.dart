@@ -27,6 +27,7 @@ import 'common.dart';
 import 'consts.dart';
 import 'deskinvolve/app.dart';
 import 'mobile/pages/home_page.dart';
+import 'deskinvolve/window.dart';
 import 'mobile/pages/server_page.dart';
 import 'mobile/widgets/deploy_dialog.dart';
 import 'models/platform_model.dart';
@@ -155,10 +156,13 @@ void runMainApp(bool startService) async {
   windowManager.waitUntilReadyToShow(windowOptions, () async {
     if (bind.isIncomingOnly()) {
       // One simple screen of a fixed size, set before the window is placed.
-      await windowManager.setSize(getIncomingOnlyHomeSize());
+      await fitMainWindow(wanted: getIncomingOnlyHomeSize());
     }
     // Restore the location of the main window before window hide or show.
     await restoreWindowPosition(WindowType.Main);
+    // The remembered place can be on another screen, or partly outside it.
+    await fitMainWindow(
+        wanted: bind.isIncomingOnly() ? getIncomingOnlyHomeSize() : null);
     // Check the startup argument, if we successfully handle the argument, we keep the main window hidden.
     windowManager.show();
     windowManager.focus();

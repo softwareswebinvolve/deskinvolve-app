@@ -1,10 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'look.dart';
 import 'words.dart';
 
 /// Asks the person at this computer. Nothing is shared before Accept.
-class AcceptView extends StatelessWidget {
+class AcceptView extends StatefulWidget {
   const AcceptView({
     super.key,
     required this.name,
@@ -28,96 +29,124 @@ class AcceptView extends StatelessWidget {
   final VoidCallback onReject;
 
   @override
+  State<AcceptView> createState() => _AcceptViewState();
+}
+
+class _AcceptViewState extends State<AcceptView> {
+  final _keys = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    // Esc rejects. No key accepts: neither button has the focus.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _keys.requestFocus());
+  }
+
+  @override
+  void dispose() {
+    _keys.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final words = Words.of(context);
     // Both answers stay in place; only the text above them may scroll.
-    return Padding(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Expanded(
-            child: SingleChildScrollView(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (showLogo) ...const [
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: Logo(height: 30, under: 'Support'),
-                    ),
-                    SizedBox(height: 12),
-                  ],
-                  Text(words.wantsTo(kind), style: Look.title),
-                  const SizedBox(height: 10),
-                  Panel(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(words.person, style: Look.label),
-                        Text(
-                          name.isEmpty ? words.noName : name,
-                          key: const Key('who'),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: Look.title,
-                        ),
-                        const SizedBox(height: 4),
-                        Text(words.theirId, style: Look.label),
-                        Text(
-                          Look.grouped(id),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Look.body.copyWith(
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Text(words.wants(kind)),
-                  const SizedBox(height: 10),
-                  Panel(
-                    color: Look.amberTint,
-                    child: Text(
-                      words.acceptOnly,
-                      style: Look.body.copyWith(
-                        fontWeight: FontWeight.w600,
-                        color: Look.amberText,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                ],
-              ),
-            ),
-          ),
-          Row(
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.escape): widget.onReject,
+      },
+      child: Focus(
+        focusNode: _keys,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Expanded(
-                child: OutlinedButton(
-                  key: const Key('reject'),
-                  onPressed: onReject,
-                  child: Text(words.reject),
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (widget.showLogo) ...const [
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Logo(height: 30, under: 'Support'),
+                        ),
+                        SizedBox(height: 12),
+                      ],
+                      Text(words.wantsTo(widget.kind), style: Look.title),
+                      const SizedBox(height: 10),
+                      Panel(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(words.person, style: Look.label),
+                            Text(
+                              widget.name.isEmpty ? words.noName : widget.name,
+                              key: const Key('who'),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: Look.title,
+                            ),
+                            const SizedBox(height: 4),
+                            Text(words.theirId, style: Look.label),
+                            Text(
+                              Look.grouped(widget.id),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Look.body.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Text(words.wants(widget.kind)),
+                      const SizedBox(height: 10),
+                      Panel(
+                        color: Look.amberTint,
+                        child: Text(
+                          words.acceptOnly,
+                          style: Look.body.copyWith(
+                            fontWeight: FontWeight.w600,
+                            color: Look.amberText,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                    ],
+                  ),
                 ),
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: ElevatedButton(
-                  key: const Key('accept'),
-                  style: ButtonStyle(
-                    padding: WidgetStateProperty.all(
-                      const EdgeInsets.symmetric(vertical: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      key: const Key('reject'),
+                      onPressed: widget.onReject,
+                      child: Text(words.reject),
                     ),
                   ),
-                  onPressed: onAccept,
-                  child: Text(words.accept, maxLines: 1),
-                ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: ElevatedButton(
+                      key: const Key('accept'),
+                      style: ButtonStyle(
+                        padding: WidgetStateProperty.all(
+                          const EdgeInsets.symmetric(vertical: 14),
+                        ),
+                      ),
+                      onPressed: widget.onAccept,
+                      child: Text(words.accept, maxLines: 1),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
-        ],
+        ),
       ),
     );
   }

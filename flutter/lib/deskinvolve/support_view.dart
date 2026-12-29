@@ -60,11 +60,13 @@ class SupportHomeView extends StatefulWidget {
 
 class _SupportHomeViewState extends State<SupportHomeView> {
   final _name = TextEditingController();
+  final _scroll = ScrollController();
   var _copied = false;
 
   @override
   void dispose() {
     _name.dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -85,8 +87,11 @@ class _SupportHomeViewState extends State<SupportHomeView> {
   @override
   Widget build(BuildContext context) {
     final words = Words.of(context);
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(20, 12, 20, 6),
+    // Get help must be in view on small screens too.
+    final gap = MediaQuery.sizeOf(context).height < 560 ? 5.0 : 10.0;
+    final content = SingleChildScrollView(
+      controller: _scroll,
+      padding: EdgeInsets.fromLTRB(20, gap + 2, 20, 6),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -97,12 +102,12 @@ class _SupportHomeViewState extends State<SupportHomeView> {
               LanguageSwitch(hindi: widget.hindi, onChanged: widget.onLanguage),
             ],
           ),
-          const SizedBox(height: 10),
+          SizedBox(height: gap),
           _reach(words),
-          const SizedBox(height: 10),
+          SizedBox(height: gap),
           _known(words),
           Padding(
-            padding: const EdgeInsets.symmetric(vertical: 5),
+            padding: EdgeInsets.symmetric(vertical: gap / 2),
             child: Text(
               words.or,
               textAlign: TextAlign.center,
@@ -110,7 +115,7 @@ class _SupportHomeViewState extends State<SupportHomeView> {
             ),
           ),
           _webinvolve(words),
-          const SizedBox(height: 10),
+          SizedBox(height: gap),
           _scam(words),
           Wrap(
             alignment: WrapAlignment.spaceBetween,
@@ -143,6 +148,15 @@ class _SupportHomeViewState extends State<SupportHomeView> {
               ],
             ),
         ],
+      ),
+    );
+    // When not everything fits, a bar that stays says so.
+    return ScrollConfiguration(
+      behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+      child: Scrollbar(
+        controller: _scroll,
+        thumbVisibility: true,
+        child: content,
       ),
     );
   }

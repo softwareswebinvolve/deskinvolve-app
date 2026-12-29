@@ -52,6 +52,7 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
   /// Quitting or killing it does the same without this.
   @override
   void onWindowClose() {
+    closeDialogs(context);
     _cancelHelp();
     _sayOpen(false);
   }
