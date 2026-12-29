@@ -419,7 +419,10 @@ pub enum Data {
     #[cfg(windows)]
     ControlledSessionCount(usize),
     CmErr(String),
-    ConnectionWindowShown,
+    /// Whether the connection window is on the screen.
+    ConnectionWindowShown(bool),
+    /// The Support window says every second whether it is open.
+    AppWindow(bool),
     // CM-side file reading responses (Windows only)
     // These are sent from CM back to Connection when CM handles file reading
     /// Response to ReadFile: contains initial file list or error
@@ -803,7 +806,6 @@ pub async fn new_listener(postfix: &str) -> ResultType<Incoming> {
 
 pub struct CheckIfRestart {
     stop_service: String,
-    reachable: bool,
     rendezvous_servers: Vec<String>,
     audio_input: String,
     voice_call_input: String,
@@ -817,7 +819,6 @@ impl CheckIfRestart {
     pub fn new() -> CheckIfRestart {
         CheckIfRestart {
             stop_service: Config::get_option("stop-service"),
-            reachable: crate::policy::reachable(),
             rendezvous_servers: Config::get_rendezvous_servers(),
             audio_input: Config::get_option("audio-input"),
             voice_call_input: Config::get_option("voice-call-input"),
@@ -839,7 +840,6 @@ impl Drop for CheckIfRestart {
             != Config::get_option(keys::OPTION_ALLOW_INSECURE_TLS_FALLBACK);
         if allow_insecure_tls_fallback_changed
             || self.stop_service != Config::get_option("stop-service")
-            || self.reachable != crate::policy::reachable()
             || self.rendezvous_servers != Config::get_rendezvous_servers()
             || self.ws != Config::get_option(OPTION_ALLOW_WEBSOCKET)
             || self.disable_udp != Config::get_option(keys::OPTION_DISABLE_UDP)
@@ -968,6 +968,7 @@ async fn handle(data: Data, stream: &mut Connection) {
             }
             allow_err!(stream.send(&Data::NewPermanentPassword(Some(password))).await);
         }
+        Data::AppWindow(open) => crate::policy::app_window(open),
         // Every kind of session counts: our screens show and end them all.
         #[cfg(feature = "flutter")]
         Data::VideoConnCount(None) => {
@@ -980,7 +981,7 @@ async fn handle(data: Data, stream: &mut Connection) {
                 if name == "id" {
                     value = Some(Config::get_id());
                 } else if name == "temporary-password" {
-                    value = Some(password::temporary_password());
+                    value = Some(crate::server::shown_one_time_password());
                 } else if name == "permanent-password-storage-and-salt" {
                     let (storage, salt) = Config::get_local_permanent_password_storage_and_salt();
                     value = Some(storage + "\n" + &salt);
@@ -1797,17 +1798,18 @@ pub fn update_temporary_password() -> ResultType<()> {
 /// Refused while anyone is connected: whoever controls this computer could otherwise give
 /// themselves access that stays.
 async fn store_permanent_password(value: String) -> bool {
-    if crate::server::has_session() {
-        log::warn!("The permanent password cannot be changed during a session");
-        return false;
-    }
     if Config::is_disable_change_permanent_password() {
         log::warn!("Changing permanent password is disabled");
         return false;
     }
     let affected = crate::trusted_devices::config::changes_password(&value);
     match crate::trusted_devices::config::update_auth(affected, move || {
-        crate::trusted_devices::config::set_password(&value)
+        // One step: nobody can get in between the check and the change.
+        crate::server::without_session(|| crate::trusted_devices::config::set_password(&value))
+            .unwrap_or_else(|| {
+                log::warn!("The permanent password cannot be changed during a session");
+                Ok(false)
+            })
     })
     .await
     {

@@ -312,9 +312,16 @@ async fn wait_window_ready(rx: &mut watch::Receiver<bool>, limit: Duration) -> b
     matches!(time::timeout(limit, rx.wait_for(|ready| *ready)).await, Ok(Ok(_)))
 }
 
-/// Whether anyone is connected to this computer right now, in any way.
-pub fn has_session() -> bool {
-    !AUTHED_CONNS.lock().unwrap().is_empty()
+/// Runs `change` only while nobody is connected, and lets nobody in meanwhile.
+pub fn without_session<T>(change: impl FnOnce() -> T) -> Option<T> {
+    let sessions = AUTHED_CONNS.lock().unwrap();
+    sessions.is_empty().then(change)
+}
+
+/// The one-time password as the person here may see it: empty while anyone is connected, because
+/// a caller who reads it on the screen could come back without a question.
+pub fn shown_one_time_password() -> String {
+    without_session(password::temporary_password).unwrap_or_default()
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -473,6 +480,10 @@ pub struct Connection<'a> {
     window_ready: watch::Receiver<bool>,
     auto_disconnect_timer: Option<(Instant, u64)>,
     authed_conn_id: Option<self::raii::AuthedConnID>,
+    /// The person here pressed Accept for this connection.
+    accepted: bool,
+    /// Since when the question that `policy::needs_accept` demands is open.
+    asked: Option<Instant>,
     file_remove_log_control: FileRemoveLogControl,
     last_supported_encoding: Option<SupportedEncoding>,
     services_subed: bool,
@@ -713,6 +724,8 @@ impl Connection<'_> {
             window_ready,
             auto_disconnect_timer: None,
             authed_conn_id: None,
+            accepted: false,
+            asked: None,
             file_remove_log_control: FileRemoveLogControl::new(id),
             last_supported_encoding: None,
             services_subed: false,
@@ -824,6 +837,7 @@ impl Connection<'_> {
                     match data {
                         ipc::Data::Authorize => {
                             conn.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::Click);
+                            conn.accepted = true;
                             conn.trusted_device = None;
                             conn.require_2fa.take();
                             if !conn.send_logon_response_and_keep_alive().await {
@@ -1266,6 +1280,13 @@ impl Connection<'_> {
                         conn.turn_on_privacy(impl_key).await;
                     }
                     raii::AuthedConnID::check_wake_lock_on_setting_changed();
+                    if !conn.authorized
+                        && conn.asked.map_or(false, |x| x.elapsed() > crate::policy::ACCEPT_LIMIT)
+                    {
+                        conn.send_login_error_before_close(crate::policy::NOBODY_ACCEPTED).await;
+                        conn.on_close("nobody accepted", true).await;
+                        break;
+                    }
                     if let Some((instant, minute)) = conn.auto_disconnect_timer.as_ref() {
                         if instant.elapsed().as_secs() > minute * 60 {
                             conn.send_close_reason_no_retry("Connection failed due to inactivity").await;
@@ -1955,6 +1976,12 @@ impl Connection<'_> {
         if self.authorized {
             return true;
         }
+        // Whatever let the caller get here, only the person's own Accept opens these.
+        if crate::policy::needs_accept(&self.lr) && !self.accepted {
+            self.send_login_error(crate::client::LOGIN_MSG_NO_PASSWORD_ACCESS)
+                .await;
+            return true;
+        }
         if self.require_2fa.is_some() && !self.is_recent_session(true) && !self.from_switch {
             self.require_2fa.as_ref().map(|totp| {
                 let bot = crate::auth_2fa::TelegramBot::get();
@@ -2019,10 +2046,8 @@ impl Connection<'_> {
         self.lr.trusted_device_v2_token.clear();
         self.authorized = true;
         self.unauthorized_id = None;
-        // One-time means gone once it has let a peer in, not once that peer
-        // leaves. This session's later logins come in on the password the
-        // session remembers, so they are not affected.
-        password::update_temporary_password();
+        // The one-time password is changed by `AuthedConnID`, together with the session's start
+        // and end.
         // Releases the budget `check_id_whitelist` charges against this address: only a peer
         // that got this far proved more than a self-reported id.
         self.clear_id_whitelist_failures();
@@ -3214,11 +3239,22 @@ impl Connection<'_> {
             #[cfg(any(target_os = "android", target_os = "ios"))]
             let is_logon = || crate::platform::is_prelogin();
 
+            let ask = crate::policy::needs_accept(&self.lr);
+            if ask {
+                if is_logon() {
+                    self.send_login_error_before_close(crate::policy::NOBODY_ACCEPTED)
+                        .await;
+                    return false;
+                }
+                self.asked.get_or_insert_with(Instant::now);
+            }
+
             let allow_logon_screen_password =
                 crate::get_builtin_option(keys::OPTION_ALLOW_LOGON_SCREEN_PASSWORD) == "Y"
                     && is_logon();
 
-            if (password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password)
+            if ask
+                || (password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password)
                 || password::approve_mode() == ApproveMode::Both && !password::has_valid_password()
             {
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -4935,6 +4971,11 @@ impl Connection<'_> {
             msg_out
         };
 
+        if t.on && hbb_common::brand::IS_SUPPORT {
+            // A screen that the person here cannot see.
+            log::warn!("Refused: virtual display");
+            return;
+        }
         if t.on {
             if !virtual_display_manager::is_virtual_display_supported() {
                 self.send(make_msg("idd_not_support_under_win10_2004_tip".to_string()))
@@ -6525,7 +6566,6 @@ impl Connection<'_> {
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     async fn init_terminal_service(&mut self) {
-        debug_assert!(self.terminal_user_token.is_some());
         let Some(user_token) = self.terminal_user_token.clone() else {
             // unreachable, but keep it for safety
             log::error!("Terminal user token is not set.");
@@ -6545,6 +6585,9 @@ impl Connection<'_> {
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     async fn handle_terminal_action(&mut self, action: TerminalAction) -> ResultType<()> {
+        if !self.terminal {
+            bail!("Not a terminal connection.");
+        }
         debug_assert!(self.terminal_user_token.is_some());
         let Some(user_token) = self.terminal_user_token.clone() else {
             // unreachable, but keep it for safety
@@ -6657,8 +6700,8 @@ async fn start_ipc(
                     Ok(Some(data)) => {
                         match data {
                             // Flutter says so after its window is really on the screen.
-                            ipc::Data::ConnectionWindowShown => {
-                                window_ready.send_replace(true);
+                            ipc::Data::ConnectionWindowShown(shown) => {
+                                window_ready.send_replace(shown);
                             }
                             ipc::Data::ClickTime(_)=> {
                                 let ct = CLICK_TIME.load(Ordering::SeqCst);
@@ -7129,6 +7172,10 @@ mod raii {
                 sender,
                 printer,
             });
+            // One-time means gone once it has let a peer in. This session's later logins come in
+            // on the password the session remembers, so they are not affected. After the push:
+            // from then on the new one is not shown, see `shown_one_time_password`.
+            password::update_temporary_password();
             Self::check_wake_lock();
             use std::sync::Once;
             static _ONCE: Once = Once::new();
@@ -7266,7 +7313,14 @@ mod raii {
             // Clear per-connection state to avoid stale behavior if conn ids are reused.
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             clear_relative_mouse_active(self.0);
-            AUTHED_CONNS.lock().unwrap().retain(|c| c.conn_id != self.0);
+            {
+                let mut conns = AUTHED_CONNS.lock().unwrap();
+                conns.retain(|c| c.conn_id != self.0);
+                if conns.is_empty() {
+                    // Shown again from now on, so it must be one that nobody could have read.
+                    password::update_temporary_password();
+                }
+            }
             let remote_count = AUTHED_CONNS
                 .lock()
                 .unwrap()
@@ -7536,6 +7590,33 @@ mod test {
     }
 
     #[test]
+    fn the_one_time_password_is_hidden_during_a_session_and_new_after_it() {
+        let session = |id| {
+            let (sender, _) = mpsc::unbounded_channel();
+            raii::AuthedConnID::new(
+                id,
+                AuthConnType::FileTransfer,
+                SessionKey::default(),
+                sender,
+                LoginRequest::new(),
+            )
+        };
+        let before = shown_one_time_password();
+        assert!(!before.is_empty());
+        let first = session(i32::MAX - 1);
+        let second = session(i32::MAX - 2);
+        assert_eq!(shown_one_time_password(), "");
+        // Used up, although nobody can see the new one yet.
+        let during = password::temporary_password();
+        assert_ne!(during, before);
+        drop(first);
+        assert_eq!(shown_one_time_password(), "", "someone is still connected");
+        drop(second);
+        let after = shown_one_time_password();
+        assert!(!after.is_empty() && after != during && after != before);
+    }
+
+    #[test]
     fn nothing_can_switch_on_what_support_never_allows() {
         use base::config::keys;
         // Everything enabled by the server between us, and "full access" in the settings.
@@ -7548,6 +7629,7 @@ mod test {
             keys::OPTION_ENABLE_PRIVACY_MODE,
             keys::OPTION_ENABLE_BLOCK_INPUT,
             keys::OPTION_ENABLE_AUDIO,
+            keys::OPTION_ENABLE_REMOTE_PRINTER,
         ] {
             let allowed = !crate::policy::never_allowed(option);
             assert_eq!(Connection::permission(option, &all), allowed, "{option}");
@@ -7614,6 +7696,7 @@ mod test {
     // a timer tick, so the live count never exceeds the limit and a place opens only then.
     #[tokio::test]
     async fn test_unauthorized_limit_bounds_live_handshakes() {
+        crate::policy::app_window(true);
         let _serial = UNAUTHORIZED_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let server = crate::server::new_for_test();
         let mut controllers = Vec::new();
@@ -7675,6 +7758,7 @@ mod test {
     // the payload is neither waited for nor read - and releases the place the connection held.
     #[tokio::test]
     async fn test_unauthorized_frame_is_refused_on_its_header() {
+        crate::policy::app_window(true);
         use hbb_common::tokio::io::AsyncWriteExt;
         let _serial = UNAUTHORIZED_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let server = crate::server::new_for_test();

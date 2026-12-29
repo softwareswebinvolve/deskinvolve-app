@@ -2492,11 +2492,8 @@ impl<T: InvokeUiSession> Remote<T> {
                     Some(file_action::Union::Send(_s)) => match _s.file_type.enum_value() {
                         #[cfg(target_os = "windows")]
                         Ok(file_transfer_send_request::FileType::Printer) => {
-                            #[cfg(feature = "flutter")]
-                            let action =
-                                LocalConfig::get_option(keys::OPTION_PRINTER_INCOMING_JOB_ACTION);
-                            #[cfg(not(feature = "flutter"))]
-                            let action = "";
+                            // Remote printing is not part of DeskInvolve.
+                            let action = "dismiss";
                             if action == "dismiss" {
                                 // Just ignore the incoming print job.
                             } else {

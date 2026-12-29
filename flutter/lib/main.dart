@@ -316,9 +316,7 @@ showCmWindow({bool isStartup = false}) async {
         kConnectionManagerWindowSizeClosedChat, Alignment.topRight);
     _isCmReadyToShow = true;
     // Sessions wait for this: nothing is shared before the window can be seen.
-    if (await windowManager.isVisible() && !await windowManager.isMinimized()) {
-      await bind.mainSetCommon(key: 'connection-window-shown', value: '');
-    }
+    await _reportCmWindow();
   } else if (_isCmReadyToShow) {
     if (await windowManager.getOpacity() != 1) {
       await windowManager.setOpacity(1);
@@ -333,7 +331,16 @@ showCmWindow({bool isStartup = false}) async {
       await windowManager.restore();
       await windowManager.show();
     }
+    await _reportCmWindow();
   }
+}
+
+/// What the core waits for before it shares anything (`src/ui_cm_interface.rs`).
+Future<void> _reportCmWindow() async {
+  final shown =
+      await windowManager.isVisible() && !await windowManager.isMinimized();
+  await bind.mainSetCommon(
+      key: 'connection-window-shown', value: shown ? 'Y' : 'N');
 }
 
 /// Only between sessions, just before this window closes itself.
@@ -343,6 +350,7 @@ hideCmWindow() async {
     if (await windowManager.getOpacity() != 0) {
       await windowManager.setOpacity(0);
       bind.mainHideDock();
+      await bind.mainSetCommon(key: 'connection-window-shown', value: 'N');
       await windowManager.minimize();
       await windowManager.hide();
     }

@@ -14,8 +14,6 @@ import 'app.dart';
 import 'look.dart';
 import 'support_view.dart';
 
-const _appClosed = 'app-closed';
-
 /// Connects [SupportHomeView] to the core.
 class SupportScreen extends StatefulWidget {
   const SupportScreen({super.key});
@@ -31,7 +29,6 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
   var _permanentOn = false;
   var _reading = false;
   var _sessions = 0;
-  var _closing = false;
   BuildContext? _permanentOpen;
 
   @override
@@ -39,7 +36,7 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
     super.initState();
     windowManager.addListener(this);
     _timer = Timer.periodic(const Duration(seconds: 1), (_) => _read());
-    bind.mainSetOption(key: _appClosed, value: '');
+    _sayOpen(true);
     _read();
   }
 
@@ -52,25 +49,19 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
 
   /// Closing the app keeps everyone out, because the scam warning says so (`reachable` in
   /// `src/policy.rs`; permanent access is the exception, and the warning says that instead).
+  /// Quitting or killing it does the same without this.
   @override
   void onWindowClose() {
-    _closing = true;
     _cancelHelp();
-    bind.mainSetOption(key: _appClosed, value: 'Y');
+    _sayOpen(false);
   }
 
+  /// The window can come back without a new start, by a click on the Dock icon.
   @override
-  void onWindowFocus() => _closing = false;
+  void onWindowFocus() => _sayOpen(true);
 
-  /// The window can come back without a new start (a click on the Dock icon), and the service
-  /// starts as "closed" whenever it is restarted.
-  Future<void> _sayOpen() async {
-    if (!await windowManager.isVisible()) {
-      _closing = false;
-    } else if (!_closing && bind.mainGetOptionSync(key: _appClosed) == 'Y') {
-      await bind.mainSetOption(key: _appClosed, value: '');
-    }
-  }
+  void _sayOpen(bool open) =>
+      bind.mainSetCommon(key: 'app-window-open', value: open ? 'Y' : 'N');
 
   Future<void> _cancelHelp() async {
     await bind.mainSetCommon(key: 'help-request-cancel', value: '');
@@ -81,7 +72,6 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
     if (_reading) return;
     _reading = true;
     try {
-      await _sayOpen();
       final sessions = await readConnectStatus();
       final help = await bind.mainGetCommon(key: 'help-request-state');
       final permanent = await bind.mainGetCommon(
@@ -188,7 +178,8 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
           return Obx(
             () => SupportHomeView(
               id: RegExp(r'^[0-9]+$').hasMatch(id) ? id : '',
-              password: password == '-' ? '' : password,
+              // While someone is connected it is hidden, and changed afterwards.
+              password: password == '-' || _sessions > 0 ? '' : password,
               help: _help,
               reach: _reach,
               hindi: words.hindi,
