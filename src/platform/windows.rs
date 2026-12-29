@@ -1561,6 +1561,91 @@ fn link_type_commands(is_team: bool, ext: &str, nested_exe: &str) -> String {
     reg add HKEY_CLASSES_ROOT\\{ext}\\shell\\open\\command /f /ve /t REG_SZ /d \"\\\"{nested_exe}\\\" \\\"%%1\\\"\"")
 }
 
+const SAS_POLICY_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System";
+const SAS_POLICY: &str = "SoftwareSASGeneration";
+/// What the policy was before the first install, in `HKLM\Software\<app>`. The msi uses the same.
+const SAS_POLICY_BEFORE: &str = "SoftwareSASGenerationBefore";
+const SAS_POLICY_ABSENT: u32 = u32::MAX;
+
+fn local_machine_dword(key: &str, name: &str) -> Option<u32> {
+    RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey(key)
+        .and_then(|key| key.get_value(name))
+        .ok()
+}
+
+/// Nothing if an earlier install has already remembered it.
+fn remember_sas_command(app_name: &str) -> String {
+    let key = format!("Software\\{app_name}");
+    if local_machine_dword(&key, SAS_POLICY_BEFORE).is_some() {
+        return String::new();
+    }
+    let before = local_machine_dword(SAS_POLICY_KEY, SAS_POLICY).unwrap_or(SAS_POLICY_ABSENT);
+    format!("reg add HKEY_LOCAL_MACHINE\\{key} /f /v {SAS_POLICY_BEFORE} /t REG_DWORD /d {before}")
+}
+
+fn restore_sas_command(app_name: &str, before: Option<u32>, now: Option<u32>) -> String {
+    let Some(before) = before else {
+        return String::new();
+    };
+    let forget = format!(
+        "reg delete HKEY_LOCAL_MACHINE\\Software\\{app_name} /f /v {SAS_POLICY_BEFORE}"
+    );
+    let policy = format!("HKEY_LOCAL_MACHINE\\{SAS_POLICY_KEY} /f /v {SAS_POLICY}");
+    match before {
+        // Somebody has changed it since: leave it.
+        _ if now != Some(1) => forget,
+        SAS_POLICY_ABSENT => format!("reg delete {policy}\n{forget}"),
+        before => format!("reg add {policy} /t REG_DWORD /d {before}\n{forget}"),
+    }
+}
+
+fn program_files_folder(app_name: &str) -> ResultType<String> {
+    validate_install_app_name(app_name)?;
+    let folder = installer_shell::get_known_folder(&windows::Win32::UI::Shell::FOLDERID_ProgramFiles)?.join(app_name);
+    let folder = folder
+        .to_str()
+        .ok_or_else(|| anyhow!("The Program Files path is not valid Unicode"))?;
+    Ok(folder.to_owned())
+}
+
+/// The settings of the installed service, in the profile that `Config::path` uses for SYSTEM.
+fn service_settings_folder(app_name: &str) -> ResultType<PathBuf> {
+    // Letters, numbers, '-' and '_' only, and not empty: always one folder below Roaming.
+    validate_install_app_name(app_name)?;
+    let windows = installer_shell::get_known_folder(&windows::Win32::UI::Shell::FOLDERID_Windows)?;
+    if !windows.is_absolute() || windows.parent().is_none() {
+        bail!("Unexpected Windows folder: {}", windows.display());
+    }
+    Ok(windows
+        .join("ServiceProfiles\\LocalService\\AppData\\Roaming")
+        .join(app_name))
+}
+
+/// After a real uninstall nobody may get in with a password from before it. The service has
+/// stopped when this runs. Updates and installs over the old version do not use it.
+fn remove_service_settings_command(app_name: &str) -> ResultType<String> {
+    let folder = service_settings_folder(app_name)?;
+    let folder = folder
+        .to_str()
+        .ok_or_else(|| anyhow!("The settings path is not valid Unicode"))?;
+    validate_install_value(folder)?;
+    Ok(format!("if exist \"{folder}\" rd /s /q \"{folder}\""))
+}
+
+/// Ends permanent access in the service and in this user's own settings, which a portable start
+/// or a new install would use again.
+pub fn forget_permanent_access() {
+    if is_self_service_running() {
+        if let Err(error) = crate::ipc::set_permanent_password(String::new()) {
+            log::warn!("The service did not remove the permanent password: {error:#}");
+        }
+    }
+    if !Config::set_permanent_password("") {
+        log::error!("The permanent password could not be removed");
+    }
+}
+
 fn get_after_install(
     exe: &str,
     reg_value_start_menu_shortcuts: Option<String>,
@@ -1625,8 +1710,9 @@ fn get_after_install(
     netsh advfirewall firewall add rule name=\"{app_name} Service\" dir=in action=allow program=\"{exe}\" enable=yes
     )
     {create_service}
-    reg add HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System /f /v SoftwareSASGeneration /t REG_DWORD /d 1
-    ", create_service=get_create_service(&exe))
+    {remember_sas}
+    reg add HKEY_LOCAL_MACHINE\\{SAS_POLICY_KEY} /f /v {SAS_POLICY} /t REG_DWORD /d 1
+    ", create_service=get_create_service(&exe), remember_sas=remember_sas_command(&app_name))
 }
 
 pub fn install_me(options: &str, path: String, silent: bool, debug: bool) -> ResultType<()> {
@@ -1636,8 +1722,14 @@ pub fn install_me(options: &str, path: String, silent: bool, debug: bool) -> Res
         bail!("Cannot install the EXE package over an existing MSI installation");
     }
     let uninstall_str = get_uninstall(false, false)?;
-    let mut path = path.trim_end_matches('\\').to_owned();
     let (subkey, _path, start_menu, exe) = get_default_install_info();
+    // Support runs as SYSTEM. A folder of one's own choice may be open to every user of the
+    // computer, who could then replace the program; Program Files is not.
+    let mut path = if hbb_common::brand::IS_SUPPORT {
+        program_files_folder(&crate::get_app_name())?
+    } else {
+        path.trim_end_matches('\\').to_owned()
+    };
     let mut exe = exe;
     if path.is_empty() {
         path = _path;
@@ -1907,6 +1999,8 @@ fn get_uninstall(kill_self: bool, uninstall_printer: bool) -> ResultType<String>
 }
 
 pub fn uninstall_me(kill_self: bool) -> ResultType<()> {
+    // Before the copy below, so that it holds no password either.
+    forget_permanent_access();
     if is_self_service_running() {
         // This CLI entry is synchronous. Portable builds reuse the retained user configuration.
         let result = tokio::runtime::Builder::new_current_thread()
@@ -1925,7 +2019,26 @@ pub fn uninstall_me(kill_self: bool) -> ResultType<()> {
             }
         }
     }
-    run_cmds(get_uninstall(kill_self, true)?, true, "uninstall")
+    // The copy came from the service and may be older than its answer above.
+    if !Config::set_permanent_password("") {
+        bail!("The permanent password could not be removed");
+    }
+    run_cmds(get_final_uninstall(kill_self)?, true, "uninstall")
+}
+
+/// Unlike [`get_uninstall`], which an install over an older version uses too.
+fn get_final_uninstall(kill_self: bool) -> ResultType<String> {
+    let app_name = crate::get_app_name();
+    Ok(format!(
+        "{}\n{}\n{}",
+        get_uninstall(kill_self, true)?,
+        remove_service_settings_command(&app_name)?,
+        restore_sas_command(
+            &app_name,
+            local_machine_dword(&format!("Software\\{app_name}"), SAS_POLICY_BEFORE),
+            local_machine_dword(SAS_POLICY_KEY, SAS_POLICY),
+        ),
+    ))
 }
 
 fn write_vbs(cmds: String, tip: &str) -> ResultType<PathBuf> {
@@ -4852,6 +4965,46 @@ mod tests {
 
         let commands = get_after_install("deskinvolve-unit-test.exe", None, None, None);
         assert_eq!(commands.contains("URL Protocol"), hbb_common::brand::IS_TEAM);
+    }
+
+    #[test]
+    fn only_a_real_uninstall_removes_the_settings_of_the_service() {
+        let app_name = crate::get_app_name();
+        let folder = service_settings_folder(&app_name).unwrap();
+        assert!(folder.ends_with(format!(
+            "ServiceProfiles\\LocalService\\AppData\\Roaming\\{app_name}"
+        )));
+        for name in ["", ".", "..", "a\\b", "a/b", "C:", "a b", "%TEMP%", "*"] {
+            assert!(service_settings_folder(name).is_err(), "{name:?}");
+        }
+        let remove = remove_service_settings_command(&app_name).unwrap();
+        assert!(get_final_uninstall(true).unwrap().contains(&remove));
+        for keeps in [
+            get_uninstall(false, false).unwrap(),
+            get_uninstall(true, true).unwrap(),
+            get_before_uninstall(true).unwrap(),
+        ] {
+            assert!(!keeps.contains("ServiceProfiles"), "{keeps}");
+        }
+    }
+
+    #[test]
+    fn uninstall_puts_the_sas_policy_back() {
+        let command = |before, now| restore_sas_command("App", before, now);
+        assert_eq!(command(None, Some(1)), "", "not ours");
+        assert!(command(Some(SAS_POLICY_ABSENT), Some(1)).contains("Policies\\System /f /v SoftwareSASGeneration\n"));
+        assert!(command(Some(2), Some(1)).contains("SoftwareSASGeneration /t REG_DWORD /d 2"));
+        for changed in [None, Some(0), Some(3)] {
+            assert!(!command(Some(SAS_POLICY_ABSENT), changed).contains("Policies"));
+        }
+    }
+
+    #[test]
+    fn support_is_installed_in_program_files() {
+        let folder = program_files_folder("DeskInvolveSupport").unwrap();
+        assert!(folder.ends_with("\\DeskInvolveSupport"));
+        assert!(folder.to_lowercase().contains("program files"));
+        assert!(program_files_folder("..").is_err());
     }
 
     #[test]

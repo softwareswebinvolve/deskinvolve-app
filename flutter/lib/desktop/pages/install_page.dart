@@ -182,15 +182,19 @@ class _InstallPageBodyState extends State<_InstallPageBody>
                           contentPadding: EdgeInsets.all(0.75 * em),
                         ),
                       ).workaroundFreezeLinuxMint().marginOnly(right: 10),
-                      Obx(
-                        () => OutlinedButton.icon(
-                          icon: Icon(Icons.folder_outlined, size: 16),
-                          onPressed:
-                              btnEnabled.value ? selectInstallPath : null,
-                          style: buttonStyle,
-                          label: Text(translate('Change Path')),
+                      // Support is always installed in Program Files.
+                      if (bind.isIncomingOnly())
+                        const SizedBox.shrink()
+                      else
+                        Obx(
+                          () => OutlinedButton.icon(
+                            icon: Icon(Icons.folder_outlined, size: 16),
+                            onPressed:
+                                btnEnabled.value ? selectInstallPath : null,
+                            style: buttonStyle,
+                            label: Text(translate('Change Path')),
+                          ),
                         ),
-                      ),
                     ],
                   ),
                   TableRow(

@@ -717,54 +717,192 @@ LExit:
     return WcaFinalize(er);
 }
 
+// Letters, numbers, '-' and '_' only, and not empty: always one name, never a path.
+static bool IsPlainAppName(LPCWSTR name)
+{
+    if (name == NULL || name[0] == L'\0') {
+        return false;
+    }
+    for (LPCWSTR c = name; *c != L'\0'; c++) {
+        if (!((*c >= L'a' && *c <= L'z') || (*c >= L'A' && *c <= L'Z') || (*c >= L'0' && *c <= L'9') || *c == L'-' || *c == L'_')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static HRESULT ReadAppName(LPWSTR* name)
+{
+    HRESULT hr = WcaGetProperty(L"CustomActionData", name);
+    if (SUCCEEDED(hr) && !IsPlainAppName(*name)) {
+        hr = E_INVALIDARG;
+    }
+    return hr;
+}
+
+// Never follows a link to another place, it removes the link itself.
+static bool DeleteFolder(LPCWSTR folder)
+{
+    WCHAR path[MAX_PATH];
+    WIN32_FIND_DATAW found;
+    bool done = true;
+
+    if (FAILED(StringCchPrintfW(path, MAX_PATH, L"%s\\*", folder))) {
+        return false;
+    }
+    HANDLE search = FindFirstFileW(path, &found);
+    if (search != INVALID_HANDLE_VALUE) {
+        do {
+            if (wcscmp(found.cFileName, L".") == 0 || wcscmp(found.cFileName, L"..") == 0) {
+                continue;
+            }
+            if (FAILED(StringCchPrintfW(path, MAX_PATH, L"%s\\%s", folder, found.cFileName))) {
+                done = false;
+                continue;
+            }
+            ClearReadOnlyAttribute(path, found.dwFileAttributes);
+            if (!(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                done = DeleteFileW(path) && done;
+            }
+            else if (found.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+                done = RemoveDirectoryW(path) && done;
+            }
+            else {
+                done = DeleteFolder(path) && done;
+            }
+        } while (FindNextFileW(search, &found));
+        FindClose(search);
+    }
+    return RemoveDirectoryW(folder) && done;
+}
+
+// Only on a real uninstall, see the condition in `RustDesk.wxs`. The folder is the one that
+// `service_settings_folder` in `src/platform/windows.rs` names.
+UINT __stdcall RemoveServiceSettings(__in MSIHANDLE hInstall)
+{
+    HRESULT hr = S_OK;
+    LPWSTR name = NULL;
+    WCHAR windows[MAX_PATH] = {};
+    WCHAR folder[MAX_PATH];
+    DWORD attributes = 0;
+
+    hr = WcaInitialize(hInstall, "RemoveServiceSettings");
+    ExitOnFailure(hr, "Failed to initialize");
+    hr = ReadAppName(&name);
+    ExitOnFailure(hr, "Unexpected app name, nothing is removed");
+
+    {
+        UINT length = GetSystemWindowsDirectoryW(windows, MAX_PATH);
+        if (length == 0 || length >= MAX_PATH || PathIsRootW(windows)) {
+            hr = E_FAIL;
+            ExitOnFailure(hr, "Unexpected Windows folder, nothing is removed");
+        }
+    }
+    hr = StringCchPrintfW(folder, MAX_PATH, L"%s\\ServiceProfiles\\LocalService\\AppData\\Roaming\\%s", windows, name);
+    ExitOnFailure(hr, "The settings path is too long");
+
+    attributes = GetFileAttributesW(folder);
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        WcaLog(LOGMSG_STANDARD, "No service settings at '%ls'.", folder);
+    }
+    else if (attributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+        RemoveDirectoryW(folder);
+    }
+    else {
+        // The service has just stopped and may still hold its log file for a moment.
+        bool done = false;
+        for (int i = 0; i < 10 && !done; i++) {
+            if (i > 0) {
+                Sleep(500);
+            }
+            done = DeleteFolder(folder);
+        }
+        WcaLog(LOGMSG_STANDARD, done ? "Service settings removed: '%ls'." : "Service settings NOT fully removed: '%ls'.", folder);
+    }
+
+LExit:
+    ReleaseStr(name);
+    return WcaFinalize(SUCCEEDED(hr) ? ERROR_SUCCESS : ERROR_INSTALL_FAILURE);
+}
+
+static LPCWSTR SAS_POLICY_KEY = L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System";
+static LPCWSTR SAS_POLICY = L"SoftwareSASGeneration";
+// The same names as in `src/platform/windows.rs`.
+static LPCWSTR SAS_POLICY_BEFORE = L"SoftwareSASGenerationBefore";
+static const DWORD SAS_POLICY_ABSENT = 0xFFFFFFFF;
+
+static bool ReadDword(LPCWSTR key, LPCWSTR value, DWORD* data)
+{
+    DWORD size = sizeof(DWORD);
+    return RegGetValueW(HKEY_LOCAL_MACHINE, key, value, RRF_RT_REG_DWORD, NULL, data, &size) == ERROR_SUCCESS;
+}
+
+static LSTATUS WriteDword(LPCWSTR key, LPCWSTR value, DWORD data)
+{
+    return RegSetKeyValueW(HKEY_LOCAL_MACHINE, key, value, REG_DWORD, &data, sizeof(data));
+}
+
+// Lets the service send Ctrl+Alt+Del. Remembers what the policy was, for the uninstall.
 UINT __stdcall AddRegSoftwareSASGeneration(__in MSIHANDLE hInstall)
 {
     HRESULT hr = S_OK;
-    DWORD er = ERROR_SUCCESS;
-
-     LSTATUS result = 0;
-     HKEY hKey;
-     LPCWSTR subKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System";
-     LPCWSTR valueName = L"SoftwareSASGeneration";
-     DWORD valueType = REG_DWORD;
-     DWORD valueData = 1;
-     DWORD valueDataSize = sizeof(DWORD);
-
-    HINSTANCE hi = 0;
+    LPWSTR name = NULL;
+    WCHAR key[MAX_PATH];
+    DWORD before = 0;
+    LSTATUS result = ERROR_SUCCESS;
 
     hr = WcaInitialize(hInstall, "AddRegSoftwareSASGeneration");
     ExitOnFailure(hr, "Failed to initialize");
+    hr = ReadAppName(&name);
+    ExitOnFailure(hr, "Unexpected app name");
+    hr = StringCchPrintfW(key, MAX_PATH, L"Software\\%s", name);
+    ExitOnFailure(hr, "The registry key is too long");
 
-    hi = ShellExecuteW(NULL, L"open", L"reg", L" add HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System /f /v SoftwareSASGeneration /t REG_DWORD /d 1", NULL, SW_HIDE);
-    // https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shellexecutew
-    if ((int)hi <= 32) {
-        WcaLog(LOGMSG_STANDARD, "Failed to add registry name \"%ls\", %d, %d", valueName, (int)hi, GetLastError());
+    if (!ReadDword(key, SAS_POLICY_BEFORE, &before)) {
+        if (!ReadDword(SAS_POLICY_KEY, SAS_POLICY, &before)) {
+            before = SAS_POLICY_ABSENT;
+        }
+        WriteDword(key, SAS_POLICY_BEFORE, before);
     }
-    else {
-        WcaLog(LOGMSG_STANDARD, "Registry name \"%ls\" is added", valueName);
-    }
-
-    // Why RegSetValueExW always return 998?
-    //
-    result = RegCreateKeyExW(HKEY_LOCAL_MACHINE, subKey, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_WRITE, NULL, &hKey, NULL);
-    if (result != ERROR_SUCCESS) {
-        WcaLog(LOGMSG_STANDARD, "Failed to create or open registry key: %d", result);
-        goto LExit;
-    }
-
-    result = RegSetValueExW(hKey, valueName, 0, valueType, reinterpret_cast<const BYTE*>(valueData), valueDataSize);
-    if (result != ERROR_SUCCESS) {
-        WcaLog(LOGMSG_STANDARD, "Failed to set registry value: %d", result);
-        RegCloseKey(hKey);
-        goto LExit;
-    }
-
-    WcaLog(LOGMSG_STANDARD, "Registry value has been successfully set.");
-    RegCloseKey(hKey);
+    result = WriteDword(SAS_POLICY_KEY, SAS_POLICY, 1);
+    WcaLog(LOGMSG_STANDARD, "Set \"%ls\": %d", SAS_POLICY, result);
 
 LExit:
-    er = SUCCEEDED(hr) ? ERROR_SUCCESS : ERROR_INSTALL_FAILURE;
-    return WcaFinalize(er);
+    ReleaseStr(name);
+    return WcaFinalize(SUCCEEDED(hr) ? ERROR_SUCCESS : ERROR_INSTALL_FAILURE);
+}
+
+UINT __stdcall RestoreSoftwareSASGeneration(__in MSIHANDLE hInstall)
+{
+    HRESULT hr = S_OK;
+    LPWSTR name = NULL;
+    WCHAR key[MAX_PATH];
+    DWORD before = 0;
+    DWORD now = 0;
+
+    hr = WcaInitialize(hInstall, "RestoreSoftwareSASGeneration");
+    ExitOnFailure(hr, "Failed to initialize");
+    hr = ReadAppName(&name);
+    ExitOnFailure(hr, "Unexpected app name");
+    hr = StringCchPrintfW(key, MAX_PATH, L"Software\\%s", name);
+    ExitOnFailure(hr, "The registry key is too long");
+
+    if (ReadDword(key, SAS_POLICY_BEFORE, &before)) {
+        // If somebody has changed it since, it stays.
+        if (ReadDword(SAS_POLICY_KEY, SAS_POLICY, &now) && now == 1) {
+            if (before == SAS_POLICY_ABSENT) {
+                RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, SAS_POLICY_KEY, SAS_POLICY);
+            }
+            else {
+                WriteDword(SAS_POLICY_KEY, SAS_POLICY, before);
+            }
+        }
+        RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, key, SAS_POLICY_BEFORE);
+    }
+
+LExit:
+    ReleaseStr(name);
+    return WcaFinalize(SUCCEEDED(hr) ? ERROR_SUCCESS : ERROR_INSTALL_FAILURE);
 }
 
 UINT __stdcall RemoveAmyuniIdd(

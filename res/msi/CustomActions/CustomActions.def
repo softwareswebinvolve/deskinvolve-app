@@ -11,6 +11,8 @@ EXPORTS
     TryDeleteStartupShortcut
     SetPropertyFromConfig
     AddRegSoftwareSASGeneration
+    RestoreSoftwareSASGeneration
+    RemoveServiceSettings
     RemoveAmyuniIdd
     InstallPrinter
     UninstallPrinter

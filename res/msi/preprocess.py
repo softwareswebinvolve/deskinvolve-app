@@ -253,6 +253,8 @@ def gen_pre_vars(args, dist_dir):
             f'{indent}<?define Description="{args.app_name} Installer" ?>\n',
             f'{indent}<?define ProductLower="{args.app_name.lower()}" ?>\n',
             f'{indent}<?define HasPrinter="{"no" if args.conn_type else "yes"}" ?>\n',
+            # Support runs as SYSTEM, so its folder must not be open to every user.
+            f'{indent}<?define FixedFolder="{"yes" if args.conn_type == "incoming" else "no"}" ?>\n',
             f'{indent}<?define RegisterLinks="{"no" if args.conn_type == "incoming" else "yes"}" ?>\n',
             f'{indent}<?define RegKeyRoot=".$(var.ProductLower)" ?>\n',
             f'{indent}<?define RegKeyInstall="$(var.RegKeyRoot)\\Install" ?>\n',

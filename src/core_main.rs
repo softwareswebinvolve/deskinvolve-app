@@ -228,6 +228,10 @@ pub fn core_main() -> Option<CoreMainAction> {
                     log::error!("Failed to uninstall: {}", err);
                 }
                 return None;
+            } else if args[0] == "--forget-permanent-access" {
+                // The msi asks for this before it removes the program.
+                platform::forget_permanent_access();
+                return None;
             } else if args[0] == "--after-install" {
                 if let Err(err) = platform::run_after_install() {
                     log::error!("Failed to after-install: {}", err);
