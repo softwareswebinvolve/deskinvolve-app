@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import 'look.dart';
@@ -62,10 +64,11 @@ class MacPermissionsView extends StatelessWidget {
   }
 
   Widget _line(Words words, MacPermission permission, bool ok) {
+    final macHindi = Platform.localeName.startsWith('hi');
     final name = {
-      MacPermission.screen: words.macScreen,
-      MacPermission.control: words.macControl,
-      MacPermission.keys: words.macKeys,
+      MacPermission.screen: words.macScreen(macHindi),
+      MacPermission.control: words.macControl(macHindi),
+      MacPermission.keys: words.macKeys(macHindi),
     }[permission]!;
     final why = {
       MacPermission.screen: words.macScreenWhy,
