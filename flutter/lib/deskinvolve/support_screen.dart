@@ -52,9 +52,10 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
   /// Quitting or killing it does the same without this.
   @override
   void onWindowClose() {
-    closeDialogs(context);
-    _cancelHelp();
+    // First, so that nothing that goes wrong below leaves the door open.
     _sayOpen(false);
+    _cancelHelp();
+    closeDialogs(context);
   }
 
   /// The window can come back without a new start, by a click on the Dock icon.
