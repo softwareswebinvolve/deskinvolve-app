@@ -177,6 +177,18 @@ lazy_static::lazy_static! {
 
 static CLICK_TIME: AtomicI64 = AtomicI64::new(0);
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+lazy_static::lazy_static! {
+    static ref WINDOW_SHOWN: hbb_common::tokio::sync::watch::Sender<bool> =
+        hbb_common::tokio::sync::watch::channel(false).0;
+}
+
+/// Called by Flutter once the connection window is on the screen. Sessions wait for this.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn window_shown() {
+    WINDOW_SHOWN.send_replace(true);
+}
+
 #[derive(Clone)]
 pub struct ConnectionManager<T: InvokeUiCM> {
     pub ui_handler: T,
@@ -821,6 +833,15 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
             read_jobs: Vec::new(),
         };
 
+        {
+            let tx = task_runner.tx.clone();
+            tokio::spawn(async move {
+                let mut shown = WINDOW_SHOWN.subscribe();
+                if shown.wait_for(|x| *x).await.is_ok() {
+                    tx.send(Data::ConnectionWindowShown).ok();
+                }
+            });
+        }
         while task_runner.running {
             task_runner.run().await;
         }

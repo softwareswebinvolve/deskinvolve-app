@@ -1124,17 +1124,15 @@ pub fn get_ipv6_punch_enabled() -> bool {
     )
 }
 
+/// Always off, and no setting can change that: it needs STUN servers of other companies.
 pub fn get_webrtc_enabled() -> bool {
-    config::option2bool(
-        keys::OPTION_ENABLE_WEBRTC,
-        &get_local_option(keys::OPTION_ENABLE_WEBRTC),
-    )
+    false
 }
 
 pub fn get_local_option(key: &str) -> String {
     let v = LocalConfig::get_option(key);
     // UDP and IPv6 hole punching stay on: direct connections are faster, and the relay is still
-    // the fallback. WebRTC stays off because it needs STUN servers of other companies.
+    // the fallback. WebRTC stays off, see `get_webrtc_enabled`.
     if key == keys::OPTION_ENABLE_WEBRTC && v.is_empty() {
         return "N".to_owned();
     }

@@ -3773,28 +3773,9 @@ impl LoginConfigHandler {
             .unwrap_or_default();
         }
         avatar = resolve_avatar_url(avatar);
-        // What the team member typed in; the customer sees it before pressing Accept.
-        let mut display_name = LocalConfig::get_option("staff-name").trim().to_owned();
-        if display_name.is_empty() {
-            display_name = get_builtin_option(keys::OPTION_DISPLAY_NAME);
-        }
-        if display_name.is_empty() {
-            display_name =
-                serde_json::from_str::<serde_json::Value>(&LocalConfig::get_option("user_info"))
-                    .map(|x| {
-                        x.get("display_name")
-                            .and_then(|x| x.as_str())
-                            .map(|x| x.trim())
-                            .filter(|x| !x.is_empty())
-                            .or_else(|| x.get("name").and_then(|x| x.as_str()))
-                            .map(|x| x.to_owned())
-                            .unwrap_or_default()
-                    })
-                    .unwrap_or_default();
-        }
-        if display_name.is_empty() {
-            display_name = crate::username();
-        }
+        // What the person typed in as their name; the other side sees it before pressing Accept.
+        // Without one, nothing is sent: never the name of this computer's user.
+        let display_name = LocalConfig::get_option("staff-name").trim().to_owned();
         let display_name = display_name
             .split_whitespace()
             .map(|word| {
@@ -4877,7 +4858,6 @@ pub trait Interface: Send + Clone + 'static + Sized {
 #[derive(Clone)]
 pub enum Data {
     Close,
-    RejectInsecureConnection,
     Login((String, String, String, bool)),
     Message(Message),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -4903,32 +4883,20 @@ pub enum Data {
     ElevateWithLogon(String, String),
     NewVoiceCall,
     CloseVoiceCall,
-    ContinueInsecureConnection,
     ResetDecoder(Option<usize>),
     RenameFile((i32, String, String, bool)),
     TakeScreenshot((i32, String)),
 }
 
-pub async fn confirm_insecure_connection(
-    interface: &impl Interface,
-    receiver: &mut UnboundedReceiver<Data>,
-) -> bool {
-    interface.msgbox(
-        "insecure-connection-nocancel-hasclose",
-        "Insecure Connection",
-        "conn-e2ee-unavailable-tip",
-        "",
-    );
-    while let Some(data) = receiver.recv().await {
-        match data {
-            Data::ContinueInsecureConnection => return true,
-            Data::RejectInsecureConnection => return false,
-            Data::Close => return false,
-            _ => {}
-        }
-    }
-    false
+/// Ends a connection that is not encrypted, or where the other side could not prove that it is
+/// the computer with this ID. There is deliberately no way to continue.
+pub fn refuse_insecure_connection(interface: &impl Interface) {
+    log::error!("Connection refused: it is not encrypted");
+    interface.msgbox("error", "Connection Error", NOT_ENCRYPTED, "");
 }
+
+pub const NOT_ENCRYPTED: &str =
+    "This connection could not be made private, so it was stopped. Please try again.";
 
 /// Keycode for key events.
 #[derive(Clone, Debug)]

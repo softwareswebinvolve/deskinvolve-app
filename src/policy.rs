@@ -10,6 +10,132 @@ use hbb_common::{
 pub const NOT_A_COMPUTER_ID: &str =
     "Please enter the ID shown in DeskInvolve Support on the other computer. It is a number.";
 
+pub const NAME_NOT_ALLOWED: &str =
+    "Please use your own name in DeskInvolve. Names that look like a company or this app are not accepted.";
+/// Longest name shown for a caller.
+const MAX_NAME: usize = 40;
+
+/// Set while the Support window is closed.
+pub const APP_CLOSED: &str = "app-closed";
+
+/// Whether anyone may connect to this computer now. Our screens tell people to close the app when
+/// a call feels wrong, so closing it has to end sessions and keep everyone out, also when the
+/// installed service runs on. Permanent access is the one exception, and the screens say so.
+pub fn reachable() -> bool {
+    use hbb_common::config::Config;
+    if config_is_on("stop-service") {
+        return false;
+    }
+    !config_is_on(APP_CLOSED) || Config::has_local_permanent_password()
+}
+
+/// The installed service starts with the computer, before anyone opened the window. Until the
+/// window says that it is open, nobody may connect.
+pub fn service_started(installed_service: bool) {
+    if installed_service {
+        hbb_common::config::Config::set_option(APP_CLOSED.to_owned(), "Y".to_owned());
+    }
+}
+
+fn config_is_on(option: &str) -> bool {
+    hbb_common::config::Config::get_option(option) == "Y"
+}
+
+/// Permissions of the controlled side that nothing can switch on in Support:
+/// * privacy mode and blocked input would take away the person's view of the session and the
+///   Disconnect button;
+/// * outside Windows, "audio" is the microphone.
+pub fn never_allowed(option: &str) -> bool {
+    use base::config::keys;
+    IS_SUPPORT
+        && (option == keys::OPTION_ENABLE_PRIVACY_MODE
+            || option == keys::OPTION_ENABLE_BLOCK_INPUT
+            || (option == keys::OPTION_ENABLE_AUDIO && !cfg!(windows)))
+}
+
+/// What a caller says about themselves, made safe to show: one line, no invisible or
+/// direction-changing characters, at most [`MAX_NAME`] letters. `None` when it pretends to be
+/// Webinvolve or this app, also with look-alike letters.
+pub fn caller_name(name: &str) -> Option<String> {
+    if pretends_to_be_us(name) {
+        return None;
+    }
+    let shown: String = name
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| !invisible(*c))
+        .collect();
+    let shown = shown.split(' ').filter(|x| !x.is_empty()).collect::<Vec<_>>();
+    Some(shown.join(" ").chars().take(MAX_NAME).collect())
+}
+
+/// A caller's own ID: nothing proves it, so it may at least not carry a message.
+pub fn plausible_id(id: &str) -> bool {
+    id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.@:/".contains(&b))
+        && !pretends_to_be_us(id)
+}
+
+/// Controls, zero-width and bidirectional characters, variation selectors, private use, tags.
+/// The joiners U+200C and U+200D go too: Indian names stay readable without them.
+fn invisible(c: char) -> bool {
+    c.is_control()
+        || matches!(c as u32,
+            0xAD | 0x34F | 0x61C | 0x115F..=0x1160 | 0x17B4..=0x17B5 | 0x180B..=0x180F
+            | 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x206F | 0x3164 | 0xE000..=0xF8FF
+            | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xFFF0..=0xFFFF | 0xE0000..=0x10FFFF)
+}
+
+fn pretends_to_be_us(name: &str) -> bool {
+    use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
+    // NFKD turns full-width, bold, circled and accented letters into plain ones.
+    let plain: String = name
+        .nfkd()
+        .flat_map(|c| c.to_lowercase())
+        .filter(|c| !invisible(*c))
+        .collect();
+    let latin: String = plain
+        .chars()
+        .filter(|c| !is_combining_mark(*c))
+        .map(look_alike)
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect::<String>()
+        .replace("vv", "w");
+    // Hindi spellings, without the signs people write differently.
+    let hindi: String = plain
+        .chars()
+        .filter(|c| c.is_alphabetic() && !is_combining_mark(*c))
+        .collect();
+    ["webinvolve", "deskinvolve", "rustdesk"].iter().any(|us| {
+        latin.contains(&us.chars().map(look_alike).collect::<String>())
+    }) || ["वबनवलव", "वबइनवलव", "डसकनवलव", "डसकइनवलव", "रसटडसक"]
+        .iter()
+        .any(|us| hindi.contains(us))
+}
+
+/// Letters and digits that look the same become one letter. Lower case only.
+fn look_alike(c: char) -> char {
+    match c {
+        '1' | 'l' | 'i' | '|' | '!' | 'ı' | 'і' | 'ӏ' | 'ι' | 'ɪ' | 'ł' | 'ǀ' | 'ⅼ' | 'ⅰ' => 'i',
+        '0' | 'о' | 'ο' | 'ᴏ' | 'օ' | 'ø' | 'ဝ' | '०' => 'o',
+        '3' | 'е' | 'ε' | 'є' | 'ᴇ' | 'ҽ' | 'ɛ' | 'ә' | 'ə' => 'e',
+        '5' | '$' | 'ѕ' | 'ꜱ' => 's',
+        '8' | 'ь' | 'в' | 'β' | 'ʙ' | 'б' | 'ƅ' => 'b',
+        '7' | 'т' | 'τ' | 'ᴛ' | '+' => 't',
+        '4' | '@' | 'а' | 'α' | 'ᴀ' => 'a',
+        'ѡ' | 'ԝ' | 'ω' | 'ᴡ' | 'ш' | 'ɯ' => 'w',
+        'п' | 'и' | 'η' | 'ɴ' | 'ո' | 'н' => 'n',
+        'ν' | 'ѵ' | 'ᴠ' | 'υ' => 'v',
+        'ԁ' | 'ᴅ' | 'đ' | 'ɗ' => 'd',
+        'к' | 'κ' | 'ᴋ' => 'k',
+        'г' | 'ʀ' => 'r',
+        'ս' | 'ᴜ' | 'μ' => 'u',
+        c => c,
+    }
+}
+
 /// Used by everything that registers, listens or installs a service.
 pub fn require_support(what: &str) -> ResultType<()> {
     if !IS_SUPPORT {
@@ -160,6 +286,79 @@ mod tests {
         ] {
             assert_eq!(link_computer_id(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn closing_the_app_keeps_everyone_out_except_with_permanent_access() {
+        use hbb_common::config::Config;
+        let set = |k: &str, v: &str| Config::set_option(k.to_owned(), v.to_owned());
+        Config::set_permanent_password("");
+        service_started(false);
+        assert!(reachable());
+        // After a restart of the computer, although the window was open before.
+        service_started(true);
+        assert!(!reachable());
+        if IS_SUPPORT {
+            assert!(Config::set_permanent_password(
+                &hbb_common::brand::generate_permanent_password()
+            ));
+            assert!(reachable());
+            set("stop-service", "Y");
+            assert!(!reachable());
+            set("stop-service", "");
+            Config::set_permanent_password("");
+        }
+        set(APP_CLOSED, "");
+    }
+
+    #[test]
+    fn callers_cannot_call_themselves_webinvolve() {
+        for bad in [
+            "Webinvolve",
+            "WEB INVOLVE support",
+            "w.e.b-i_n_v_o_l_v_e",
+            "Wеbinvоlvе",                 // Cyrillic е and о
+            "Web1nv0lve",
+            "VVebinvolve",
+            "Ｗｅｂｉｎｖｏｌｖｅ",
+            "𝐖𝐞𝐛𝐢𝐧𝐯𝐨𝐥𝐯𝐞",
+            "Wébïnvölve",
+            "Web\u{200B}involve",
+            "\u{202E}evlovnibeW\u{202C} Webinvolve",
+            "DeskInvolve",
+            "Desk lnvolve",
+            "RustDesk Admin",
+            "वेबिनवॉल्व",
+            "वेबइन्वॉल्व सपोर्ट",
+        ] {
+            assert_eq!(caller_name(bad), None, "{bad:?}");
+        }
+        for good in ["Asha", "Ravi Kumar", "कृष्णा देवी", "Иван", "O'Neil", "Webster", "山田"] {
+            assert_eq!(caller_name(good).as_deref(), Some(good));
+        }
+    }
+
+    #[test]
+    fn names_are_one_short_visible_line() {
+        assert_eq!(caller_name("  A\n\tsha\u{202E}x\u{0} ").as_deref(), Some("A shax"));
+        assert_eq!(caller_name("\u{200B}\u{FEFF}").as_deref(), Some(""));
+        assert_eq!(caller_name(&"x".repeat(500)).unwrap().len(), MAX_NAME);
+    }
+
+    #[test]
+    fn support_never_gives_up_view_input_or_microphone() {
+        use base::config::keys;
+        for option in [
+            keys::OPTION_ENABLE_PRIVACY_MODE,
+            keys::OPTION_ENABLE_BLOCK_INPUT,
+        ] {
+            assert_eq!(never_allowed(option), IS_SUPPORT, "{option}");
+        }
+        assert_eq!(
+            never_allowed(keys::OPTION_ENABLE_AUDIO),
+            IS_SUPPORT && !cfg!(windows)
+        );
+        assert!(!never_allowed(keys::OPTION_ENABLE_KEYBOARD));
     }
 
     #[test]

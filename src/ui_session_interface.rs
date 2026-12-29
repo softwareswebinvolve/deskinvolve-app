@@ -1427,13 +1427,9 @@ impl<T: InvokeUiSession> Session<T> {
         self.send(Data::Close);
     }
 
-    pub fn continue_insecure_connection(&self, continue_insecure: bool) {
-        let data = if continue_insecure {
-            Data::ContinueInsecureConnection
-        } else {
-            Data::RejectInsecureConnection
-        };
-        self.send(data);
+    /// Upstream's 32-bit screens call this. An insecure connection is never continued.
+    pub fn continue_insecure_connection(&self, _: bool) {
+        self.close();
     }
 
     fn try_auto_start_job_str(is_reconnected: bool, job_str: &str) -> Option<String> {
