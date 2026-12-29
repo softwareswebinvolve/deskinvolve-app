@@ -115,6 +115,9 @@ mod tests {
 
     #[tokio::test]
     async fn configured_passwords_are_skipped_only_for_the_selected_connection() {
+        if hbb_common::brand::IS_SUPPORT {
+            return; // the Support app opens no connections, see `policy::require_team`
+        }
         for conn_type in [
             ConnType::DEFAULT_CONN,
             ConnType::FILE_TRANSFER,
@@ -164,6 +167,9 @@ mod tests {
 
     #[tokio::test]
     async fn admin_terminal_waits_for_os_credentials_before_requesting_approval() {
+        if hbb_common::brand::IS_SUPPORT {
+            return; // the Support app opens no connections, see `policy::require_team`
+        }
         let session = Session::<FlutterHandler>::default();
         {
             let mut lc = session.lc.write().unwrap();
@@ -206,6 +212,9 @@ mod tests {
 
     #[test]
     fn request_approval_does_not_save_personal_ab_password() {
+        if hbb_common::brand::IS_SUPPORT {
+            return; // the Support app opens no connections, see `policy::require_team`
+        }
         for request_approval in [false, true] {
             let mut lc = client::LoginConfigHandler::default();
             lc.id = format!("request-approval-ab-password-test-{}", uuid::Uuid::new_v4());
@@ -230,6 +239,9 @@ mod tests {
 
     #[tokio::test]
     async fn request_approval_preserves_saved_password() {
+        if hbb_common::brand::IS_SUPPORT {
+            return; // the Support app opens no connections, see `policy::require_team`
+        }
         let (mut stream, mut peer) = connection().await;
         let id = format!("skip-saved-password-test-{}", uuid::Uuid::new_v4());
         let mut config = PeerConfig::default();

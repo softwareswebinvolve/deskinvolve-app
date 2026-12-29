@@ -110,6 +110,7 @@ class _InstallPageBodyState extends State<_InstallPageBody>
   void initState() {
     windowManager.addListener(this);
     super.initState();
+    watchHoldUps();
     if (printer.value) {
       _loadPrinterStatus();
     }
@@ -299,6 +300,9 @@ class _InstallPageBodyState extends State<_InstallPageBody>
   }
 
   Future<void> install() async {
+    if (!btnEnabled.value) return;
+    // In Support, a caller must not install it.
+    if (bind.isIncomingOnly() && !await pressedHere()) return;
     if (!btnEnabled.value) return;
     final installPath = controller.text;
     do_install() {

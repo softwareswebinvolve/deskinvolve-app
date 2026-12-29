@@ -25,7 +25,9 @@ class AcceptView extends StatefulWidget {
 
   /// Not when the bar is above it.
   final bool showLogo;
-  final VoidCallback onAccept;
+
+  /// False when it did not count, for example because a caller made the click.
+  final Future<bool> Function() onAccept;
   final VoidCallback onReject;
 
   @override
@@ -34,6 +36,26 @@ class AcceptView extends StatefulWidget {
 
 class _AcceptViewState extends State<AcceptView> {
   final _keys = FocusNode();
+  bool _checking = false;
+  bool _again = false;
+
+  Future<void> _accept() async {
+    setState(() {
+      _checking = true;
+      _again = false;
+    });
+    var accepted = false;
+    try {
+      accepted = await widget.onAccept();
+    } finally {
+      if (mounted) {
+        setState(() {
+          _checking = false;
+          _again = !accepted;
+        });
+      }
+    }
+  }
 
   @override
   void initState() {
@@ -120,6 +142,15 @@ class _AcceptViewState extends State<AcceptView> {
                   ),
                 ),
               ),
+              if (_again)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(
+                    words.acceptAgain,
+                    key: const Key('accept-again'),
+                    style: Look.body.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                ),
               Row(
                 children: [
                   Expanded(
@@ -138,7 +169,7 @@ class _AcceptViewState extends State<AcceptView> {
                           const EdgeInsets.symmetric(vertical: 14),
                         ),
                       ),
-                      onPressed: widget.onAccept,
+                      onPressed: _checking ? null : _accept,
                       child: Text(words.accept, maxLines: 1),
                     ),
                   ),
@@ -180,6 +211,7 @@ class ConnectedBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final words = Words.of(context);
+    final line = Look.small.copyWith(height: 1.25);
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onPanStart: (_) => onDrag(),
@@ -220,12 +252,26 @@ class ConnectedBar extends StatelessWidget {
               Row(
                 children: [
                   Expanded(
-                    child: Text(
-                      words.notChecked(names),
-                      key: const Key('names'),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Look.small,
+                    // Two lines, so that a long name never pushes the warning out.
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          names.isEmpty ? words.noName : names,
+                          key: const Key('names'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: line.copyWith(color: Look.text),
+                        ),
+                        if (names.isNotEmpty)
+                          Text(
+                            words.nameNotChecked,
+                            key: const Key('not-checked'),
+                            maxLines: 1,
+                            style: line,
+                          ),
+                      ],
                     ),
                   ),
                   const SizedBox(width: 8),

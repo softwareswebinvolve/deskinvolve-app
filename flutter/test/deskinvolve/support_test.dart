@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hbb/deskinvolve/app.dart';
 import 'package:flutter_hbb/deskinvolve/support_screen.dart';
 import 'package:flutter_hbb/deskinvolve/support_view.dart';
@@ -14,7 +17,11 @@ void main() {
   setUpAll(loadFonts);
 
   final calls = <String>[];
-  setUp(calls.clear);
+  Future<bool> Function() here = () async => true;
+  setUp(() {
+    calls.clear();
+    here = () async => true;
+  });
 
   SupportHomeView home({
     String id = '123456789',
@@ -23,6 +30,7 @@ void main() {
     Reach reach = Reach.ready,
     bool hindi = false,
     bool permanentOn = false,
+    bool updateReady = false,
   }) =>
       SupportHomeView(
         id: id,
@@ -31,7 +39,8 @@ void main() {
         reach: reach,
         hindi: hindi,
         permanentOn: permanentOn,
-        updateReady: false,
+        updateReady: updateReady,
+        pressedHere: () => here(),
         onHelp: (name) => calls.add('help:$name'),
         onCancelHelp: () => calls.add('cancel'),
         onNewPassword: () => calls.add('new'),
@@ -224,6 +233,7 @@ void main() {
           isOn: isOn,
           needsInstall: needsInstall,
           onMac: onMac,
+          pressedHere: () => here(),
           makePassword: () async {
             calls.add('make');
             return made;
@@ -282,5 +292,128 @@ void main() {
       expect(find.text('Install'), findsNothing);
       expect(find.textContaining('onto Applications'), findsOneWidget);
     });
+
+    testWidgets('a caller cannot switch it on, install or copy, only off', (
+      tester,
+    ) async {
+      var answer = Completer<bool>();
+      here = () => answer.future;
+      await show(tester, view(), padded: true);
+      final make = find.byKey(const Key('permanent-make'));
+      await tester.tap(make);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(calls, isEmpty);
+      answer.complete(false);
+      await tester.pumpAndSettle();
+      expect(calls, isEmpty);
+      expect(find.text(Words.english.failed), findsNothing);
+
+      // The person presses again.
+      here = () async => true;
+      await tester.tap(make);
+      await tester.pumpAndSettle();
+      expect(calls, ['make']);
+      here = () async => false;
+      await tester.tap(find.byKey(const Key('permanent-copy')));
+      await tester.pumpAndSettle();
+      expect(calls, ['make']);
+      expect(find.text('Copied'), findsNothing);
+
+      calls.clear();
+      await tester.pumpWidget(const SizedBox());
+      await show(tester, view(needsInstall: true), padded: true);
+      await tester.tap(find.byKey(const Key('install')));
+      await tester.pumpAndSettle();
+      expect(calls, isEmpty);
+
+      // Off never asks, so nothing can hold it up.
+      here = () => throw 'asked';
+      await tester.pumpWidget(const SizedBox());
+      await show(tester, view(isOn: true), padded: true);
+      await tester.tap(find.byKey(const Key('permanent-off')));
+      expect(calls, ['off']);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(Words.english.close));
+      expect(calls, ['off', 'close']);
+    });
+  });
+
+  testWidgets('sensitive buttons wait for the answer, by click and by key', (
+    tester,
+  ) async {
+    final buttons = {
+      'get-help': (home(), 'help:'),
+      'new-password': (home(), 'new'),
+      'copy': (home(), 'copy:'),
+      'turn-on': (home(reach: Reach.paused), 'fix'),
+      'allow': (home(reach: Reach.needsPermission), 'fix'),
+      'update': (home(updateReady: true), 'update'),
+    };
+    for (final entry in buttons.entries) {
+      final (screen, action) = entry.value;
+      for (final byKey in [false, true]) {
+        calls.clear();
+        await tester.pumpWidget(const SizedBox());
+        await show(tester, screen, size: supportSize);
+        final button = find.byKey(Key(entry.key));
+        Future<void> press() async {
+          if (byKey) {
+            // As a person does it: Tab until the button has the focus, then Enter.
+            bool reached() {
+              var found = false;
+              final element = tester.element(button);
+              FocusManager.instance.primaryFocus?.context
+                  ?.visitAncestorElements((parent) {
+                found = parent == element;
+                return !found;
+              });
+              return found;
+            }
+
+            for (var i = 0; i < 30 && !reached(); i++) {
+              await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+              await tester.pump();
+            }
+            expect(reached(), isTrue, reason: entry.key);
+            await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+          } else {
+            await tester.tap(button);
+          }
+          await tester.pump();
+        }
+
+        // Late, and then it was a caller.
+        final late = Completer<bool>();
+        var asked = 0;
+        here = () {
+          asked++;
+          return late.future;
+        };
+        await press();
+        await tester.pump(const Duration(seconds: 1));
+        expect(asked, 1, reason: '${entry.key} $byKey');
+        expect(calls, isEmpty);
+        // Pressing on meanwhile asks nothing more and does nothing.
+        await press();
+        expect(asked, 1);
+        late.complete(false);
+        await tester.pump();
+        expect(calls, isEmpty);
+
+        here = () async => true;
+        await press();
+        await tester.pump();
+        expect(calls, hasLength(1));
+        expect(calls.single, startsWith(action));
+        await tester.pump(const Duration(seconds: 3));
+      }
+    }
+  });
+
+  testWidgets('cancelling a help request never asks', (tester) async {
+    here = () => throw 'asked';
+    await show(tester, home(help: Help.waiting));
+    await tester.tap(find.text(Words.english.cancel));
+    expect(calls, ['cancel']);
   });
 }

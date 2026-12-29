@@ -45,6 +45,7 @@ import 'input_model.dart';
 import 'platform_model.dart';
 import 'package:flutter_hbb/utils/scale.dart';
 
+import 'package:flutter_hbb/deskinvolve/picture.dart';
 import 'package:flutter_hbb/generated_bridge.dart'
     if (dart.library.html) 'package:flutter_hbb/web/bridge.dart';
 import 'package:flutter_hbb/native/custom_cursor.dart'
@@ -132,6 +133,7 @@ class FfiModel with ChangeNotifier {
   RxBool waitForImageDialogShow = true.obs;
   Timer? waitForImageTimer;
   RxBool waitForFirstImage = true.obs;
+  late final picture = PictureGuard(() => parent.target?.forgetPicture());
   bool isRefreshing = false;
 
   Timer? timerScreenshot;
@@ -339,7 +341,10 @@ class FfiModel with ChangeNotifier {
         handleToast(evt, sessionId, peerId);
       } else if (name == 'set_multiple_windows_session') {
         handleMultipleWindowsSession(evt, sessionId, peerId);
+      } else if (name == 'session_over') {
+        picture.sessionOver();
       } else if (name == 'peer_info') {
+        picture.connected();
         handlePeerInfo(evt, peerId, false);
       } else if (name == 'sync_peer_info') {
         handleSyncPeerInfo(evt, sessionId, peerId);
@@ -1117,6 +1122,7 @@ class FfiModel with ChangeNotifier {
     // Disable relative mouse mode before reconnecting to ensure cursor is released.
     parent.target?.inputModel.setRelativeMouseMode(false);
     _cancelPendingMonitorRestore();
+    picture.sessionOver();
     bind.sessionReconnect(sessionId: sessionId, forceRelay: forceRelay);
     clearPermissions();
     dialogManager.dismissAll();
@@ -2062,6 +2068,13 @@ class ImageModel with ChangeNotifier {
   void disposeImage() {
     _image?.dispose();
     _image = null;
+  }
+
+  /// As [disposeImage], for a picture that is still on the screen.
+  void forget() {
+    if (_image == null) return;
+    disposeImage();
+    notifyListeners();
   }
 }
 
@@ -4300,7 +4313,7 @@ class FFI {
             return;
           }
           final rgba = platformFFI.getRgba(sessionId, display, sz);
-          if (rgba != null) {
+          if (rgba != null && ffiModel.picture.newFrame()) {
             onEvent2UIRgba();
             await imageModel.onRgba(display, rgba);
           } else {
@@ -4318,6 +4331,7 @@ class FFI {
             debugPrint('the gpuTexture is not supported.');
             return;
           }
+          if (!ffiModel.picture.newFrame()) return;
           textureModel.setTextureType(display: display, gpuTexture: gpuTexture);
           onEvent2UIRgba();
         }
@@ -4325,6 +4339,12 @@ class FFI {
     });
     // every instance will bind a stream
     this.id = id;
+  }
+
+  /// See [PictureGuard].
+  void forgetPicture() {
+    textureModel.hideAll();
+    imageModel.forget();
   }
 
   Future<void> onEvent2UIRgba() async {

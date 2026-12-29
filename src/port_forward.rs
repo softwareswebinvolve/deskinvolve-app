@@ -740,6 +740,9 @@ mod login_tests {
 
     #[test]
     fn mappings_logging_in_at_once_each_carry_their_own_target() {
+        if hbb_common::brand::IS_SUPPORT {
+            return; // the Support app opens no connections, see `policy::require_team`
+        }
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -761,6 +764,9 @@ mod login_tests {
 
     #[test]
     fn a_mapping_answers_the_prompt_with_its_own_challenge() {
+        if hbb_common::brand::IS_SUPPORT {
+            return; // the Support app opens no connections, see `policy::require_team`
+        }
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -782,6 +788,9 @@ mod login_tests {
 
     #[test]
     fn a_probing_login_asks_for_the_tunnel() {
+        if hbb_common::brand::IS_SUPPORT {
+            return; // the Support app opens no connections, see `policy::require_team`
+        }
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

@@ -1015,6 +1015,14 @@ pub fn main_get_error() -> String {
 }
 
 pub fn main_set_option(key: String, value: String) -> hbb_common::anyhow::Result<()> {
+    // Turning it off is never held up.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if key == "stop-service"
+        && value != "Y"
+        && !crate::ui_interface::person_pressed("turn on")
+    {
+        return Ok(());
+    }
     if key == "2fa"
         || key == keys::OPTION_ENABLE_TRUSTED_DEVICES
         || key == keys::OPTION_TRUSTED_DEVICE_EXPIRATION
@@ -2214,6 +2222,10 @@ pub fn main_start_service() {
 }
 
 pub fn main_update_temporary_password() {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if !crate::ui_interface::person_pressed("new one-time password") {
+        return;
+    }
     update_temporary_password();
 }
 
@@ -2403,6 +2415,10 @@ pub fn main_is_installed_lower_version() -> SyncReturn<bool> {
 }
 
 pub fn main_is_installed_daemon(prompt: bool) -> SyncReturn<bool> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if prompt && !crate::ui_interface::person_pressed("install the service") {
+        return SyncReturn(is_installed_daemon(false));
+    }
     SyncReturn(is_installed_daemon(prompt))
 }
 
@@ -2427,6 +2443,10 @@ pub fn main_set_share_rdp(enable: bool) {
 }
 
 pub fn main_goto_install() -> SyncReturn<bool> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if !crate::ui_interface::person_pressed("install") {
+        return SyncReturn(false);
+    }
     goto_install();
     SyncReturn(true)
 }
@@ -2817,8 +2837,27 @@ fn deskinvolve_common(key: &str) -> String {
         // Makes a new random password, stores it and returns it this one time. It is never
         // logged and never sent anywhere. Empty when it could not be stored.
         "new-permanent-password" if brand::IS_SUPPORT => {
-            crate::ipc::new_permanent_password().unwrap_or_default()
+            if crate::ui_interface::person_pressed("new permanent password") {
+                crate::ipc::new_permanent_password().unwrap_or_default()
+            } else {
+                String::new()
+            }
         }
+        // See `own_click.dart`.
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        "click-ask:window" => crate::ui_interface::ask_click_time()
+            .map_or_else(|| "nobody".to_owned(), |number| number.to_string()),
+        #[cfg(not(any(target_os = "ios")))]
+        key if key.starts_with("click-ask:") => key["click-ask:".len()..]
+            .parse()
+            .ok()
+            .and_then(crate::ui_cm_interface::ask_click_time)
+            .map_or_else(String::new, |number| number.to_string()),
+        key if key.starts_with("click-answer:") => key["click-answer:".len()..]
+            .parse()
+            .ok()
+            .and_then(crate::ui_cm_interface::click_time_answer)
+            .map_or_else(String::new, |time| time.to_string()),
         _ => match key.strip_prefix("name-allowed:") {
             Some(name) => crate::policy::caller_name(name)
                 .map_or(false, |name| !name.is_empty())

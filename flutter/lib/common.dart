@@ -2776,28 +2776,6 @@ Future<void> updateSystemWindowTheme() async {
 /// [AVFoundation] crate has compile error.
 const kMacOSPermChannel = MethodChannel("org.rustdesk.rustdesk/host");
 
-enum PermissionAuthorizeType {
-  undetermined,
-  authorized,
-  denied, // and restricted
-}
-
-Future<PermissionAuthorizeType> osxCanRecordAudio() async {
-  int res = await kMacOSPermChannel.invokeMethod("canRecordAudio");
-  print(res);
-  if (res > 0) {
-    return PermissionAuthorizeType.authorized;
-  } else if (res == 0) {
-    return PermissionAuthorizeType.undetermined;
-  } else {
-    return PermissionAuthorizeType.denied;
-  }
-}
-
-Future<bool> osxRequestAudio() async {
-  return await kMacOSPermChannel.invokeMethod("requestRecordAudio");
-}
-
 Widget futureBuilder(
     {required Future? future, required Widget Function(dynamic data) hasData}) {
   return FutureBuilder(
@@ -3948,7 +3926,8 @@ String mouseButtonsToPeer(int buttons) {
   }
 }
 
-/// Build an avatar widget from an avatar URL or data URI string.
+/// Build an avatar widget from a data URI string. Only for the own account: never pass it
+/// anything the other side sent.
 /// Returns [fallback] if avatar is empty or cannot be decoded.
 /// [borderRadius] defaults to [size]/2 (circle).
 Widget? buildAvatarWidget({
@@ -3968,9 +3947,8 @@ Widget? buildAvatarWidget({
         imageProvider = MemoryImage(base64Decode(trimmed.substring(comma + 1)));
       } catch (_) {}
     }
-  } else if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-    imageProvider = NetworkImage(trimmed);
   }
+  // Never from an address: showing a picture must not contact anyone.
 
   if (imageProvider == null) return fallback;
 

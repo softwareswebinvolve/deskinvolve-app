@@ -35,6 +35,7 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
   void initState() {
     super.initState();
     windowManager.addListener(this);
+    watchHoldUps();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) => _read());
     _sayOpen(true);
     _read();
@@ -52,9 +53,10 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
   /// Quitting or killing it does the same without this.
   @override
   void onWindowClose() {
-    closeDialogs(context);
-    _cancelHelp();
+    // First, so that nothing that goes wrong below leaves the door open.
     _sayOpen(false);
+    _cancelHelp();
+    closeDialogs(context);
   }
 
   /// The window can come back without a new start, by a click on the Dock icon.
@@ -152,6 +154,7 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
         isOn: _permanentOn,
         needsInstall: !installed ||
             (isMacOS && !bind.mainIsInstalledDaemon(prompt: false)),
+        pressedHere: pressedHere,
         makePassword: () => bind.mainGetCommon(key: 'new-permanent-password'),
         turnOff: () => bind.mainSetPermanentPasswordWithResult(password: ''),
         onInstall: () {
@@ -184,6 +187,7 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
               id: RegExp(r'^[0-9]+$').hasMatch(id) ? id : '',
               // While someone is connected it is hidden, and changed afterwards.
               password: password == '-' || _sessions > 0 ? '' : password,
+              pressedHere: pressedHere,
               help: _help,
               reach: _reach,
               hindi: words.hindi,

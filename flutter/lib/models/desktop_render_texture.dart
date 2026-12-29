@@ -128,6 +128,9 @@ class _Control {
     textureID.value = _isGpuTexture ? gpuTextureId : rgbaTextureId;
   }
 
+  /// Shows nothing until the next [setTextureType], which comes with a new frame.
+  hide() => textureID.value = -1;
+
   setRgbaTextureId(int id) {
     _rgbaTextureId = id;
     textureID.value = _isGpuTexture ? gpuTextureId : rgbaTextureId;
@@ -173,6 +176,12 @@ class TextureModel {
   setGpuTextureId({required int display, required int id}) {
     ensureControl(display);
     _control[display]?.setGpuTextureId(id);
+  }
+
+  void hideAll() {
+    for (final control in _control.values) {
+      control.hide();
+    }
   }
 
   RxInt getTextureId(int display) {

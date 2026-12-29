@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_hbb/deskinvolve/window.dart';
 import 'package:flutter_hbb/deskinvolve/connection_view.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,12 +14,20 @@ void main() {
   final calls = <String>[];
   setUp(calls.clear);
 
-  Widget accept({String name = 'Ravi Kumar', String kind = 'screen'}) =>
+  Widget accept({
+    String name = 'Ravi Kumar',
+    String kind = 'screen',
+    Future<bool> Function()? onAccept,
+  }) =>
       AcceptView(
         name: name,
         id: '987654321',
         kind: kind,
-        onAccept: () => calls.add('accept'),
+        onAccept: onAccept ??
+            () async {
+              calls.add('accept');
+              return true;
+            },
         onReject: () => calls.add('reject'),
       );
 
@@ -46,6 +57,41 @@ void main() {
     await tester.tap(find.byKey(const Key('reject')));
     await tester.tap(find.byKey(const Key('accept')));
     expect(calls, ['reject', 'accept']);
+  });
+
+  testWidgets('an Accept that did not count can be pressed again',
+      (tester) async {
+    for (final hindi in [false, true]) {
+      calls.clear();
+      var answer = Completer<bool>();
+      await show(
+        tester,
+        accept(onAccept: () => answer.future),
+        size: question,
+        hindi: hindi,
+      );
+      final button = find.byKey(const Key('accept'));
+      final again = find.byKey(const Key('accept-again'));
+      bool usable() => tester.widget<ElevatedButton>(button).enabled;
+      await tester.tap(button);
+      await tester.pump();
+      expect(usable(), isFalse);
+      // Reject is never held up.
+      await tester.tap(find.byKey(const Key('reject')));
+      expect(calls, ['reject']);
+
+      answer.complete(false);
+      await tester.pump();
+      expect(again, findsOneWidget);
+      expect(usable(), isTrue);
+      await shot(tester, 'support-accept-again${hindi ? '-hindi' : ''}');
+
+      answer = Completer<bool>()..complete(true);
+      await tester.tap(button);
+      await tester.pump();
+      expect(again, findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    }
   });
 
   testWidgets('both answers are visible with a very long name', (tester) async {
@@ -100,9 +146,38 @@ void main() {
 
   testWidgets('the name is never presented as proven', (tester) async {
     await show(tester, bar(), size: barSize);
-    expect(find.text('Ravi Kumar (not checked)'), findsOneWidget);
+    expect(find.text('Ravi Kumar'), findsOneWidget);
+    expect(find.text('Name not checked'), findsOneWidget);
     await show(tester, bar(names: ''), size: barSize);
     expect(find.text('No name given'), findsOneWidget);
+  });
+
+  testWidgets('a long name never cuts "not checked"', (tester) async {
+    for (final hindi in [false, true]) {
+      for (final name in [
+        'IndowsestNameWithoutAnySpaceAtAll',
+        'रवि कुमार शर्मा ' * 10,
+      ]) {
+        await show(tester, bar(names: name), size: barSize, hindi: hindi);
+        expect(tester.takeException(), isNull);
+        final warning = find.byKey(const Key('not-checked'));
+        final text = tester.renderObject<RenderParagraph>(
+          find.descendant(of: warning, matching: find.byType(RichText)),
+        );
+        expect(text.didExceedMaxLines, isFalse);
+        expect(
+          text.getMaxIntrinsicWidth(double.infinity),
+          lessThanOrEqualTo(text.size.width),
+        );
+        final bounds = tester.getRect(find.byType(ConnectedBar));
+        expect(bounds.contains(tester.getRect(warning).topLeft), isTrue);
+        expect(bounds.contains(tester.getRect(warning).bottomRight), isTrue);
+        await shot(
+          tester,
+          'support-connected-bar-long${hindi ? '-hindi' : ''}',
+        );
+      }
+    }
   });
 
   test('the bar cannot be left outside the screens', () {

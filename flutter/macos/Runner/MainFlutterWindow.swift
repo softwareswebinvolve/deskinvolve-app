@@ -216,25 +216,6 @@ class MainFlutterWindow: NSWindow {
                 case "terminate":
                     NSApplication.shared.terminate(self)
                     result(nil)
-                case "canRecordAudio":
-                    switch AVCaptureDevice.authorizationStatus(for: .audio) {
-                    case .authorized:
-                        result(1)
-                        break
-                    case .notDetermined:
-                        result(0)
-                        break
-                    default:
-                        result(-1)
-                        break
-                    }
-                case "requestRecordAudio":
-                    AVCaptureDevice.requestAccess(for: .audio, completionHandler: { granted in
-                        DispatchQueue.main.async {
-                            result(granted)
-                        }
-                    })
-                    break
                 case "bumpMouse":
                     var dx = 0
                     var dy = 0

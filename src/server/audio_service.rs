@@ -24,10 +24,6 @@ pub const NAME: &'static str = "audio";
 pub const AUDIO_DATA_SIZE_U8: usize = 960 * 4; // 10ms in 48000 stereo
 static RESTARTING: AtomicBool = AtomicBool::new(false);
 
-lazy_static::lazy_static! {
-    static ref VOICE_CALL_INPUT_DEVICE: Arc::<Mutex::<Option<String>>> = Default::default();
-}
-
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 pub fn new() -> GenericService {
     let svc = EmptyExtraFieldService::new(NAME.to_owned(), true);
@@ -42,31 +38,22 @@ pub fn new() -> GenericService {
     svc.sp
 }
 
+// DeskInvolve never uses a microphone: there are no voice calls, and a recording device cannot be
+// chosen by a setting or by the other side. What is sent is the computer's own sound, on Windows.
+
 #[inline]
 pub fn get_voice_call_input_device() -> Option<String> {
-    VOICE_CALL_INPUT_DEVICE.lock().unwrap().clone()
+    None
 }
 
 #[inline]
-pub fn set_voice_call_input_device(device: Option<String>, set_if_present: bool) {
-    if !set_if_present && VOICE_CALL_INPUT_DEVICE.lock().unwrap().is_some() {
-        return;
-    }
+pub fn set_voice_call_input_device(_device: Option<String>, _set_if_present: bool) {}
 
-    if *VOICE_CALL_INPUT_DEVICE.lock().unwrap() == device {
-        return;
-    }
-    *VOICE_CALL_INPUT_DEVICE.lock().unwrap() = device;
-    restart();
-}
-
+/// The recording device to use: always none, whatever `audio-input` in the settings says.
 #[inline]
+#[cfg(any(target_os = "linux", target_os = "android", test))]
 fn get_audio_input() -> String {
-    VOICE_CALL_INPUT_DEVICE
-        .lock()
-        .unwrap()
-        .clone()
-        .unwrap_or(Config::get_option("audio-input"))
+    String::new()
 }
 
 pub fn restart() {
@@ -377,12 +364,8 @@ mod cpal_impl {
 
     #[cfg(feature = "screencapturekit")]
     fn get_device() -> ResultType<(Device, SupportedStreamConfig)> {
-        let audio_input = super::get_audio_input();
-        if !audio_input.is_empty() {
-            return get_audio_input(&audio_input);
-        }
         if !is_screen_capture_kit_available() {
-            return get_audio_input("");
+            bail!("This computer's own sound cannot be captured");
         }
         let device = HOST_SCREEN_CAPTURE_KIT
             .as_ref()?
@@ -398,17 +381,10 @@ mod cpal_impl {
 
     #[cfg(windows)]
     fn get_device() -> ResultType<(Device, SupportedStreamConfig)> {
-        let audio_input = super::get_audio_input();
-        if !audio_input.is_empty() {
-            return get_audio_input(&audio_input);
-        }
         // The pinned CPAL uses event-driven WASAPI loopback here. Windows versions
         // before Windows 10 1703 do not signal capture events, so system audio does
         // not work on Win7. #16095 kept the same CPAL revision and loopback path;
         // this limitation predates that PR.
-        // Ordinary microphone input is supported on Win7 and uses the branch above.
-        // #16095 added its callback-to-encoder wake dependency; see CapturePcmSender::wake
-        // for the new scheduling risk, whose audible impact on Win7 is unmeasured.
         // https://learn.microsoft.com/en-us/windows/win32/coreaudio/loopback-recording
         // https://learn.microsoft.com/en-us/windows/win32/coreaudio/capturesharedeventdriven
         let device = HOST
@@ -428,47 +404,7 @@ mod cpal_impl {
 
     #[cfg(not(any(windows, feature = "screencapturekit")))]
     fn get_device() -> ResultType<(Device, SupportedStreamConfig)> {
-        let audio_input = super::get_audio_input();
-        get_audio_input(&audio_input)
-    }
-
-    fn get_audio_input(audio_input: &str) -> ResultType<(Device, SupportedStreamConfig)> {
-        let mut device = None;
-        #[cfg(feature = "screencapturekit")]
-        if !audio_input.is_empty() && is_screen_capture_kit_available() {
-            for d in HOST_SCREEN_CAPTURE_KIT
-                .as_ref()?
-                .devices()
-                .with_context(|| "Failed to get audio devices")?
-            {
-                if d.name().unwrap_or("".to_owned()) == audio_input {
-                    device = Some(d);
-                    break;
-                }
-            }
-        }
-        if device.is_none() && !audio_input.is_empty() {
-            for d in HOST
-                .input_devices()
-                .with_context(|| "Failed to get audio devices")?
-            {
-                if d.name().unwrap_or("".to_owned()) == audio_input {
-                    device = Some(d);
-                    break;
-                }
-            }
-        }
-        let device = device.unwrap_or(
-            HOST.default_input_device()
-                .with_context(|| "Failed to get default input device for loopback")?,
-        );
-        log::info!("Input device: {}", device.name().unwrap_or("".to_owned()));
-        let format = device
-            .default_input_config()
-            .map_err(|e| anyhow!(e))
-            .with_context(|| "Failed to get default input format")?;
-        log::info!("Default input format: {:?}", format);
-        Ok((device, format))
+        bail!("This computer's own sound cannot be captured")
     }
 
     fn play(sp: &GenericService) -> ResultType<ActiveCaptureStream> {
@@ -704,5 +640,31 @@ fn send_f32(data: &[f32], encoder: &mut AudioEncoder, sp: &GenericService) {
             sp.send(msg_out);
         }
         Err(error) => log::warn!("Failed to encode audio frame: {error:?}"),
+    }
+}
+
+#[cfg(test)]
+mod microphone_tests {
+    use super::*;
+
+    #[test]
+    fn no_setting_and_no_caller_can_choose_a_microphone() {
+        let before = Config::get_option("audio-input");
+        Config::set_option("audio-input".to_owned(), "Microphone".to_owned());
+        set_voice_call_input_device(Some("Microphone".to_owned()), true);
+        assert_eq!(get_audio_input(), "");
+        assert_eq!(get_voice_call_input_device(), None);
+        Config::set_option("audio-input".to_owned(), before);
+    }
+
+    #[test]
+    fn nothing_here_opens_a_recording_device() {
+        let source = include_str!("audio_service.rs");
+        for (opens, what) in [
+            (concat!("input_", "devices()"), "a chosen microphone"),
+            (concat!("HOST.default_", "input_device"), "the usual microphone"),
+        ] {
+            assert!(!source.contains(opens), "{what}");
+        }
     }
 }

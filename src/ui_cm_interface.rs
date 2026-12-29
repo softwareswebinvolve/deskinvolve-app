@@ -175,7 +175,37 @@ lazy_static::lazy_static! {
     static ref CLIENTS: RwLock<HashMap<i32, Client>> = Default::default();
 }
 
-static CLICK_TIME: AtomicI64 = AtomicI64::new(0);
+/// The latest question about a caller's last click, and its answer once that has come.
+#[derive(Default)]
+struct ClickQuestion {
+    number: i64,
+    /// Who was asked: this connection, or in the main window our own server process.
+    asked: Option<i32>,
+    answer: Option<i64>,
+}
+
+impl ClickQuestion {
+    fn ask(&mut self, whom: Option<i32>) -> i64 {
+        self.number += 1;
+        self.asked = whom;
+        self.answer = None;
+        self.number
+    }
+
+    fn answered(&mut self, from: Option<i32>, number: i64, time: i64) {
+        if number == self.number && from == self.asked {
+            self.answer = Some(time);
+        }
+    }
+
+    fn answer(&self, number: i64) -> Option<i64> {
+        self.answer.filter(|_| number == self.number)
+    }
+}
+
+lazy_static::lazy_static! {
+    static ref CLICK_QUESTION: std::sync::Mutex<ClickQuestion> = Default::default();
+}
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 lazy_static::lazy_static! {
@@ -367,14 +397,41 @@ impl<T: InvokeUiCM> ConnectionManager<T> {
 #[inline]
 #[cfg(not(any(target_os = "ios")))]
 pub fn check_click_time(id: i32) {
-    if let Some(client) = CLIENTS.read().unwrap().get(&id) {
-        allow_err!(client.tx.send(Data::ClickTime(0)));
-    };
+    ask_click_time(id);
 }
 
+/// Asks when a caller last clicked. The number belongs to this question only; `None` when that
+/// connection is gone.
+#[cfg(not(any(target_os = "ios")))]
+pub fn ask_click_time(id: i32) -> Option<i64> {
+    let clients = CLIENTS.read().unwrap();
+    let client = clients.get(&id)?;
+    let number = new_click_question(Some(id));
+    client.tx.send(Data::ClickTime(number, 0)).ok()?;
+    Some(number)
+}
+
+pub fn new_click_question(whom: Option<i32>) -> i64 {
+    CLICK_QUESTION.lock().unwrap().ask(whom)
+}
+
+pub fn click_time_answered(from: Option<i32>, number: i64, time: i64) {
+    CLICK_QUESTION.lock().unwrap().answered(from, number, time);
+}
+
+/// The answer to exactly this question, once it is there.
+pub fn click_time_answer(number: i64) -> Option<i64> {
+    CLICK_QUESTION.lock().unwrap().answer(number)
+}
+
+/// Without an answer the caller counts as having clicked just now.
 #[inline]
 pub fn get_click_time() -> i64 {
-    CLICK_TIME.load(Ordering::SeqCst)
+    CLICK_QUESTION
+        .lock()
+        .unwrap()
+        .answer
+        .unwrap_or_else(hbb_common::get_time)
 }
 
 #[inline]
@@ -584,8 +641,8 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                                     #[cfg(windows)]
                                     cm_inner_send(_id, data);
                                 }
-                                Data::ClickTime(ms) => {
-                                    CLICK_TIME.store(ms, Ordering::SeqCst);
+                                Data::ClickTime(question, ms) => {
+                                    click_time_answered(Some(self.conn_id), question, ms);
                                 }
                                 Data::ChatMessage { text } => {
                                     self.cm.new_message(self.conn_id, text);
@@ -1865,6 +1922,31 @@ mod tests {
     use base::message_proto::{FileDirectory, Message};
     use hbb_common::tokio::{runtime::Runtime, sync::mpsc::unbounded_channel};
     use std::fs;
+
+    #[test]
+    fn only_the_answer_to_this_very_question_counts() {
+        let mut clicks = ClickQuestion::default();
+        let first = clicks.ask(Some(7));
+        assert_eq!(clicks.answer(first), None, "no answer yet");
+        clicks.answered(Some(7), first, 1000);
+        assert_eq!(clicks.answer(first), Some(1000));
+        let second = clicks.ask(Some(7));
+        assert_eq!(clicks.answer(second), None, "the old answer is gone");
+        clicks.answered(Some(7), first, 0);
+        assert_eq!(clicks.answer(second), None, "a late answer to the first one");
+        assert_eq!(clicks.answer(first), None);
+        clicks.answered(Some(7), second, 2000);
+        assert_eq!(clicks.answer(second), Some(2000));
+        let window = clicks.ask(None);
+        clicks.answered(Some(7), window, 1);
+        assert_eq!(clicks.answer(window), None, "a connection answers for another");
+        clicks.answered(None, window, 3000);
+        assert_eq!(clicks.answer(window), Some(3000));
+        let third = clicks.ask(Some(8));
+        clicks.answered(Some(7), third, 1);
+        assert_eq!(clicks.answer(third), None, "another connection knows the number");
+        assert_eq!(ask_click_time(-1), None, "nobody there to ask");
+    }
 
     #[test]
     #[cfg(not(any(target_os = "ios")))]

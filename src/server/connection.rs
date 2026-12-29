@@ -18,7 +18,7 @@ use crate::platform::WallPaperRemover;
 use crate::portable_service::client as portable_client;
 use crate::{
     client::{
-        new_voice_call_request, new_voice_call_response, start_audio_thread, MediaData, MediaSender,
+        new_voice_call_response, start_audio_thread, MediaData, MediaSender,
     },
     display_service, ipc, privacy_mode, video_service, VERSION,
 };
@@ -260,6 +260,12 @@ pub fn click_time() -> i64 {
     CLICK_TIME.load(Ordering::SeqCst)
 }
 
+/// The one answer to a question of the window, also while the elevated process still has a
+/// click or key of the caller to carry out.
+pub fn click_time_reply(question: i64) -> ipc::Data {
+    ipc::Data::ClickTime(question, click_time())
+}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub static MOUSE_MOVE_TIME: AtomicI64 = AtomicI64::new(0);
 
@@ -477,8 +483,6 @@ pub struct Connection<'a> {
     #[cfg(windows)]
     portable: PortableState,
     from_switch: bool,
-    voice_call_request_timestamp: Option<NonZeroI64>,
-    voice_calling: bool,
     options_in_login: Option<OptionMessage>,
     #[cfg(not(any(target_os = "ios")))]
     pressed_modifiers: HashSet<rdev::Key>,
@@ -717,8 +721,6 @@ impl Connection<'_> {
             portable: Default::default(),
             from_switch: false,
             audio_sender: None,
-            voice_call_request_timestamp: None,
-            voice_calling: false,
             options_in_login: None,
             #[cfg(not(any(target_os = "ios")))]
             pressed_modifiers: Default::default(),
@@ -933,7 +935,7 @@ impl Connection<'_> {
                                 if conn.authorized {
                                     if let Some(s) = conn.server.upgrade() {
                                         if conn.is_authed_view_camera_conn() {
-                                            if conn.voice_calling || !conn.audio_enabled() {
+                                            if !conn.audio_enabled() {
                                                 s.write().unwrap().subscribe(
                                                     super::audio_service::NAME,
                                                     conn.inner.clone(), conn.audio_enabled());
@@ -1080,15 +1082,8 @@ impl Connection<'_> {
                                 log::error!("Failed to start portable service from cm: {:?}", e);
                             }
                         }
-                        ipc::Data::VoiceCallResponse(accepted) => {
-                            conn.handle_voice_call(accepted).await;
-                        }
-                        ipc::Data::CloseVoiceCall(_reason) => {
-                            log::debug!("Close the voice call from the ipc.");
-                            conn.close_voice_call().await;
-                            // Notify the peer that we closed the voice call.
-                            let msg = new_voice_call_request(false);
-                            conn.send(msg).await;
+                        ipc::Data::VoiceCallResponse(_) | ipc::Data::CloseVoiceCall(_) => {
+                            // There are no voice calls.
                         }
                         ipc::Data::ReadJobInitResult { id, file_num, include_hidden, conn_id, result } => {
                             if conn_id == conn.inner.id() {
@@ -2559,7 +2554,7 @@ impl Connection<'_> {
             port_forward: self.port_forward_address.clone(),
             peer_id,
             name,
-            avatar: self.lr.avatar.clone(),
+            avatar: String::new(), // never a picture from the other side
             authorized,
             keyboard: self.keyboard,
             clipboard: self.clipboard,
@@ -3110,18 +3105,10 @@ impl Connection<'_> {
         if let Some(message::Union::LoginRequest(mut lr)) = msg.union {
             // What the person here will read. Nobody can check it, so it must at least not
             // pretend to be us.
-            match crate::policy::caller_name(&lr.my_name) {
-                // The ID is not proven either, so it may only look like one.
-                Some(name) if crate::policy::plausible_id(&lr.my_id) => {
-                    lr.my_name = name;
-                    // A picture could show our logo.
-                    lr.avatar.clear();
-                }
-                _ => {
-                    self.send_login_error_before_close(crate::policy::NAME_NOT_ALLOWED)
-                        .await;
-                    return false;
-                }
+            if !crate::policy::clean_caller(&mut lr) {
+                self.send_login_error_before_close(crate::policy::NAME_NOT_ALLOWED)
+                    .await;
+                return false;
             }
             if !self.check_login_scope(&lr).await {
                 return false;
@@ -4277,15 +4264,8 @@ impl Connection<'_> {
                     }
                 }
                 Some(message::Union::VoiceCallRequest(request)) => {
-                    if request.is_connect {
-                        self.voice_call_request_timestamp = Some(
-                            NonZeroI64::new(request.req_timestamp)
-                                .unwrap_or(NonZeroI64::new(get_time()).unwrap()),
-                        );
-                        // Notify the connection manager.
-                        self.send_to_cm(Data::VoiceCallIncoming);
-                    } else {
-                        self.close_voice_call().await;
+                    if let Some(refusal) = Self::refuse_voice_call(&request) {
+                        self.send(refusal).await;
                     }
                 }
                 Some(message::Union::VoiceCallResponse(_response)) => {
@@ -5080,46 +5060,11 @@ impl Connection<'_> {
         }
     }
 
-    pub async fn handle_voice_call(&mut self, accepted: bool) {
-        if let Some(ts) = self.voice_call_request_timestamp.take() {
-            let msg = new_voice_call_response(ts.get(), accepted);
-            if accepted {
-                crate::audio_service::set_voice_call_input_device(
-                    crate::get_default_sound_input(),
-                    false,
-                );
-                self.send_to_cm(Data::StartVoiceCall);
-            } else {
-                self.send_to_cm(Data::CloseVoiceCall("".to_owned()));
-            }
-            self.send(msg).await;
-            self.voice_calling = accepted;
-            if self.is_authed_view_camera_conn() {
-                if let Some(s) = self.server.upgrade() {
-                    s.write().unwrap().subscribe(
-                        super::audio_service::NAME,
-                        self.inner.clone(),
-                        self.audio_enabled() && accepted,
-                    );
-                }
-            }
-        } else {
-            log::warn!("Possible a voice call attack.");
-        }
-    }
-
-    pub async fn close_voice_call(&mut self) {
-        crate::audio_service::set_voice_call_input_device(None, true);
-        // Notify the connection manager that the voice call has been closed.
-        self.send_to_cm(Data::CloseVoiceCall("".to_owned()));
-        self.voice_calling = false;
-        if self.is_authed_view_camera_conn() {
-            if let Some(s) = self.server.upgrade() {
-                s.write()
-                    .unwrap()
-                    .subscribe(super::audio_service::NAME, self.inner.clone(), false);
-            }
-        }
+    /// Voice calls would open the microphone of the person here. Always refused, without asking.
+    fn refuse_voice_call(request: &VoiceCallRequest) -> Option<Message> {
+        request
+            .is_connect
+            .then(|| new_voice_call_response(request.req_timestamp, false))
     }
 
     async fn update_options(&mut self, o: &OptionMessage) {
@@ -5197,7 +5142,7 @@ impl Connection<'_> {
                 self.disable_audio = q == BoolOption::Yes;
                 if let Some(s) = self.server.upgrade() {
                     if self.is_authed_view_camera_conn() {
-                        if self.voice_calling || !self.audio_enabled() {
+                        if !self.audio_enabled() {
                             s.write().unwrap().subscribe(
                                 super::audio_service::NAME,
                                 self.inner.clone(),
@@ -6718,9 +6663,8 @@ async fn start_ipc(
                             ipc::Data::ConnectionWindowShown(shown) => {
                                 window_ready.send_replace(shown);
                             }
-                            ipc::Data::ClickTime(_)=> {
-                                let ct = click_time();
-                                let data = ipc::Data::ClickTime(ct);
+                            ipc::Data::ClickTime(question, _)=> {
+                                let data = click_time_reply(question);
                                 stream.send(&data).await?;
                             }
                             // FileBlockFromCM: data is always sent separately via send_raw.
@@ -7323,6 +7267,8 @@ mod raii {
 
     impl Drop for AuthedConnID {
         fn drop(&mut self) {
+            // Clicks and keys that are still on their way do not count as the person's.
+            super::CLICK_TIME.store(get_time(), Ordering::SeqCst);
             if self.1 == AuthConnType::Remote || self.1 == AuthConnType::ViewCamera {
                 scrap::codec::Encoder::update(scrap::codec::EncodingUpdate::Remove(self.0));
                 video_service::VIDEO_QOS
@@ -7807,6 +7753,22 @@ mod test {
             Err(_) => panic!("the handshake waited for a payload the header should have refused"),
         }
         assert_eq!(unauthorized_count(), 0);
+    }
+
+    #[test]
+    fn a_voice_call_is_refused_without_a_question() {
+        let mut request = VoiceCallRequest::new();
+        request.is_connect = true;
+        request.req_timestamp = 42;
+        let answer = Connection::refuse_voice_call(&request).expect("an answer at once");
+        assert!(!answer.voice_call_response().accepted);
+        assert_eq!(answer.voice_call_response().req_timestamp, 42);
+        request.is_connect = false;
+        assert!(Connection::refuse_voice_call(&request).is_none());
+        // The question itself is gone, too.
+        let source = include_str!("connection.rs");
+        assert!(!source.contains(concat!("Data::VoiceCall", "Incoming")));
+        assert!(!source.contains(concat!("Data::StartVoice", "Call")));
     }
 
     #[test]

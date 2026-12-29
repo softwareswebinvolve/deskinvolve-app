@@ -3,7 +3,9 @@
 
 use hbb_common::{
     bail,
-    brand::{IS_SUPPORT, IS_TEAM},
+    brand::{IS_SUPPORT, IS_TEAM, SERVER},
+    config::RELAY_PORT,
+    socket_client::check_port,
     ResultType,
 };
 use base::message_proto::{login_request, LoginRequest};
@@ -19,6 +21,8 @@ pub const NAME_NOT_ALLOWED: &str =
     "Please use your own name in DeskInvolve. Names that look like a company or this app are not accepted.";
 /// Longest name shown for a caller.
 const MAX_NAME: usize = 40;
+/// Most accents and vowel signs on one letter.
+const MAX_MARKS: usize = 4;
 
 /// Shown to a caller who wanted something that needs an answer here.
 pub const NOBODY_ACCEPTED: &str = "Nobody at the other computer accepted.";
@@ -118,8 +122,36 @@ pub fn caller_name(name: &str) -> Option<String> {
         .map(|c| if c.is_whitespace() { ' ' } else { c })
         .filter(|c| !invisible(*c))
         .collect();
+    // Piled-up accents would cover the lines around the name. Hindi needs up to three.
+    let mut marks = 0;
+    let shown: String = shown
+        .chars()
+        .filter(|c| {
+            let mark = unicode_normalization::char::is_combining_mark(*c);
+            marks = if mark { marks + 1 } else { 0 };
+            marks <= MAX_MARKS
+        })
+        .collect();
     let shown = shown.split(' ').filter(|x| !x.is_empty()).collect::<Vec<_>>();
-    Some(shown.join(" ").chars().take(MAX_NAME).collect())
+    let shown = shown.join(" ");
+    if shown.chars().count() <= MAX_NAME {
+        return Some(shown);
+    }
+    let cut: String = shown.chars().take(MAX_NAME - 1).collect();
+    Some(format!("{}…", cut.trim_end()))
+}
+
+/// What a caller says about themselves, made safe to show before anyone has accepted: plain text
+/// only. False when it may not be shown at all.
+pub fn clean_caller(login: &mut LoginRequest) -> bool {
+    // The ID is not proven either, so it may only look like one.
+    let Some(name) = caller_name(&login.my_name).filter(|_| plausible_id(&login.my_id)) else {
+        return false;
+    };
+    login.my_name = name;
+    // A picture could show our logo, make us fetch an address, or attack the decoder.
+    login.avatar.clear();
+    true
 }
 
 /// A caller's own ID: nothing proves it, so it may at least not carry a message.
@@ -203,6 +235,16 @@ pub fn require_team(what: &str) -> ResultType<()> {
         bail!("DeskInvolve Support does not {what}");
     }
     Ok(())
+}
+
+/// The relay to use, always our own. The other computer names one too, and must not be able to
+/// send this one to an address of its choice. An empty name means ours.
+pub fn own_relay(named: &str) -> ResultType<String> {
+    let ours = check_port(SERVER, RELAY_PORT);
+    if !named.is_empty() && !check_port(named, RELAY_PORT).eq_ignore_ascii_case(&ours) {
+        bail!("The other computer named a relay that is not ours");
+    }
+    Ok(ours)
 }
 
 /// The digits of a computer's ID, or `None` for anything else. Spaces are fine because the ID
@@ -295,6 +337,53 @@ mod tests {
 
     fn args(line: &str) -> Vec<String> {
         line.split_whitespace().map(|x| x.to_owned()).collect()
+    }
+
+    #[test]
+    fn a_caller_brings_plain_text_and_no_picture() {
+        for avatar in [
+            "http://192.0.2.1/a.png",
+            "https://example.com/a.png",
+            "data:image/png;base64,AAAA",
+            "file:///etc/hosts",
+        ] {
+            let mut login = LoginRequest::new();
+            login.my_id = "123456789".to_owned();
+            login.my_name = "Ravi\u{202e} \n Kumar".to_owned();
+            login.avatar = avatar.to_owned();
+            assert!(clean_caller(&mut login));
+            assert_eq!(login.my_name, "Ravi Kumar");
+            assert!(login.avatar.is_empty());
+        }
+        let mut login = LoginRequest::new();
+        login.my_name = "Ravi".to_owned();
+        login.my_id = "<img src=http://192.0.2.1>".to_owned();
+        assert!(!clean_caller(&mut login));
+    }
+
+    #[test]
+    fn only_our_relay_is_used() {
+        for ours in [
+            "",
+            "connect.webinvolve.com",
+            "connect.webinvolve.com:21117",
+            "Connect.Webinvolve.com:21117",
+        ] {
+            assert_eq!(own_relay(ours).unwrap(), "connect.webinvolve.com:21117");
+        }
+        for foreign in [
+            "192.0.2.1",
+            "192.0.2.1:21117",
+            "[2001:db8::1]:21117",
+            "relay.example.com:21117",
+            "connect.webinvolve.com:22",
+            "connect.webinvolve.com.example.com",
+            "connect.webinvolve.com@example.com:21117",
+            "ws://connect.webinvolve.com:21117",
+            " ",
+        ] {
+            assert!(own_relay(foreign).is_err(), "{foreign}");
+        }
     }
 
     #[test]
@@ -419,7 +508,16 @@ mod tests {
     fn names_are_one_short_visible_line() {
         assert_eq!(caller_name("  A\n\tsha\u{202E}x\u{0} ").as_deref(), Some("A shax"));
         assert_eq!(caller_name("\u{200B}\u{FEFF}").as_deref(), Some(""));
-        assert_eq!(caller_name(&"x".repeat(500)).unwrap().len(), MAX_NAME);
+        let long = caller_name(&"x".repeat(500)).unwrap();
+        assert_eq!(long, format!("{}…", "x".repeat(MAX_NAME - 1)));
+        let exact = "x".repeat(MAX_NAME);
+        assert_eq!(caller_name(&exact), Some(exact));
+        let piled = format!("A{}sha", "\u{301}".repeat(30));
+        let calm = format!("A{}sha", "\u{301}".repeat(MAX_MARKS));
+        assert_eq!(caller_name(&piled), Some(calm));
+        for hindi in ["श्रीमती लक्ष्मी नारायणन", "ज़ाकिर हुसैन", "कर्त्तव्य सिंह", "मुँहफट", "फ़िरोज़ाँ"] {
+            assert_eq!(caller_name(hindi).as_deref(), Some(hindi));
+        }
     }
 
     #[test]

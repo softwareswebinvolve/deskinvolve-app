@@ -77,6 +77,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
   void initState() {
     super.initState();
     windowManager.addListener(this);
+    watchHoldUps();
     _signs = Timer.periodic(
       const Duration(seconds: 1),
       (_) => sayCmWindowIsThere(),
@@ -226,10 +227,11 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                     kind: Connections.kind(waiting),
                     showLogo: state.connected.isEmpty,
                     // A click made through a running session does not count.
-                    onAccept: () => checkClickTime(
-                      waiting.id,
-                      () => gFFI.serverModel.sendLoginResponse(waiting, true),
-                    ),
+                    onAccept: () async {
+                      if (!await clickedHere(waiting.id)) return false;
+                      gFFI.serverModel.sendLoginResponse(waiting, true);
+                      return true;
+                    },
                     onReject: () => bind.cmCloseConnection(connId: waiting.id),
                   ),
                 ),
