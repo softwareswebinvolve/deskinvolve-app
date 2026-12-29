@@ -99,6 +99,12 @@ class Look {
   static const body = TextStyle(fontSize: 14, height: 1.45, color: text);
   static const small = TextStyle(fontSize: 12.5, height: 1.4, color: muted);
 
+  /// For IDs and passwords people read out: without this the font turns "4x" into "4×".
+  static const plainLetters = [
+    FontFeature.disable('calt'),
+    FontFeature.disable('liga'),
+  ];
+
   /// Groups of three, as people read an ID out loud.
   static String grouped(String id) => RegExp(r'^[0-9]+$').hasMatch(id)
       ? id

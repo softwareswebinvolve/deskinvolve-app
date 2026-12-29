@@ -33,9 +33,10 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   Widget build(BuildContext context) {
     super.build(context);
     return _buildBlock(
-        child: bind.isIncomingOnly()
-            ? const SupportScreen()
-            : const TeamScreen());
+        child: SizedBox.expand(
+            child: bind.isIncomingOnly()
+                ? const SupportScreen()
+                : const TeamScreen()));
   }
 
   Widget _buildBlock({required Widget child}) {

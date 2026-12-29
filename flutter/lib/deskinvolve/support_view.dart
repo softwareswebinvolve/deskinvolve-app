@@ -268,8 +268,9 @@ class _SupportHomeViewState extends State<SupportHomeView> {
                         key: const Key('password'),
                         maxLines: 1,
                         style: const TextStyle(
-                            fontSize: 21,
-                            letterSpacing: 1,
+                            fontSize: 22,
+                            letterSpacing: 3,
+                            fontFeatures: Look.plainLetters,
                             fontWeight: FontWeight.w600,
                             color: Look.heading)),
                   ]),
@@ -375,7 +376,8 @@ class _PermanentAccessViewState extends State<PermanentAccessView> {
               child: SelectableText(_password,
                   key: const Key('permanent-password'),
                   textAlign: TextAlign.center,
-                  style: Look.title.copyWith(letterSpacing: 1))),
+                  style: Look.title.copyWith(
+                      letterSpacing: 2, fontFeatures: Look.plainLetters))),
           const SizedBox(height: 10),
           ElevatedButton(
               onPressed: () => widget.onCopy(_password),
