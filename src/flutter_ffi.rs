@@ -1857,6 +1857,11 @@ pub fn cm_get_clients_length() -> usize {
 
 pub fn main_init(app_dir: String, custom_client_config: String) {
     initialize(&app_dir, &custom_client_config);
+    // The Support app does this while its window is open.
+    #[cfg(target_os = "macos")]
+    if hbb_common::brand::IS_TEAM {
+        crate::platform::macos::stay_responsive(crate::platform::macos::Busy::Window, true);
+    }
     crate::keyboard::shortcuts::reload_from_config();
 }
 

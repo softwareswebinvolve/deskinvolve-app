@@ -7193,6 +7193,11 @@ mod raii {
 
         fn check_wake_lock() {
             let conn_count = AUTHED_CONNS.lock().unwrap().len();
+            #[cfg(target_os = "macos")]
+            crate::platform::macos::stay_responsive(
+                crate::platform::macos::Busy::Session,
+                conn_count > 0,
+            );
             let remote_count = AUTHED_CONNS
                 .lock()
                 .unwrap()

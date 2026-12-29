@@ -925,3 +925,21 @@ extern "C" bool MacSetPrivacyMode(bool on) {
         return TurnOffPrivacyModeInternal();
     }
 }
+
+// Keeps macOS from slowing down ("App Nap") a covered or minimised app. It does not keep the display
+// or the Mac awake. `slot`: 0 the app's window, 1 a session; each is held at most once.
+extern "C" void MacStayResponsive(int slot, bool on) {
+    static id<NSObject> held[2] = {nil, nil};
+    if (slot < 0 || slot > 1) return;
+    @synchronized ([NSProcessInfo processInfo]) {
+        if (on && held[slot] == nil) {
+            held[slot] = [[[NSProcessInfo processInfo]
+                beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
+                                  reason:@"Remote help"] retain];
+        } else if (!on && held[slot] != nil) {
+            [[NSProcessInfo processInfo] endActivity:held[slot]];
+            [held[slot] release];
+            held[slot] = nil;
+        }
+    }
+}

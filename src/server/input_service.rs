@@ -893,6 +893,42 @@ fn get_modifier_state(key: Key, en: &mut Enigo) -> bool {
     }
 }
 
+/// Marks the moment when a caller's click or key is really carried out, which can be long after it
+/// arrived. The connection window does not count a press at that moment as one by the person here.
+#[cfg(target_os = "macos")]
+fn by_caller(press: bool, action: impl FnOnce()) -> impl FnOnce() {
+    move || {
+        let mark = || {
+            if press {
+                super::CLICK_TIME.store(hbb_common::get_time(), Ordering::SeqCst)
+            }
+        };
+        // Before, in case the window reacts at once, and after, in case it took long.
+        mark();
+        action();
+        mark();
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod by_caller_tests {
+    use super::*;
+
+    #[test]
+    fn a_delayed_click_counts_when_it_is_carried_out() {
+        let waiting = by_caller(true, || std::thread::sleep(time::Duration::from_millis(30)));
+        let other = by_caller(false, || {});
+        // What happened on receipt.
+        super::super::CLICK_TIME.store(hbb_common::get_time(), Ordering::SeqCst);
+        std::thread::sleep(time::Duration::from_millis(300));
+        let start = hbb_common::get_time();
+        other();
+        assert!(super::super::CLICK_TIME.load(Ordering::SeqCst) < start);
+        waiting();
+        assert!(super::super::CLICK_TIME.load(Ordering::SeqCst) >= start + 30);
+    }
+}
+
 #[allow(unreachable_code)]
 pub fn handle_mouse(
     evt: &MouseEvent,
@@ -906,7 +942,10 @@ pub fn handle_mouse(
     {
         // having GUI (--server has tray, it is GUI too), run main GUI thread, otherwise crash
         let evt = evt.clone();
-        QUEUE.exec_async(move || handle_mouse_(&evt, conn, username, argb, simulate, show_cursor));
+        let click = simulate && is_left_up(&evt);
+        QUEUE.exec_async(by_caller(click, move || {
+            handle_mouse_(&evt, conn, username, argb, simulate, show_cursor)
+        }));
         return;
     }
     #[cfg(windows)]
@@ -1585,7 +1624,7 @@ pub fn handle_key(evt: &KeyEvent) {
 pub fn handle_key(evt: &KeyEvent) {
     // having GUI, run main GUI thread, otherwise crash
     let evt = evt.clone();
-    QUEUE.exec_async(move || handle_key_(&evt));
+    QUEUE.exec_async(by_caller(true, move || handle_key_(&evt)));
     // Key sleep is required for macOS.
     // If we don't sleep, the key press/release events may not take effect.
     //

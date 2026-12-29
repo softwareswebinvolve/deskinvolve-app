@@ -187,6 +187,8 @@ lazy_static::lazy_static! {
 /// Sessions wait for it.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn window_shown(shown: bool) {
+    #[cfg(target_os = "macos")]
+    crate::platform::macos::stay_responsive(crate::platform::macos::Busy::Window, shown);
     WINDOW_SHOWN.send_replace(shown);
 }
 
