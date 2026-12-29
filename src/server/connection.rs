@@ -267,6 +267,17 @@ pub fn click_time_reply(question: i64) -> ipc::Data {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+/// Why a request for administrator rights is refused, if it is. Only Windows' own question, on the
+/// screen of the person here, gives them. An administrator's name and password would do it without
+/// that question for the built-in Administrator account.
+#[cfg(windows)]
+fn refused_elevation(request: &ElevationRequest) -> Option<&'static str> {
+    match request.union {
+        Some(elevation_request::Union::Direct(_)) => None,
+        _ => Some("DeskInvolve Support does not accept an administrator name and password. Ask the person at the other computer."),
+    }
+}
+
 pub static MOUSE_MOVE_TIME: AtomicI64 = AtomicI64::new(0);
 
 #[derive(Clone, Default)]
@@ -1078,7 +1089,7 @@ impl Connection<'_> {
                         }
                         #[cfg(windows)]
                         ipc::Data::DataPortableService(ipc::DataPortableService::RequestStart) => {
-                            if let Err(e) = portable_client::start_portable_service(portable_client::StartPara::Direct) {
+                            if let Err(e) = portable_client::start_portable_service() {
                                 log::error!("Failed to start portable service from cm: {:?}", e);
                             }
                         }
@@ -4155,19 +4166,11 @@ impl Connection<'_> {
                         }
                     }
                     #[cfg(windows)]
-                    Some(misc::Union::ElevationRequest(r)) => match r.union {
-                        Some(elevation_request::Union::Direct(_)) => {
-                            self.handle_elevation_request(portable_client::StartPara::Direct)
-                                .await;
+                    Some(misc::Union::ElevationRequest(r)) => {
+                        if r.union.is_some() {
+                            self.handle_elevation_request(&r).await;
                         }
-                        Some(elevation_request::Union::Logon(r)) => {
-                            self.handle_elevation_request(portable_client::StartPara::Logon(
-                                r.username, r.password,
-                            ))
-                            .await;
-                        }
-                        _ => {}
-                    },
+                    }
                     Some(misc::Union::AudioFormat(format)) => {
                         if !self.disable_audio {
                             // Drop the audio sender previously.
@@ -4860,14 +4863,16 @@ impl Connection<'_> {
     }
 
     #[cfg(windows)]
-    async fn handle_elevation_request(&mut self, para: portable_client::StartPara) {
+    async fn handle_elevation_request(&mut self, request: &ElevationRequest) {
         let mut err;
-        if !self.keyboard {
+        if let Some(refused) = refused_elevation(request) {
+            err = refused.to_string();
+        } else if !self.keyboard {
             err = "No permission".to_string();
         } else {
             err = "No need to elevate".to_string();
             if !crate::platform::is_installed() && !portable_client::running() {
-                err = portable_client::start_portable_service(para)
+                err = portable_client::start_portable_service()
                     .err()
                     .map_or("".to_string(), |e| e.to_string());
             }
@@ -7434,6 +7439,29 @@ mod test {
     // The registry is process-global and the harness runs tests in parallel threads, so every
     // test that admits connections holds this first; a poisoned lock is still a lock.
     static UNAUTHORIZED_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[test]
+    #[cfg(windows)]
+    fn an_administrator_name_and_password_is_refused() {
+        let mut request = ElevationRequest::new();
+        assert!(refused_elevation(&request).is_some());
+        request.set_logon(ElevationRequestWithLogon {
+            username: "Administrator".into(),
+            password: "secret".into(),
+            ..Default::default()
+        });
+        assert!(refused_elevation(&request).is_some());
+        // Nothing in this program can start another one with a name and password any more.
+        for source in [
+            include_str!("../platform/windows.rs"),
+            include_str!("portable_service.rs"),
+        ] {
+            assert!(!source.contains("CreateProcessWithLogon"));
+        }
+        request.set_direct(true);
+        assert_eq!(refused_elevation(&request), None);
+    }
+
+
 
     fn unauthorized_count() -> usize {
         UNAUTHORIZED_CONNS.lock().unwrap().len()

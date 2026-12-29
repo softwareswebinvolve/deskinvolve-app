@@ -192,7 +192,7 @@ pub fn core_main() -> Option<CoreMainAction> {
         && !_is_run_as_system
     {
         use crate::portable_service::client;
-        if let Err(e) = client::start_portable_service(client::StartPara::Direct) {
+        if let Err(e) = client::start_portable_service() {
             log::error!("Failed to start portable service: {:?}", e);
         }
     }

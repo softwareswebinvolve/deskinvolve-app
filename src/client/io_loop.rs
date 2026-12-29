@@ -1250,20 +1250,6 @@ impl<T: InvokeUiSession> Remote<T> {
                 allow_err!(peer.send(&msg).await);
                 self.elevation_requested = true;
             }
-            Data::ElevateWithLogon(username, password) => {
-                let mut request = ElevationRequest::new();
-                request.set_logon(ElevationRequestWithLogon {
-                    username,
-                    password,
-                    ..Default::default()
-                });
-                let mut misc = Misc::new();
-                misc.set_elevation_request(request);
-                let mut msg = Message::new();
-                msg.set_misc(misc);
-                allow_err!(peer.send(&msg).await);
-                self.elevation_requested = true;
-            }
             // DeskInvolve has no voice calls: nothing here may open a microphone.
             Data::NewVoiceCall | Data::CloseVoiceCall => {}
             Data::ResetDecoder(display) => match display {

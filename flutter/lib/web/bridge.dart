@@ -742,17 +742,6 @@ class RustdeskImpl {
     return Future(() => js.context.callMethod('setByName', ['elevate_direct']));
   }
 
-  Future<void> sessionElevateWithLogon(
-      {required UuidValue sessionId,
-      required String username,
-      required String password,
-      dynamic hint}) {
-    return Future(() => js.context.callMethod('setByName', [
-          'elevate_with_logon',
-          jsonEncode({'username': username, 'password': password})
-        ]));
-  }
-
   Future<void> sessionSwitchSides(
       {required UuidValue sessionId, dynamic hint}) {
     throw UnimplementedError("sessionSwitchSides");

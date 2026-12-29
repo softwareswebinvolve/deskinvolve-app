@@ -1494,10 +1494,6 @@ impl<T: InvokeUiSession> Session<T> {
         self.send(Data::ElevateDirect);
     }
 
-    pub fn elevate_with_logon(&self, username: String, password: String) {
-        self.send(Data::ElevateWithLogon(username, password));
-    }
-
     fn set_custom_resolution(&self, display: &SwitchDisplay) {
         if display.width == display.original_resolution.width
             && display.height == display.original_resolution.height

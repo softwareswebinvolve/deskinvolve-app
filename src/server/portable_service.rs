@@ -864,11 +864,6 @@ pub mod client {
         static ref QUICK_SUPPORT: Arc<Mutex<bool>> = Default::default();
     }
 
-    pub enum StartPara {
-        Direct,
-        Logon(String, String),
-    }
-
     fn has_running_portable_service_process() -> bool {
         let app_exe = format!("{}.exe", crate::get_app_name().to_lowercase());
         !crate::platform::get_pids_of_process_with_first_arg(&app_exe, "--portable-service")
@@ -1007,7 +1002,7 @@ pub mod client {
     // 1) Prepare/reset runtime shared memory + IPC token.
     // 2) Start helper process (direct or logon) with shmem argument.
     // 3) Keep STARTING=true until IPC ping/pong marks RUNNING, or timeout watchdog resets it.
-    pub(crate) fn start_portable_service(para: StartPara) -> ResultType<()> {
+    pub(crate) fn start_portable_service() -> ResultType<()> {
         log::info!("start portable service");
         let launch_token = {
             // Keep lock guards in explicit short scopes to make it obvious
@@ -1090,45 +1085,18 @@ pub mod client {
                 "--portable-service {}",
                 crate::portable_service::portable_service_shmem_arg(&shmem_name)
             );
-            match para {
-                StartPara::Direct => {
-                    match crate::platform::run_background(
-                        &std::env::current_exe()?.to_string_lossy().to_string(),
-                        &portable_service_arg,
-                    ) {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            clear_runtime_shmem_state();
-                            bail!("Failed to run portable service process");
-                        }
-                        Err(e) => {
-                            clear_runtime_shmem_state();
-                            bail!("Failed to run portable service process: {}", e);
-                        }
-                    }
+            match crate::platform::run_background(
+                &std::env::current_exe()?.to_string_lossy().to_string(),
+                &portable_service_arg,
+            ) {
+                Ok(true) => {}
+                Ok(false) => {
+                    clear_runtime_shmem_state();
+                    bail!("Failed to run portable service process");
                 }
-                StartPara::Logon(username, password) => {
-                    let exe = std::env::current_exe()?.to_string_lossy().to_string();
-                    {
-                        if let Some(dir) = Path::new(&exe).parent() {
-                            if let Err(err) = set_path_permission(
-                                Path::new(dir),
-                                FILE_GENERIC_READ.0 | FILE_GENERIC_EXECUTE.0,
-                            ) {
-                                clear_runtime_shmem_state();
-                                bail!("Failed to set permission of {:?}: {}", dir, err);
-                            }
-                        }
-                    }
-                    if let Err(e) = crate::platform::windows::create_process_with_logon(
-                        username.as_str(),
-                        password.as_str(),
-                        &exe,
-                        &portable_service_arg,
-                    ) {
-                        clear_runtime_shmem_state();
-                        bail!("Failed to run portable service process: {}", e);
-                    }
+                Err(e) => {
+                    clear_runtime_shmem_state();
+                    bail!("Failed to run portable service process: {}", e);
                 }
             }
             schedule_starting_timeout_reset(launch_token);
@@ -1620,6 +1588,10 @@ pub mod client {
             std::thread::sleep(Duration::from_millis(30));
             let later = hbb_common::get_time();
             assert!(clock() >= later, "a waiting press can still happen");
+            assert!(
+                matches!(crate::server::click_time_reply(7), Data::ClickTime(7, t) if t >= later),
+                "every answer says so"
+            );
             presses_done(1);
             assert!(!press_waiting());
             assert!(clock() >= later, "it happened just now");

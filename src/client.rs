@@ -4888,7 +4888,6 @@ pub enum Data {
     ResumeJob((i32, bool)),
     RecordScreen(bool),
     ElevateDirect,
-    ElevateWithLogon(String, String),
     NewVoiceCall,
     CloseVoiceCall,
     ResetDecoder(Option<usize>),
