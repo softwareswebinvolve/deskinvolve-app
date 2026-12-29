@@ -15,6 +15,14 @@ for target in "$@"; do
       if LC_ALL=C grep -aqF -- "$text" "$file"; then echo "FOUND $text in $file"; bad=1; fi
     done
   done < <(find "$target" -type f -print0)
+  # A Mac app may load libraries only from itself or from macOS.
+  if [[ "$target" == *.app ]] && command -v otool >/dev/null; then
+    while IFS= read -r -d '' file; do
+      foreign=$(otool -L "$file" 2>/dev/null | awk '/^\t/ {print $1}' |
+        grep -vE '^(@rpath|@executable_path|@loader_path|/usr/lib|/System/Library)/' || true)
+      if [ -n "$foreign" ]; then echo "FOREIGN library in $file: $foreign"; bad=1; fi
+    done < <(find "$target/Contents/MacOS" "$target/Contents/Frameworks" -type f -print0)
+  fi
 done
 [ $bad = 0 ] && echo "release files are clean"
 exit $bad
