@@ -1,0 +1,13 @@
+DeskInvolve and DeskInvolve Support
+
+Modified version of RustDesk 1.5.5, changed by Webinvolve since 29 December 2026.
+It is not made or supported by the RustDesk developers.
+
+Copyright (c) Webinvolve (changes)
+Copyright (c) Purslane Tech Pte. Ltd. and the RustDesk contributors
+
+Free software under the GNU Affero General Public License, version 3 (see the file LICENCE),
+without any warranty.
+
+Source code of every version: https://github.com/softwareswebinvolve/deskinvolve-app
+"About" in the app links to the exact source code it was built from.
