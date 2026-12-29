@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/deskinvolve/connection_screen.dart';
 import 'package:flutter_hbb/deskinvolve/connection_view.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -37,6 +38,9 @@ void main() {
     await shot(tester, 'support-accept');
     expect(find.text('Ravi Kumar'), findsOneWidget);
     expect(find.textContaining('987 654 321'), findsOneWidget);
+    expect(find.textContaining('not checked'), findsNWidgets(2));
+    expect(find.textContaining('Webinvolve'), findsNothing);
+    expect(find.textContaining('press Reject'), findsOneWidget);
     expect(find.textContaining('see your screen'), findsOneWidget);
     expect(calls, isEmpty);
     await tester.tap(find.byKey(const Key('reject')));
@@ -80,7 +84,7 @@ void main() {
   testWidgets('the bar says who is connected and can end it', (tester) async {
     await show(tester, bar(), size: barSize);
     await shot(tester, 'support-connected-bar');
-    expect(find.text('Webinvolve is connected'), findsOneWidget);
+    expect(find.text('Someone is connected'), findsOneWidget);
     await tester.tap(find.byKey(const Key('disconnect')));
     expect(calls, ['disconnect']);
     await show(
@@ -91,6 +95,32 @@ void main() {
     );
     await shot(tester, 'support-connected-bar-hindi');
     await show(tester, bar(connected: false), size: barSize);
-    expect(find.text('Webinvolve has disconnected'), findsOneWidget);
+    expect(find.text('They have left'), findsOneWidget);
+  });
+
+  testWidgets('the name is never presented as proven', (tester) async {
+    await show(tester, bar(), size: barSize);
+    expect(find.text('Ravi Kumar (not checked)'), findsOneWidget);
+    await show(tester, bar(names: ''), size: barSize);
+    expect(find.text('No name given'), findsOneWidget);
+  });
+
+  test('the bar cannot be left outside the screens', () {
+    const screens = [
+      Rect.fromLTWH(0, 25, 1440, 800),
+      Rect.fromLTWH(1440, 0, 1000, 700),
+    ];
+    Offset at(double x, double y) =>
+        insideAScreen(Rect.fromLTWH(x, y, 300, 100), screens);
+    expect(at(1100, 40), const Offset(1100, 40));
+    expect(at(-250, 40), const Offset(0, 40));
+    expect(at(500, 790), const Offset(500, 725));
+    expect(at(500, -60), const Offset(500, 25));
+    expect(at(2400, 100), const Offset(2140, 100));
+    expect(at(9000, 9000), const Offset(1140, 725));
+    expect(
+      insideAScreen(const Rect.fromLTWH(5, 5, 300, 100), const []),
+      const Offset(5, 5),
+    );
   });
 }

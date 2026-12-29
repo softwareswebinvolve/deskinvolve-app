@@ -14,100 +14,122 @@ class Words {
 
   String _(String en, String hi) => hindi ? hi : en;
 
-  // Support: asking for help
-  String get getHelp => _('Get help from Webinvolve', 'Webinvolve से मदद लें');
-  String get yourName => _('Your name (optional)', 'आपका नाम (ज़रूरी नहीं)');
-  String get sending =>
-      _("We're letting the team know", 'हम टीम को बता रहे हैं');
-  String get waiting => _('Waiting for Webinvolve', 'Webinvolve का इंतज़ार है');
-  String get waitingMore => _(
-        'Keep this window open. You will be asked before anyone can see your screen.',
-        'यह विंडो खुली रखें। आपकी स्क्रीन देखने से पहले आपसे पूछा जाएगा।',
-      );
-  String get connecting =>
-      _('Webinvolve is about to connect', 'Webinvolve जुड़ने वाला है');
-  String get connectingMore => _(
-        'A question will open. Press Accept to let them in.',
-        'एक सवाल खुलेगा। अनुमति देने के लिए “स्वीकार करें” दबाएँ।',
-      );
-  String get ended => _(
-        'Your request has ended. Press the button to ask again.',
-        'आपका अनुरोध समाप्त हो गया। फिर से माँगने के लिए बटन दबाएँ।',
-      );
-  String get offline => _(
-        'We could not send your request. Call Webinvolve and read out the ID and password below.',
-        'आपका अनुरोध नहीं भेजा जा सका। Webinvolve को फ़ोन करें और नीचे दी गई आईडी और पासवर्ड बताएँ।',
-      );
-  String get busy => _(
-        'Too many requests right now. Please call Webinvolve instead.',
-        'अभी बहुत सारे अनुरोध हैं। कृपया Webinvolve को फ़ोन करें।',
-      );
-  String get cancel => _('Cancel', 'रद्द करें');
-
-  // Support: ID and password
-  String get readOut => _(
-        'On the phone? Read these out to Webinvolve',
-        'फ़ोन पर हैं? Webinvolve को ये बताएँ',
-      );
-  String get id => _('Your ID', 'आपकी आईडी');
+  // Support, first way: someone you know
+  String get knownTitle =>
+      _('Someone you know is helping you', 'आपका कोई जानने वाला मदद कर रहा है');
+  String get id => _('Your ID', 'आपका ID');
   String get password => _('One-time password', 'एक बार का पासवर्ड');
-  String get newPassword => _('Make a new password', 'नया पासवर्ड बनाएँ');
-  String get copy => _('Copy ID and password', 'आईडी और पासवर्ड कॉपी करें');
+  String get newPassword => _('Make a new password', 'नया पासवर्ड बनाएं');
+  String get copy => _('Copy ID and password', 'ID और पासवर्ड कॉपी करें');
   String get copied => _('Copied', 'कॉपी हो गया');
+  String get shareCarefully => _(
+        'Share these only with someone you trust.',
+        'इन्हें सिर्फ़ उसी को दें जिस पर आपको भरोसा है।',
+      );
 
   /// What the Copy button puts on the clipboard.
   String copyText(String id, String password) =>
       '${this.id}: $id\n${this.password}: $password';
 
+  // Support, second way: Webinvolve. Only these texts and About name Webinvolve's phone.
+  static const phone = '+91 78894 02820';
+  String get or => _('or', 'या');
+  String get getHelp => _('Get help from Webinvolve', 'Webinvolve से मदद लें');
+  String get yourName => _('Your name (optional)', 'आपका नाम (ज़रूरी नहीं)');
+  String get sending => _('Telling Webinvolve…', 'Webinvolve को बता रहे हैं…');
+  String get waiting => _('Waiting for Webinvolve', 'Webinvolve का इंतज़ार है');
+  String get waitingMore => _(
+        'Keep this window open. Not on the phone with us? Call $phone. You will be asked before anyone can see your screen.',
+        'यह विंडो खुली रखें। अभी हमसे फ़ोन पर बात नहीं हो रही? $phone पर कॉल करें। स्क्रीन दिखने से पहले आपसे पूछा जाएगा।',
+      );
+  String get connecting =>
+      _('Webinvolve is about to connect', 'Webinvolve जुड़ने वाला है');
+  String get connectingMore => _(
+        'A question will open. Press Accept to let them in.',
+        'एक सवाल खुलेगा। अनुमति देने के लिए “स्वीकार करें” दबाएं।',
+      );
+  String get missed => _(
+        'Not connected yet. Call $phone or ask again.',
+        'अभी तक जुड़ नहीं पाए। $phone पर कॉल करें या फिर से मदद मांगें।',
+      );
+  String get askAgain => _('Ask again', 'फिर से मांगें');
+  String get ended => _(
+        'Nobody could take your request in time. Call $phone or ask again.',
+        'समय पर कोई आपका अनुरोध नहीं ले पाया। $phone पर कॉल करें या फिर से मदद मांगें।',
+      );
+  String get offline => _(
+        'We could not send your request. Call $phone and read out your ID and password.',
+        'आपका अनुरोध नहीं भेजा जा सका। $phone पर कॉल करें और अपना ID और पासवर्ड बताएं।',
+      );
+  String get busy => _(
+        'Too many requests right now. Please call $phone.',
+        'अभी बहुत सारे अनुरोध हैं। कृपया $phone पर कॉल करें।',
+      );
+  String get cancel => _('Cancel', 'रद्द करें');
+
   // Support: is it ready, and if not, why
   String get ready => _('Ready', 'तैयार है');
   String get starting => _('Getting ready…', 'तैयार हो रहा है…');
   String get noServer => _(
-        'Not ready: no connection to Webinvolve. Check that your internet is working. We keep trying.',
-        'तैयार नहीं: Webinvolve से संपर्क नहीं हो रहा। देखें कि आपका इंटरनेट चल रहा है। हम कोशिश करते रहेंगे।',
+        'No connection. Check your internet. We keep trying.',
+        'कनेक्शन नहीं है। अपना इंटरनेट देखें। हम कोशिश करते रहेंगे।',
       );
-  String get paused => _(
-        'Not ready: DeskInvolve Support is turned off.',
-        'तैयार नहीं: DeskInvolve Support बंद है।',
-      );
+  String get paused =>
+      _('DeskInvolve Support is turned off.', 'DeskInvolve Support बंद है।');
   String get turnOn => _('Turn on', 'चालू करें');
   String get needsPermission => _(
-        'Not ready: your Mac has to allow DeskInvolve Support first.',
-        'तैयार नहीं: पहले आपके Mac को DeskInvolve Support को अनुमति देनी होगी।',
+        'First, allow two things on your Mac',
+        'पहले अपने Mac पर दो अनुमतियां दें',
       );
-  String get showMe => _('Show me how', 'कैसे करें, दिखाएँ');
+  String get needsPermissionMore => _(
+        'Until then nobody can help you on this Mac.',
+        'तब तक इस Mac पर कोई आपकी मदद नहीं कर सकता।',
+      );
+  String get notYet => _(
+        'This works as soon as your computer is ready.',
+        'आपका कंप्यूटर तैयार होते ही यह काम करेगा।',
+      );
 
   String get scam => _(
-        'Only let someone in if you contacted Webinvolve yourself. Never share bank details, card numbers or OTPs. If someone called you unexpectedly, close this app.',
-        'किसी को तभी अनुमति दें जब आपने ख़ुद Webinvolve से संपर्क किया हो। बैंक की जानकारी, कार्ड नंबर या OTP कभी न बताएँ। अगर किसी ने अचानक फ़ोन किया है, तो यह ऐप बंद कर दें।',
+        'Someone called you unexpectedly? Close this app: nobody can connect while it is closed. Never share bank details, card numbers or OTPs.',
+        'किसी ने अचानक फ़ोन किया है? यह ऐप बंद कर दें: बंद रहने पर कोई नहीं जुड़ सकता। बैंक की जानकारी, कार्ड नंबर या OTP कभी न बताएं।',
+      );
+  String get scamPermanent => _(
+        'Permanent access is on, so closing this app does not keep people out. Turn it off below if you are unsure. Never share bank details, card numbers or OTPs.',
+        'हमेशा की अनुमति चालू है, इसलिए ऐप बंद करने से कोई नहीं रुकेगा। शक हो तो नीचे से इसे बंद करें। बैंक की जानकारी, कार्ड नंबर या OTP कभी न बताएं।',
       );
 
   // Support: permanent access
-  String get permanent =>
-      _('Allow permanent access', 'हमेशा के लिए अनुमति दें');
+  String get permanent => _('Allow permanent access', 'हमेशा की अनुमति दें');
+  String get permanentIsOn =>
+      _('Permanent access is on', 'हमेशा की अनुमति चालू है');
   String get permanentExplained => _(
-        'Webinvolve can then connect to this computer at any time, even when nobody is here to press Accept. You will still see a bar on the screen while they are connected.',
-        'इसके बाद Webinvolve इस कंप्यूटर से कभी भी जुड़ सकता है, चाहे “स्वीकार करें” दबाने के लिए यहाँ कोई न हो। जब वे जुड़े होंगे, स्क्रीन पर एक पट्टी फिर भी दिखेगी।',
+        'Someone with this password can connect whenever anyone is signed in on this computer, even when nobody is here to press Accept. A bar stays on the screen while they are connected.',
+        'जिसके पास यह पासवर्ड है, वह तब भी जुड़ सकता है जब “स्वीकार करें” दबाने के लिए यहां कोई न हो, बशर्ते इस कंप्यूटर पर कोई साइन इन हो। जुड़े रहने तक स्क्रीन पर एक पट्टी दिखती है।',
       );
   String get permanentHow => _(
-        'This makes a private password for this computer only. It is shown once. Give it to Webinvolve and to nobody else.',
-        'इससे केवल इस कंप्यूटर के लिए एक निजी पासवर्ड बनता है। यह सिर्फ़ एक बार दिखता है। इसे केवल Webinvolve को दें, और किसी को नहीं।',
-      );
-  String get permanentOn => _(
-        'Permanent access is ON for this computer.',
-        'इस कंप्यूटर पर हमेशा की अनुमति चालू है।',
+        'This makes a private password for this computer only. It is shown once. Give it only to someone you fully trust.',
+        'इससे सिर्फ़ इस कंप्यूटर के लिए एक निजी पासवर्ड बनता है। यह एक ही बार दिखता है। इसे सिर्फ़ उसी को दें जिस पर पूरा भरोसा है।',
       );
   String get permanentMake =>
-      _('Allow and show the password', 'अनुमति दें और पासवर्ड दिखाएँ');
+      _('Allow and show the password', 'अनुमति दें और पासवर्ड दिखाएं');
   String get permanentOff =>
       _('Turn off permanent access', 'हमेशा की अनुमति बंद करें');
   String get permanentOnce => _(
-        'Give this password to Webinvolve now. It will not be shown again.',
-        'यह पासवर्ड अभी Webinvolve को दें। यह दोबारा नहीं दिखेगा।',
+        'Copy or write down this password now. It will not be shown again.',
+        'यह पासवर्ड अभी कॉपी करें या लिख लें। यह दोबारा नहीं दिखेगा।',
       );
   String get permanentInstall => _(
-        'Install DeskInvolve Support on this computer first, so that it starts together with the computer.',
-        'पहले इस कंप्यूटर पर DeskInvolve Support इंस्टॉल करें, ताकि यह कंप्यूटर के साथ चालू हो।',
+        'First install DeskInvolve Support, so that it starts with the computer.',
+        'पहले DeskInvolve Support इंस्टॉल करें, ताकि यह कंप्यूटर के साथ चालू हो।',
+      );
+  String get permanentInstallMac => _(
+        'Drag DeskInvolve Support onto Applications. Then open it from Applications.',
+        'DeskInvolve Support को Applications पर खींचें। फिर उसे Applications से खोलें।',
+      );
+  String get permanentBusy => _(
+        'Someone is connected right now. You can change this when they have left.',
+        'अभी कोई जुड़ा हुआ है। उनके जाने के बाद आप इसे बदल सकते हैं।',
       );
   String get install => _('Install', 'इंस्टॉल करें');
   String get failed => _(
@@ -118,9 +140,10 @@ class Words {
   String get done => _('Done', 'हो गया');
   String get close => _('Close', 'बंद करें');
 
-  // Support: someone wants in, someone is in
+  // Support: someone wants in, someone is in. Nobody's name or ID is proven, and the texts
+  // must never suggest that it is.
   String get wantsToConnect =>
-      _('Webinvolve wants to connect', 'Webinvolve जुड़ना चाहता है');
+      _('Someone wants to connect', 'कोई जुड़ना चाहता है');
   String wants(String kind) {
     switch (kind) {
       case 'file':
@@ -151,18 +174,22 @@ class Words {
     }
   }
 
-  String get person => _('Name they gave', 'उन्होंने यह नाम बताया');
-  String get theirId => _('Their ID', 'उनकी आईडी');
+  String get person =>
+      _('Name they gave (not checked)', 'उनका बताया नाम (जांचा नहीं गया)');
+  String get noName => _('No name given', 'नाम नहीं बताया');
+  String get theirId =>
+      _('ID they gave (not checked)', 'उनका बताया ID (जांचा नहीं गया)');
   String get acceptOnly => _(
-        'Accept only if you asked Webinvolve for help.',
-        'केवल तभी स्वीकार करें जब आपने Webinvolve से मदद माँगी हो।',
+        'Accept only if you know them and expected this. If they called you out of the blue, press Reject.',
+        'तभी स्वीकार करें जब आप उन्हें जानते हों और आपको इसका इंतज़ार था। अचानक फ़ोन आया है तो “मना करें” दबाएं।',
       );
   String get accept => _('Accept', 'स्वीकार करें');
   String get reject => _('Reject', 'मना करें');
-  String get connected =>
-      _('Webinvolve is connected', 'Webinvolve जुड़ा हुआ है');
-  String get hasLeft =>
-      _('Webinvolve has disconnected', 'Webinvolve अब जुड़ा नहीं है');
+  String get connected => _('Someone is connected', 'कोई जुड़ा हुआ है');
+  String get hasLeft => _('They have left', 'वे जा चुके हैं');
+  String notChecked(String name) => name.isEmpty
+      ? noName
+      : _('$name (not checked)', '$name (जांचा नहीं गया)');
   String get disconnect => _('Disconnect', 'डिस्कनेक्ट करें');
   String get details => _('Details and chat', 'जानकारी और चैट');
 
@@ -170,50 +197,64 @@ class Words {
   String get macTitle =>
       _('Allow this on your Mac', 'अपने Mac पर यह अनुमति दें');
   String get macIntro => _(
-        'Your Mac asks once for each of these. Press Open, then switch on the app in the list.',
-        'आपका Mac हर एक के लिए एक बार पूछता है। “खोलें” दबाएँ, फिर सूची में ऐप को चालू करें।',
+        'Press Open, then switch on the app in the list. Your Mac asks for each of these once.',
+        '“खोलें” दबाएं, फिर सूची में ऐप को चालू करें। आपका Mac हर एक के लिए एक बार पूछता है।',
       );
-  String get macScreen => _('Screen Recording', 'स्क्रीन रिकॉर्डिंग');
-  String get macScreenWhy => _(
-        'So Webinvolve can see your screen',
-        'ताकि Webinvolve आपकी स्क्रीन देख सके',
-      );
-  String get macControl => _('Accessibility', 'ऐक्सेसिबिलिटी');
+  // The names macOS itself shows, so they follow the Mac's language and not ours.
+  String macScreen(bool macHindi) => macHindi
+      ? 'स्क्रीन और सिस्टम ऑडियो रिकॉर्डिंग'
+      : 'Screen & System Audio Recording';
+  String get macScreenWhy =>
+      _('So they can see your screen', 'ताकि वे आपकी स्क्रीन देख सकें');
+  String macControl(bool macHindi) =>
+      macHindi ? 'ऐक्सेसिबिलिटी' : 'Accessibility';
   String get macControlWhy => _(
-        'So Webinvolve can use the mouse and keyboard',
-        'ताकि Webinvolve माउस और कीबोर्ड चला सके',
+        'So they can use the mouse and keyboard',
+        'ताकि वे माउस और कीबोर्ड चला सकें',
       );
-  String get macKeys => _('Input Monitoring', 'इनपुट मॉनिटरिंग');
+  String macKeys(bool macHindi) =>
+      macHindi ? 'इनपुट मॉनिटरिंग' : 'Input Monitoring';
   String get macKeysWhy => _(
         'So your keyboard shortcuts reach the other computer',
-        'ताकि आपके कीबोर्ड शॉर्टकट दूसरे कंप्यूटर तक पहुँचें',
+        'ताकि आपके कीबोर्ड शॉर्टकट दूसरे कंप्यूटर तक पहुंचें',
       );
   String get macReopen => _(
         'If your Mac offers “Quit & Reopen”, choose it.',
         'अगर आपका Mac “Quit & Reopen” पूछे, तो उसे चुनें।',
       );
+  String get showMe => _('Show me how', 'कैसे करें, दिखाएं');
   String get open => _('Open', 'खोलें');
   String get allowed => _('Allowed', 'अनुमति है');
 
-  // Team
+  // DeskInvolve, the app that connects
   String get connectTitle =>
       _('Connect to a computer', 'किसी कंप्यूटर से जुड़ें');
   String get idHint =>
-      _('ID shown on the other computer', 'दूसरे कंप्यूटर पर दिख रही आईडी');
+      _('ID shown on the other computer', 'दूसरे कंप्यूटर पर दिख रहा ID');
   String get connect => _('Connect', 'जुड़ें');
+  String get howItWorks => _(
+        'They press Accept, or you type their password.',
+        'वे “स्वीकार करें” दबाएंगे, या आप उनका पासवर्ड लिखेंगे।',
+      );
   String get notAnId => _(
-        'Please enter the ID shown in DeskInvolve Support. It is a number.',
-        'कृपया DeskInvolve Support में दिख रही आईडी लिखें। वह एक संख्या है।',
+        'Enter the ID shown in DeskInvolve Support. It is a number.',
+        'DeskInvolve Support में दिख रहा ID लिखें। वह एक संख्या है।',
       );
   String get recent => _('Recent computers', 'हाल के कंप्यूटर');
   String get noRecent => _(
         'Computers you connect to will appear here.',
-        'आप जिन कंप्यूटरों से जुड़ेंगे, वे यहाँ दिखेंगे।',
+        'आप जिन कंप्यूटरों से जुड़ेंगे, वे यहां दिखेंगे।',
       );
   String get online => _('Online', 'ऑनलाइन');
   String get notOnline => _('Offline', 'ऑफ़लाइन');
   String get files => _('Files', 'फ़ाइलें');
-  String get forget => _('Remove from this list', 'इस सूची से हटाएँ');
+  String get remove => _('Remove', 'हटाएं');
+  String removeAsk(String name) =>
+      _('Remove $name from this list?', '$name को इस सूची से हटाएं?');
+  String get removeMore => _(
+        'Nothing changes on that computer. You can connect again with its ID.',
+        'उस कंप्यूटर पर कुछ नहीं बदलेगा। आप उसके ID से फिर जुड़ सकते हैं।',
+      );
   String get smooth => _('Smooth', 'तेज़');
   String get balanced => _('Balanced', 'संतुलित');
   String get sharp => _('Sharp', 'साफ़');
@@ -221,15 +262,123 @@ class Words {
   String get balancedWhy =>
       _('Good for most computers', 'ज़्यादातर के लिए सही');
   String get sharpWhy => _('Clearest text and pictures', 'सबसे साफ़ तस्वीर');
-  String get staffName => _(
-        'Your name, as the customer will see it',
-        'आपका नाम, जैसा ग्राहक को दिखेगा',
+  String get myName =>
+      _('Your name, as they will see it', 'आपका नाम, जैसा उन्हें दिखेगा');
+  String get nameFirst => _(
+        'Enter your name first. The other person will see it.',
+        'पहले अपना नाम लिखें। सामने वाले को यही दिखेगा।',
+      );
+  String get nameNotAllowed => _(
+        'Use your own name, not the name of a company or this app.',
+        'अपना खुद का नाम लिखें, किसी कंपनी या इस ऐप का नहीं।',
       );
   String askConnect(String id) => _('Connect to $id?', '$id से जुड़ना है?');
   String get askConnectMore => _(
-        'A link asked for this. The person at that computer has to press Accept.',
-        'एक लिंक से यह माँगा गया है। उस कंप्यूटर पर बैठे व्यक्ति को “स्वीकार करें” दबाना होगा।',
+        'A link asked for this. Choose how to connect.',
+        'एक लिंक ने यह मांगा है। चुनें कि कैसे जुड़ना है।',
       );
+  String get askThem => _('Ask them to accept', 'उनसे अनुमति मांगें');
+  String get usePassword => _('Use password', 'पासवर्ड से जुड़ें');
+
+  // DeskInvolve: before the other screen appears
+  String get waitAccept => _(
+        'Waiting for them to press Accept',
+        'उनके “स्वीकार करें” दबाने का इंतज़ार है',
+      );
+  String get waitAcceptMore => _(
+        'A question is on their screen now.',
+        'उनकी स्क्रीन पर अभी एक सवाल दिख रहा है।',
+      );
+  String get passwordInstead =>
+      _('Use a password instead', 'इसकी जगह पासवर्ड लिखें');
+  String get theirPassword => _(
+        'Password shown on the other computer',
+        'दूसरे कंप्यूटर पर दिख रहा पासवर्ड',
+      );
+  String get remember =>
+      _('Remember on this computer', 'इस कंप्यूटर पर याद रखें');
+  String get checkingPassword =>
+      _('Checking the password…', 'पासवर्ड जांच रहे हैं…');
+  String get wrongPassword => _(
+        'That password is not right. Ask for the one on their screen now.',
+        'यह पासवर्ड सही नहीं है। उनकी स्क्रीन पर अभी दिख रहा पासवर्ड पूछें।',
+      );
+  String get tryAgain => _('Try again', 'फिर कोशिश करें');
+  String get notConnected => _('Not connected', 'जुड़ नहीं पाए');
+
+  /// Upstream's messages about a connection, in plain words. Null: show it as it is.
+  String? session(String text) {
+    bool has(String part) => text.toLowerCase().contains(part.toLowerCase());
+    if (has('ID does not exist')) {
+      return _(
+        'No computer has this ID. Please check the number.',
+        'इस ID का कोई कंप्यूटर नहीं है। कृपया नंबर देख लें।',
+      );
+    }
+    if (has('is offline') || text == 'Offline') {
+      return _(
+        'That computer is not reachable. Ask them to open DeskInvolve Support and check their internet.',
+        'वह कंप्यूटर अभी नहीं मिल रहा। उनसे DeskInvolve Support खोलने और इंटरनेट देखने को कहें।',
+      );
+    }
+    if (has('Closed manually by the peer')) {
+      return _(
+        'They ended the connection or pressed Reject.',
+        'उन्होंने कनेक्शन बंद किया या “मना करें” दबाया।',
+      );
+    }
+    if (has('Too many wrong') || has('try 1 minute later')) {
+      return _(
+        'Too many wrong passwords. Wait a minute, then try again.',
+        'बहुत बार ग़लत पासवर्ड डाला गया। एक मिनट रुककर फिर कोशिश करें।',
+      );
+    }
+    if (has('due to inactivity')) {
+      return _(
+        'The connection was closed because nothing happened for a while.',
+        'काफ़ी देर कुछ न होने से कनेक्शन बंद हो गया।',
+      );
+    }
+    if (has('could not be made private')) {
+      return _(
+        'This connection could not be made private, so it was stopped. Please try again.',
+        'यह कनेक्शन निजी नहीं बन पाया, इसलिए रोक दिया गया। कृपया फिर कोशिश करें।',
+      );
+    }
+    if (has('Please use your own name')) return nameNotAllowed;
+    if (has('could not show its connection window')) {
+      return _(
+        'The other computer could not show its connection window. Please try again.',
+        'दूसरा कंप्यूटर अपनी कनेक्शन विंडो नहीं दिखा पाया। कृपया फिर कोशिश करें।',
+      );
+    }
+    if (has('blocked by the peer') ||
+        has('not allowed') ||
+        has('No permission')) {
+      return _(
+        'The other computer does not allow this.',
+        'दूसरा कंप्यूटर इसकी अनुमति नहीं देता।',
+      );
+    }
+    if (has('rendezvous') || has('Key mismatch')) {
+      return _(
+        'No connection to DeskInvolve. Check your internet and try again.',
+        'DeskInvolve से संपर्क नहीं हो रहा। अपना इंटरनेट देखें और फिर कोशिश करें।',
+      );
+    }
+    if (has('timeout') ||
+        has('timed out') ||
+        has('Reset by the peer') ||
+        has('Failed to connect') ||
+        has('Failed to make direct') ||
+        has('deadline')) {
+      return _(
+        'The connection was lost. Trying again may help.',
+        'कनेक्शन टूट गया। फिर कोशिश करने से बात बन सकती है।',
+      );
+    }
+    return null;
+  }
 
   // Both
   String get update => _('A new version is ready.', 'नया वर्शन तैयार है।');
@@ -237,13 +386,16 @@ class Words {
   String get about => _('About', 'ऐप के बारे में');
   String get version => _('Version', 'वर्शन');
   String get website => _('Website', 'वेबसाइट');
+  String get callUs => _('Webinvolve: $phone', 'Webinvolve: $phone');
   String get licence => _(
         'Free software under the AGPL-3.0 licence, without warranty.',
         'AGPL-3.0 लाइसेंस वाला स्वतंत्र सॉफ़्टवेयर, बिना किसी वारंटी के।',
       );
   String get readLicence => _('Read the licence', 'लाइसेंस पढ़ें');
-  String basedOn(String version) =>
-      _('Based on RustDesk $version', 'RustDesk $version पर आधारित');
+  String basedOn(String version) => _(
+        'Based on RustDesk $version, changed by Webinvolve since 29 December 2026.',
+        'RustDesk $version पर आधारित, 29 दिसंबर 2026 से Webinvolve ने बदलाव किए हैं।',
+      );
   String get source =>
       _('Source code of this exact version', 'इसी वर्शन का सोर्स कोड');
 }

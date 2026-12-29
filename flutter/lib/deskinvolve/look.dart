@@ -34,6 +34,7 @@ class Look {
     fontFamilyFallback: fallback,
     colorScheme: const ColorScheme.light(primary: blue, secondary: blue),
     scaffoldBackgroundColor: Colors.white,
+    textSelectionTheme: const TextSelectionThemeData(cursorColor: blue),
     elevatedButtonTheme: ElevatedButtonThemeData(
       style: ButtonStyle(
         elevation: WidgetStateProperty.all(0),
@@ -109,6 +110,7 @@ class Look {
     color: heading,
   );
   static const body = TextStyle(fontSize: 14, height: 1.45, color: text);
+  static const label = TextStyle(fontSize: 14, height: 1.35, color: muted);
   static const small = TextStyle(fontSize: 12.5, height: 1.4, color: muted);
 
   /// For IDs and passwords people read out: without this the font turns "4x" into "4×".
@@ -269,7 +271,7 @@ class LanguageSwitch extends StatelessWidget {
 
     return Row(
       mainAxisSize: MainAxisSize.min,
-      children: [side('English', false), side('हिंदी', true)],
+      children: [side('English', false), side('हिन्दी', true)],
     );
   }
 }
@@ -311,9 +313,11 @@ Future<T?> showOurDialog<T>(
   Words words,
   WidgetBuilder builder, {
   double width = 420,
+  bool clickOutsideCloses = true,
 }) =>
     showDialog<T>(
       context: context,
+      barrierDismissible: clickOutsideCloses,
       builder: (_) => Dialog(
         insetPadding: const EdgeInsets.all(16),
         clipBehavior: Clip.antiAlias,

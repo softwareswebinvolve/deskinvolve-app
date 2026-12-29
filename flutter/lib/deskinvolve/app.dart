@@ -39,6 +39,16 @@ Future<void> openUrl(String url) async {
   }
 }
 
+/// "Use password" was chosen for the next connection, so its window asks for it at once.
+const _passwordFirst = 'password-first';
+Future<void> askPasswordFirst() =>
+    bind.mainSetLocalOption(key: _passwordFirst, value: 'Y');
+bool takePasswordFirst() {
+  if (bind.mainGetLocalOption(key: _passwordFirst) != 'Y') return false;
+  bind.mainSetLocalOption(key: _passwordFirst, value: '');
+  return true;
+}
+
 AppInfo appInfo() => AppInfo.fromJson(
       jsonDecode(bind.mainGetCommonSync(key: 'deskinvolve-info')),
     );

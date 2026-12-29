@@ -10,6 +10,7 @@ class AcceptView extends StatelessWidget {
     required this.name,
     required this.id,
     required this.kind,
+    this.showLogo = true,
     required this.onAccept,
     required this.onReject,
   });
@@ -20,49 +21,56 @@ class AcceptView extends StatelessWidget {
 
   /// 'screen', 'file', 'camera', 'terminal' or 'port'
   final String kind;
+
+  /// Not when the bar is above it.
+  final bool showLogo;
   final VoidCallback onAccept;
   final VoidCallback onReject;
 
   @override
   Widget build(BuildContext context) {
     final words = Words.of(context);
-    return LayoutBuilder(
-      builder: (context, size) => SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
-        child: ConstrainedBox(
-          constraints: BoxConstraints(minHeight: size.maxHeight - 32),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Column(
+    // Both answers stay in place; only the text above them may scroll.
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Align(
-                    alignment: Alignment.centerLeft,
-                    child: Logo(height: 30, under: 'Support'),
-                  ),
-                  const SizedBox(height: 14),
+                  if (showLogo) ...const [
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Logo(height: 30, under: 'Support'),
+                    ),
+                    SizedBox(height: 12),
+                  ],
                   Text(words.wantsToConnect, style: Look.title),
                   const SizedBox(height: 10),
                   Panel(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(words.person, style: Look.small),
+                        Text(words.person, style: Look.label),
                         Text(
-                          name.isEmpty ? '—' : name,
+                          name.isEmpty ? words.noName : name,
                           key: const Key('who'),
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: Look.title,
                         ),
                         const SizedBox(height: 4),
+                        Text(words.theirId, style: Look.label),
                         Text(
-                          '${words.theirId}: ${Look.grouped(id)}',
+                          Look.grouped(id),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: Look.small,
+                          style: Look.body.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ],
                     ),
@@ -80,36 +88,36 @@ class AcceptView extends StatelessWidget {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 10),
                 ],
               ),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      key: const Key('reject'),
-                      onPressed: onReject,
-                      child: Text(words.reject),
+            ),
+          ),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  key: const Key('reject'),
+                  onPressed: onReject,
+                  child: Text(words.reject),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: ElevatedButton(
+                  key: const Key('accept'),
+                  style: ButtonStyle(
+                    padding: WidgetStateProperty.all(
+                      const EdgeInsets.symmetric(vertical: 14),
                     ),
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: ElevatedButton(
-                      key: const Key('accept'),
-                      style: ButtonStyle(
-                        padding: WidgetStateProperty.all(
-                          const EdgeInsets.symmetric(vertical: 14),
-                        ),
-                      ),
-                      onPressed: onAccept,
-                      child: Text(words.accept, maxLines: 1),
-                    ),
-                  ),
-                ],
+                  onPressed: onAccept,
+                  child: Text(words.accept, maxLines: 1),
+                ),
               ),
             ],
           ),
-        ),
+        ],
       ),
     );
   }
@@ -184,7 +192,8 @@ class ConnectedBar extends StatelessWidget {
                 children: [
                   Expanded(
                     child: Text(
-                      names,
+                      words.notChecked(names),
+                      key: const Key('names'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: Look.small,
