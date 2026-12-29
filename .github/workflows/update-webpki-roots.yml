@@ -24,6 +24,8 @@ concurrency:
 
 jobs:
   update:
+    # DeskInvolve fork: upstream's automation must not run here.
+    if: github.repository == 'rustdesk/rustdesk'
     runs-on: ubuntu-latest
     permissions:
       contents: write

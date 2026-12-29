@@ -11,6 +11,8 @@ on:
 
 jobs:
   run-flutter-tag-build:
+    # DeskInvolve fork: upstream's automation must not run here.
+    if: github.repository == 'rustdesk/rustdesk'
     uses: ./.github/workflows/flutter-build.yml
     secrets: inherit
     with:

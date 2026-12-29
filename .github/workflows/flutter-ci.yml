@@ -19,6 +19,8 @@ on:
 
 jobs:
   run-ci:
+    # DeskInvolve fork: upstream's automation must not run here.
+    if: github.repository == 'rustdesk/rustdesk'
     uses: ./.github/workflows/flutter-build.yml
     with:
       upload-artifact: false
