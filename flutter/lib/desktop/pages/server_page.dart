@@ -631,8 +631,9 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
         padding: EdgeInsets.all(8.0),
         child: InkWell(
           onTap: canModify
-              ? () =>
-                  checkClickTime(widget.client.id, () => onTap?.call(!enabled))
+              ? () => enabled
+                  ? onTap?.call(false) // Switching off is never held up.
+                  : checkClickTime(widget.client.id, () => onTap?.call(true))
               : null,
           child: Column(
             mainAxisAlignment: MainAxisAlignment.spaceAround,
@@ -953,6 +954,7 @@ class _CmControlPanel extends StatelessWidget {
                   context,
                   color: Colors.red,
                   onClick: () => closeVoiceCall(),
+                  stops: true,
                   icon: Icon(
                     Icons.call_end_rounded,
                     color: Colors.white,
@@ -986,6 +988,7 @@ class _CmControlPanel extends StatelessWidget {
                   context,
                   color: Colors.red,
                   onClick: () => handleVoiceCall(false),
+                  stops: true,
                   icon: Icon(
                     Icons.phone_disabled_rounded,
                     color: Colors.white,
@@ -1019,6 +1022,7 @@ class _CmControlPanel extends StatelessWidget {
               child: buildButton(context,
                   color: Colors.redAccent,
                   onClick: handleDisconnect,
+                  stops: true,
                   text: 'Disconnect',
                   icon: Icon(
                     Icons.link_off_rounded,
@@ -1098,6 +1102,7 @@ class _CmControlPanel extends StatelessWidget {
                 color: Colors.transparent,
                 border: Border.all(color: Colors.grey),
                 onClick: handleDisconnect,
+                stops: true,
                 text: 'Cancel',
                 textColor: null,
               ),
@@ -1116,7 +1121,8 @@ class _CmControlPanel extends StatelessWidget {
       required String text,
       required Color? textColor,
       String? tooltip,
-      GestureTapDownCallback? onTapDown}) {
+      GestureTapDownCallback? onTapDown,
+      bool stops = false}) {
     assert(!(onClick == null && onTapDown == null));
     Widget textWidget;
     if (icon != null) {
@@ -1143,7 +1149,8 @@ class _CmControlPanel extends StatelessWidget {
         borderRadius: borderRadius,
         onTap: () {
           if (onClick == null) return;
-          checkClickTime(client.id, onClick);
+          // A click that ends something is never held up, whoever made it.
+          stops ? onClick() : checkClickTime(client.id, onClick);
         },
         onTapDown: (details) {
           if (onTapDown == null) return;

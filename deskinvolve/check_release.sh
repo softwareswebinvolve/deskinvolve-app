@@ -14,8 +14,24 @@ for target in "$@"; do
       api.rustdesk.com admin.rustdesk.com rs-ny.rustdesk.com; do
       if LC_ALL=C grep -aqF -- "$text" "$file"; then echo "FOUND $text in $file"; bad=1; fi
     done
+    # The builder's home folder can carry a person's name.
+    if [ -n "${HOME:-}" ] && LC_ALL=C grep -aqF -- "$HOME/" "$file"; then
+      echo "FOUND the home folder of this computer in $file"; bad=1
+    fi
   done < <(find "$target" -type f -print0)
   # A Mac app may load libraries only from itself or from macOS.
+  if [[ "$target" == *.app ]]; then
+    for file in LICENCE NOTICE.txt; do
+      [ -s "$target/Contents/Resources/$file" ] || { echo "MISSING $file in $target"; bad=1; }
+    done
+    # Support opens no links; the connecting app only its own.
+    links=$(plutil -extract CFBundleURLTypes json -o - "$target/Contents/Info.plist" 2>/dev/null || true)
+    case "$(basename "$target")" in
+      *Support.app) [[ "$links" != *CFBundleURLSchemes* ]] || { echo "LINK TYPE in $target"; bad=1; } ;;
+      *) [[ "$links" == *'"deskinvolve"'* && "$links" != *rustdesk* ]] ||
+           { echo "WRONG LINK TYPE in $target"; bad=1; } ;;
+    esac
+  fi
   if [[ "$target" == *.app ]] && command -v otool >/dev/null; then
     while IFS= read -r -d '' file; do
       foreign=$(otool -L "$file" 2>/dev/null | awk '/^\t/ {print $1}' |

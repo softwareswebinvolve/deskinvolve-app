@@ -7,7 +7,7 @@ import 'words.dart';
 enum Help { idle, sending, waiting, connecting, missed, ended, offline, busy }
 
 /// Whether this computer can be reached, and if not, why.
-enum Reach { ready, starting, noServer, paused, needsPermission }
+enum Reach { ready, starting, noServer, paused, needsPermission, unreadable }
 
 class SupportHomeView extends StatefulWidget {
   const SupportHomeView({
@@ -69,13 +69,18 @@ class _SupportHomeViewState extends State<SupportHomeView> {
   }
 
   void _copy(Words words) async {
-    widget.onCopy(words.copyText(Look.grouped(widget.id), widget.password));
+    widget.onCopy(words.copyText(Look.grouped(_id), _password));
     setState(() => _copied = true);
     await Future.delayed(const Duration(seconds: 2));
     if (mounted) setState(() => _copied = false);
   }
 
-  bool get _ready => widget.reach == Reach.ready && widget.id.isNotEmpty;
+  /// Both are invented while the settings cannot be read.
+  bool get _real => widget.reach != Reach.unreadable;
+  String get _id => _real ? widget.id : '';
+  String get _password => _real ? widget.password : '';
+
+  bool get _ready => widget.reach == Reach.ready && _id.isNotEmpty;
 
   @override
   Widget build(BuildContext context) {
@@ -169,8 +174,8 @@ class _SupportHomeViewState extends State<SupportHomeView> {
     var color = Look.red;
     switch (widget.reach) {
       case Reach.ready:
-        text = widget.id.isEmpty ? words.starting : words.ready;
-        color = widget.id.isEmpty ? Look.muted : Look.green;
+        text = _id.isEmpty ? words.starting : words.ready;
+        color = _id.isEmpty ? Look.muted : Look.green;
         break;
       case Reach.starting:
         text = words.starting;
@@ -178,6 +183,9 @@ class _SupportHomeViewState extends State<SupportHomeView> {
         break;
       case Reach.noServer:
         text = words.noServer;
+        break;
+      case Reach.unreadable:
+        text = words.unreadable;
         break;
       default:
         text = words.paused;
@@ -216,7 +224,7 @@ class _SupportHomeViewState extends State<SupportHomeView> {
 
   /// First way: someone the person knows. Works without Webinvolve and never names it.
   Widget _known(Words words) {
-    final hasPassword = widget.password.isNotEmpty;
+    final hasPassword = _password.isNotEmpty;
     final color = _ready ? Look.heading : Look.muted;
     return Panel(
       child: Column(
@@ -229,7 +237,7 @@ class _SupportHomeViewState extends State<SupportHomeView> {
             fit: BoxFit.scaleDown,
             alignment: Alignment.centerLeft,
             child: SelectableText(
-              widget.id.isEmpty ? '…' : Look.grouped(widget.id),
+              _id.isEmpty ? '…' : Look.grouped(_id),
               key: const Key('id'),
               maxLines: 1,
               style: TextStyle(
@@ -249,7 +257,7 @@ class _SupportHomeViewState extends State<SupportHomeView> {
                   children: [
                     Text(words.password, style: Look.label),
                     SelectableText(
-                      hasPassword ? widget.password : '…',
+                      hasPassword ? _password : '…',
                       key: const Key('password'),
                       maxLines: 1,
                       style: TextStyle(

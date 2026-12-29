@@ -220,6 +220,7 @@ Reach supportReach({
   required Iterable<bool> permissions,
   required SvcStatus service,
 }) {
+  if (service == SvcStatus.unreadable) return Reach.unreadable;
   if (paused) return Reach.paused;
   if (permissions.contains(false)) return Reach.needsPermission;
   switch (service) {
@@ -229,5 +230,7 @@ Reach supportReach({
       return Reach.starting;
     case SvcStatus.notReady:
       return Reach.noServer;
+    case SvcStatus.unreadable:
+      return Reach.unreadable;
   }
 }

@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/deskinvolve/app.dart';
+import 'package:flutter_hbb/deskinvolve/support_screen.dart';
 import 'package:flutter_hbb/deskinvolve/support_view.dart';
 import 'package:flutter_hbb/deskinvolve/words.dart';
+import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'screens.dart';
@@ -107,6 +110,7 @@ void main() {
     (tester) async {
       for (final entry in {
         Reach.noServer: 'Check your internet',
+        Reach.unreadable: 'cannot read its settings',
         Reach.paused: 'turned off',
         Reach.needsPermission: 'allow two things on your Mac',
       }.entries) {
@@ -125,7 +129,9 @@ void main() {
         expect(find.textContaining(entry.value), findsOneWidget);
         expect(
           find.byType(ElevatedButton),
-          entry.key == Reach.noServer ? findsNothing : findsOneWidget,
+          entry.key == Reach.noServer || entry.key == Reach.unreadable
+              ? findsNothing
+              : findsOneWidget,
         );
       }
       await show(tester, home(reach: Reach.noServer));
@@ -136,6 +142,30 @@ void main() {
       expect(calls, ['fix']);
     },
   );
+
+  testWidgets('an invented ID and password are never shown', (tester) async {
+    await show(tester, home(reach: Reach.unreadable));
+    expect(find.text('123 456 789'), findsNothing);
+    expect(find.text('k7m2qp'), findsNothing);
+    expect(find.textContaining('internet'), findsNothing);
+    await shot(tester, 'support-unreadable');
+    await show(tester, home(reach: Reach.unreadable), hindi: true);
+    await shot(tester, 'support-unreadable-hi');
+  });
+
+  test('unreadable settings come before every other reason', () {
+    expect(
+      supportReach(
+        paused: true,
+        permissions: [false],
+        service: serviceStatus(-2),
+      ),
+      Reach.unreadable,
+    );
+    expect(serviceStatus(-1), SvcStatus.notReady);
+    expect(serviceStatus(0), SvcStatus.connecting);
+    expect(serviceStatus(1), SvcStatus.ready);
+  });
 
   testWidgets('the first way never mentions Webinvolve', (tester) async {
     await show(tester, home());
