@@ -3645,6 +3645,10 @@ impl LoginConfigHandler {
             platform: pi.platform.clone(),
         };
         let mut config = self.load_config();
+        if config.info.platform.is_empty() {
+            // The first connection to this computer. Later, what the person chose stays.
+            config.allow_swap_key.v = swap_keys_by_default(cfg!(target_os = "macos"), &pi.platform);
+        }
         config.info = serde;
         let password = self.password.clone();
         let password0 = config.password.clone();
@@ -5056,6 +5060,71 @@ pub fn check_if_retry(msgtype: &str, title: &str, text: &str, retry_for_relay: b
                 && !text.to_lowercase().contains("restricted")
                 && !text.to_lowercase().contains("incoming only")
                 && !text.to_lowercase().contains("not allowed")))
+}
+
+/// On a Mac, copy and paste are Command+C and Command+V. A Windows computer expects Control, so
+/// both keys change places there. In every other direction the keys stay as they are.
+fn swap_keys_by_default(on_mac: bool, other_platform: &str) -> bool {
+    on_mac && other_platform == crate::PLATFORM_WINDOWS
+}
+
+#[cfg(test)]
+mod swap_key_tests {
+    use super::*;
+
+    #[test]
+    fn mac_shortcuts_work_on_windows_only() {
+        for (on_mac, other, swapped) in [
+            (true, "Windows", true),
+            (true, "Mac OS", false),
+            (true, "Linux", false),
+            (false, "Mac OS", false),
+            (false, "Windows", false),
+        ] {
+            assert_eq!(swap_keys_by_default(on_mac, other), swapped, "{on_mac} {other}");
+        }
+    }
+
+    /// What is really sent when someone presses Command on a Mac.
+    #[test]
+    fn command_arrives_as_control() {
+        let session = crate::ui_session_interface::Session::<crate::flutter::FlutterHandler>::default();
+        {
+            let mut login = session.lc.write().unwrap();
+            login.config.allow_swap_key.v = true;
+            login.config.info.platform = crate::PLATFORM_WINDOWS.to_owned();
+        }
+        let scancode = |key| rdev::win_scancode_from_key(key).unwrap();
+        let mut key = KeyEvent::new();
+        key.modifiers = vec![ControlKey::Meta.into()];
+        key.set_chr(scancode(rdev::Key::MetaLeft));
+        session.swap_modifier_key(&mut key);
+        assert_eq!(key.chr(), scancode(rdev::Key::ControlLeft));
+        assert_eq!(key.modifiers, vec![ControlKey::Control.into()]);
+        // The letters stay.
+        key.set_chr(scancode(rdev::Key::KeyC));
+        session.swap_modifier_key(&mut key);
+        assert_eq!(key.chr(), scancode(rdev::Key::KeyC));
+    }
+
+    #[test]
+    fn a_choice_made_later_stays() {
+        PeerConfig::remove("swap-key-test");
+        let mut login = LoginConfigHandler::default();
+        login.id = "swap-key-test".to_owned();
+        let windows = PeerInfo {
+            platform: "Windows".to_owned(),
+            version: "1.4.5".to_owned(),
+            ..Default::default()
+        };
+        login.handle_peer_info(&windows);
+        let on_mac = cfg!(target_os = "macos");
+        assert_eq!(login.get_toggle_option("allow_swap_key"), on_mac);
+        login.toggle_option("allow_swap_key".to_owned());
+        login.handle_peer_info(&windows);
+        assert_eq!(login.get_toggle_option("allow_swap_key"), !on_mac);
+        PeerConfig::remove("swap-key-test");
+    }
 }
 
 #[cfg(test)]
