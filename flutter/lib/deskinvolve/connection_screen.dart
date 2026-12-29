@@ -6,6 +6,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/server_page.dart';
 import 'package:flutter_hbb/desktop/widgets/windows_cm_window_position.dart';
+import 'package:flutter_hbb/main.dart' show sayCmWindowIsThere;
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
 import 'package:get/get.dart';
@@ -70,11 +71,16 @@ class _ConnectionScreenState extends State<ConnectionScreen>
     with WindowListener {
   Size? _size;
   late final Timer _screens;
+  late final Timer _signs;
 
   @override
   void initState() {
     super.initState();
     windowManager.addListener(this);
+    _signs = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => sayCmWindowIsThere(),
+    );
     // A screen that is unplugged or changed does not count as a move.
     _screens = Timer.periodic(
       const Duration(seconds: 2),
@@ -85,6 +91,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
   @override
   void dispose() {
     _screens.cancel();
+    _signs.cancel();
     windowManager.removeListener(this);
     super.dispose();
   }

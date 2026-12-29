@@ -339,6 +339,17 @@ showCmWindow({bool isStartup = false}) async {
   }
 }
 
+/// Every second while someone is connected or asks: the core ends a session when this stops
+/// (`src/window_watch.rs`). "Show desktop" must not hide the bar.
+Future<void> sayCmWindowIsThere() async {
+  if (!_isCmReadyToShow || gFFI.serverModel.clients.isEmpty) return;
+  if (await windowManager.isMinimized() || !await windowManager.isVisible()) {
+    await windowManager.restore();
+    await windowManager.show(inactive: true);
+  }
+  await _reportCmWindow();
+}
+
 /// What the core waits for before it shares anything (`src/ui_cm_interface.rs`).
 Future<void> _reportCmWindow() async {
   final shown =
