@@ -1,0 +1,577 @@
+name: DeskInvolve build
+
+# Our build of the desktop apps. The steps follow upstream's flutter-build.yml (that workflow
+# also publishes releases, so it is not called directly). Compare the two after an upstream merge;
+# tool versions are read from flutter-build.yml by deskinvolve-versions.sh.
+#
+# Standard GitHub-hosted runners only: free for public repositories. Never use -large/-xlarge.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deskinvolve-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # "baseline-unmodified": upstream's application source, only CI and the submodule URL differ.
+  BUILD_LABEL: baseline-unmodified
+  RETENTION_DAYS: 5
+  # Signing with a real certificate is off. To turn it on, set the repository variables to 'true'
+  # and add the secrets the steps name. Never on for pull requests.
+  SIGN_WINDOWS: ${{ github.event_name != 'pull_request' && vars.DESKINVOLVE_SIGN_WINDOWS == 'true' }}
+  SIGN_MACOS: ${{ github.event_name != 'pull_request' && vars.DESKINVOLVE_SIGN_MACOS == 'true' }}
+
+jobs:
+  bridge:
+    uses: ./.github/workflows/bridge.yml
+    with:
+      use-cache: false
+
+  topmost-window:
+    uses: ./.github/workflows/third-party-RustDeskTempTopMostWindow.yml
+    with:
+      upload-artifact: true
+      target: windows-2022
+      configuration: Release
+      platform: x64
+      target_version: Windows10
+
+  windows-x64:
+    name: Windows x64
+    needs: [bridge, topmost-window]
+    runs-on: windows-2022
+    timeout-minutes: 150
+    env:
+      TARGET: x86_64-pc-windows-msvc
+      TRIPLET: x64-windows-static
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Load upstream tool versions
+        shell: bash
+        run: bash .github/scripts/deskinvolve-versions.sh
+
+      - name: Restore bridge files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bridge-artifact
+          path: ./
+
+      - name: Install LLVM and Clang
+        uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
+        with:
+          version: ${{ env.LLVM_VERSION }}
+
+      - name: Install flutter
+        uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
+        with:
+          channel: "stable"
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          architecture: x64
+
+      - name: Replace engine with rustdesk custom flutter engine
+        # Fixes https://github.com/flutter/flutter/issues/155685
+        run: |
+          flutter doctor -v
+          flutter precache --windows
+          Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
+          if ((Get-FileHash windows-x64-release.zip -Algorithm SHA256).Hash -ne 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e') { throw 'windows-x64-release.zip: SHA-256 mismatch' }
+          Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release
+          mv -Force windows-x64-release/*  C:/hostedtoolcache/windows/flutter/stable-${{ env.FLUTTER_VERSION }}-x64/bin/cache/artifacts/engine/windows-x64-release/
+
+      - name: Patch flutter
+        shell: bash
+        run: |
+          patch="$PWD/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+          cd "$(dirname "$(dirname "$(which flutter)")")"
+          cp "$patch" .
+          git apply "$(basename "$patch")"
+
+      - name: Get Flutter packages (lockfile enforced)
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.SCITER_RUST_VERSION }}
+          targets: ${{ env.TARGET }}
+          components: "rustfmt"
+
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+
+      - name: Restore vcpkg binary cache
+        id: vcpkg-cache
+        uses: ./.github/actions/vcpkg-cache-restore
+        with:
+          name: ${{ env.TARGET }}
+
+      - name: Install vcpkg dependencies
+        shell: bash
+        env:
+          VCPKG_BINARY_SOURCES: ${{ steps.vcpkg-cache.outputs.binary-sources }}
+          VCPKG_DEFAULT_HOST_TRIPLET: ${{ env.TRIPLET }}
+        run: |
+          if ! "$VCPKG_ROOT/vcpkg" install --triplet "$TRIPLET" --x-install-root="$VCPKG_ROOT/installed"; then
+            find "$VCPKG_ROOT/buildtrees" -name "*.log" -size -200k -print -exec tail -n 60 {} \;
+            exit 1
+          fi
+
+      - name: Save vcpkg binary cache
+        # Saves only when a package was built, so an unchanged run stores nothing.
+        uses: ./.github/actions/vcpkg-cache-save
+        with:
+          name: ${{ env.TARGET }}
+
+      - name: Build
+        run: |
+          python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec --vram
+          if ($LASTEXITCODE -ne 0) { throw "build.py exited with $LASTEXITCODE" }
+          mv ./flutter/build/windows/x64/runner/Release ./rustdesk
+
+      - name: Add upstream's drivers
+        run: |
+          function Get-Verified($uri, $sha256) {
+            $file = Split-Path $uri -Leaf
+            Invoke-WebRequest -Uri $uri -OutFile $file
+            if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $sha256) { throw "${file}: SHA-256 mismatch" }
+            Expand-Archive $file -DestinationPath .
+          }
+          Get-Verified https://github.com/rustdesk-org/rdev/releases/download/usbmmidd_v2/usbmmidd_v2.zip 629b51e9944762bae73948171c65d09a79595cf4c771a82ebc003fbba5b24f51
+          Remove-Item -Path usbmmidd_v2\Win32 -Recurse
+          Remove-Item -Path "usbmmidd_v2\deviceinstaller64.exe", "usbmmidd_v2\deviceinstaller.exe", "usbmmidd_v2\usbmmidd.bat"
+          mv -Force .\usbmmidd_v2 ./rustdesk
+          Get-Verified https://github.com/rustdesk/hbb_common/releases/download/driver/rustdesk_printer_driver_v4-1.4.zip c4cf4d3b48c4d9079b243edc43bb1db03b076282bc259c9f49883e9db20fa8b5
+          Get-Verified https://github.com/rustdesk/hbb_common/releases/download/driver/printer_driver_adapter.zip e90e5d52c8807b4c6293c78a52479338715e0bf396b1b34802777b8c452e6781
+          mkdir ./rustdesk/drivers
+          mv -Force .\rustdesk_printer_driver_v4-1.4 ./rustdesk/drivers/RustDeskPrinterDriver
+          mv -Force .\printer_driver_adapter.dll ./rustdesk
+
+      - name: Copy Runner.res for the portable packer
+        shell: bash
+        run: |
+          runner_res=$(find . -name "Runner.res" | head -n 1)
+          test -n "$runner_res"
+          cp "$runner_res" ./libs/portable/Runner.res
+
+      - name: Add the topmost window helper
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: topmostwindow-artifacts-x64
+          path: ./rustdesk
+
+      - name: Check that the app starts and reports its version
+        run: |
+          $reported = (& ".\rustdesk\rustdesk.exe" --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "rustdesk --version exited with $LASTEXITCODE" }
+          if ($reported -cne $env:VERSION) { throw "Reported version '$reported', expected '$env:VERSION'" }
+          Write-Output "Reported version: $reported"
+
+      - name: Sign app files (off)
+        if: env.SIGN_WINDOWS == 'true'
+        uses: ./.github/actions/deskinvolve-sign-windows
+        with:
+          path: ./rustdesk
+          pfx-base64: ${{ secrets.WINDOWS_PFX_BASE64 }}
+          pfx-password: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+
+      - name: Build self-extracted executable
+        shell: bash
+        run: |
+          sed -i '/dpiAware/d' res/manifest.xml
+          pushd ./libs/portable
+          pip3 install -r requirements.txt
+          python3 ./generate.py -f ../../rustdesk/ -o . -e ../../rustdesk/rustdesk.exe
+          popd
+          mkdir -p ./out
+          mv ./target/release/rustdesk-portable-packer.exe "./out/rustdesk-$VERSION-x86_64-$BUILD_LABEL.exe"
+
+      - name: Add MSBuild to PATH
+        uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
+        with:
+          msbuild-architecture: x86
+
+      - name: Build msi
+        run: |
+          pushd ./res/msi
+          python preprocess.py --arp -d ../../rustdesk
+          if ($LASTEXITCODE -ne 0) { throw "preprocess.py exited with $LASTEXITCODE" }
+          nuget restore msi.sln
+          msbuild msi.sln -p:Configuration=Release -p:Platform=x64 /p:TargetVersion=Windows10
+          if ($LASTEXITCODE -ne 0) { throw "msbuild exited with $LASTEXITCODE" }
+          $msi = Get-ChildItem ./Package/bin/*/Release/en-us/Package.msi | Select-Object -First 1
+          mv $msi.FullName "../../out/rustdesk-$env:VERSION-x86_64-$env:BUILD_LABEL.msi"
+
+      - name: Sign installers (off)
+        if: env.SIGN_WINDOWS == 'true'
+        uses: ./.github/actions/deskinvolve-sign-windows
+        with:
+          path: ./out
+          pfx-base64: ${{ secrets.WINDOWS_PFX_BASE64 }}
+          pfx-password: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+
+      - name: Show checksums
+        shell: bash
+        run: cd out && ls -l && sha256sum *
+
+      - name: Upload
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ env.BUILD_LABEL }}-windows-x64
+          path: out/*
+          if-no-files-found: error
+          retention-days: ${{ env.RETENTION_DAYS }}
+
+  macos:
+    name: macOS ${{ matrix.arch }}
+    needs: [bridge]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            os: macos-26
+            target: aarch64-apple-darwin
+            bridge: bridge-artifact-flutter-3.44
+            build-args: "--screencapturekit"
+          - arch: x86_64
+            os: macos-26-intel
+            target: x86_64-apple-darwin
+            bridge: bridge-artifact
+            build-args: ""
+    env:
+      APP: flutter/build/macos/Build/Products/Release/RustDesk.app
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Load upstream tool versions
+        run: bash .github/scripts/deskinvolve-versions.sh
+
+      - name: Install build tools
+        run: |
+          brew install llvm create-dmg
+          command -v pkg-config || brew install pkg-config
+          # NASM 2.x on purpose: 3.x breaks aom and other multimedia libraries.
+          curl -fsSLO --retry 3 https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
+          echo "0d29bcd8a5fc617333f4549c7c1f93d1866a4a0915c40359e0a8585bb1a5aa75  nasm-2.16.03-macosx.zip" | shasum -a 256 -c -
+          unzip -q nasm-2.16.03-macosx.zip
+          sudo cp nasm-2.16.03/nasm /usr/local/bin/nasm
+          nasm --version
+
+      - name: Install flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: "stable"
+          flutter-version: ${{ matrix.arch == 'arm64' && env.FLUTTER_MACOS_ARM_VERSION || env.FLUTTER_VERSION }}
+
+      - name: Patch flutter
+        run: |
+          flutter_root="$(dirname "$(dirname "$(which flutter)")")"
+          if [ "${{ matrix.arch }}" = "arm64" ]; then
+            # 3.44 would otherwise migrate the project off CocoaPods.
+            flutter config --no-enable-swift-package-manager
+          else
+            git -C "$flutter_root" apply "$GITHUB_WORKSPACE/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+          fi
+          # https://github.com/flutter/flutter/issues/133533
+          binding="$flutter_root/packages/flutter/lib/src/scheduler/binding.dart"
+          sed -i -e 's/_setFramesEnabledState(false);/\/\/_setFramesEnabledState(false);/g' "$binding"
+          grep -n '_setFramesEnabledState(false);' "$binding"
+
+      - name: Patch sources for Flutter 3.44 (arm64)
+        if: matrix.arch == 'arm64'
+        run: |
+          brew install gnu-sed
+          export PATH="$(brew --prefix gnu-sed)/libexec/gnubin:$PATH"
+          bash .github/patches/apply_flutter_3.44_source_patches.sh
+
+      - name: Get Flutter packages (lockfile enforced)
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.MAC_RUST_VERSION }}
+          targets: ${{ matrix.target }}
+          components: "rustfmt"
+
+      - name: Restore bridge files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ matrix.bridge }}
+          path: ./
+
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+
+      - name: Restore vcpkg binary cache
+        id: vcpkg-cache
+        uses: ./.github/actions/vcpkg-cache-restore
+        with:
+          name: ${{ matrix.target }}
+
+      - name: Install vcpkg dependencies
+        env:
+          VCPKG_BINARY_SOURCES: ${{ steps.vcpkg-cache.outputs.binary-sources }}
+        run: |
+          if ! "$VCPKG_ROOT/vcpkg" install --x-install-root="$VCPKG_ROOT/installed"; then
+            find "$VCPKG_ROOT/buildtrees" -name "*.log" -size -200k -print -exec tail -n 60 {} \;
+            exit 1
+          fi
+
+      - name: Save vcpkg binary cache
+        uses: ./.github/actions/vcpkg-cache-save
+        with:
+          name: ${{ matrix.target }}
+
+      - name: Build
+        run: |
+          if [ "${{ matrix.arch }}" = "arm64" ]; then
+            # As upstream: ScreenCaptureKit needs macOS 12.3.
+            MIN_MACOS_VERSION="12.3"
+            sed -i -e "s/MACOSX_DEPLOYMENT_TARGET\=[0-9]*.[0-9]*/MACOSX_DEPLOYMENT_TARGET=${MIN_MACOS_VERSION}/" build.py
+            sed -i -e "s/platform :osx, '.*'/platform :osx, '${MIN_MACOS_VERSION}'/" flutter/macos/Podfile
+            sed -i -e "s/osx_minimum_system_version = \"[0-9]*.[0-9]*\"/osx_minimum_system_version = \"${MIN_MACOS_VERSION}\"/" Cargo.toml
+            sed -i -e "s/MACOSX_DEPLOYMENT_TARGET = [0-9]*.[0-9]*;/MACOSX_DEPLOYMENT_TARGET = ${MIN_MACOS_VERSION};/" flutter/macos/Runner.xcodeproj/project.pbxproj
+            echo "MACOSX_DEPLOYMENT_TARGET=${MIN_MACOS_VERSION}" >> "$GITHUB_ENV"
+          fi
+          ./build.py --flutter --hwcodec --unix-file-copy-paste ${{ matrix.build-args }}
+
+      - name: Import the Developer ID certificate (off)
+        if: env.SIGN_MACOS == 'true'
+        uses: apple-actions/import-codesign-certs@253ddeeac23f2bdad1646faac5c8c2832e800071 # v1
+        with:
+          p12-file-base64: ${{ secrets.MACOS_P12_BASE64 }}
+          p12-password: ${{ secrets.MACOS_P12_PASSWORD }}
+
+      - name: Sign with the Developer ID certificate (off)
+        # Notarization still has to be added before this is switched on.
+        if: env.SIGN_MACOS == 'true'
+        env:
+          IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
+        run: bash .github/scripts/sign-macos-app.sh "$APP" "$IDENTITY" flutter/macos/Runner/Release.entitlements
+
+      - name: Sign ad hoc (free)
+        if: env.SIGN_MACOS != 'true'
+        run: |
+          # Upstream's script signs each component with the hardened runtime. Ad-hoc signatures have
+          # no team ID, so library validation would refuse the app's own frameworks: allow them here
+          # only. The rest of the hardened runtime stays on.
+          entitlements="$RUNNER_TEMP/adhoc.entitlements"
+          cp flutter/macos/Runner/Release.entitlements "$entitlements"
+          plutil -insert 'com\.apple\.security\.cs\.disable-library-validation' -bool true "$entitlements"
+          bash .github/scripts/sign-macos-app.sh "$APP" - "$entitlements"
+
+      - name: Create dmg
+        run: |
+          # More unmount attempts, as upstream: the runner's disk image daemon is slow.
+          create_dmg="$(readlink -f "$(command -v create-dmg)")"
+          sed -i -e 's/MAXIMUM_UNMOUNTING_ATTEMPTS=3/MAXIMUM_UNMOUNTING_ATTEMPTS=7/' "$create_dmg"
+          mkdir -p out
+          create-dmg --icon "RustDesk.app" 200 190 --hide-extension "RustDesk.app" --window-size 800 400 --app-drop-link 600 185 "out/rustdesk-$VERSION-${{ matrix.arch }}-$BUILD_LABEL.dmg" "$APP"
+
+      - name: Check the app inside the dmg
+        run: |
+          mnt="$RUNNER_TEMP/mnt"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" out/*.dmg
+          app="$mnt/RustDesk.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dvv "$app"
+          lipo -archs "$app/Contents/MacOS/RustDesk"
+          # Fails if macOS refuses the signature or a framework.
+          reported="$("$app/Contents/MacOS/RustDesk" --version)"
+          echo "Reported version: $reported"
+          test "$reported" = "$VERSION"
+          otool -L "$app/Contents/MacOS/service"
+          hdiutil detach "$mnt" || hdiutil detach -force "$mnt"
+
+      - name: Show checksums
+        run: cd out && ls -l && shasum -a 256 *
+
+      - name: Upload
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ env.BUILD_LABEL }}-macos-${{ matrix.arch }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: ${{ env.RETENTION_DAYS }}
+
+  # 32-bit Windows uses upstream's older Sciter interface. Allowed to fail.
+  windows-x86:
+    name: Windows x86 (Sciter, may fail)
+    runs-on: windows-2022
+    timeout-minutes: 150
+    continue-on-error: true
+    env:
+      TARGET: i686-pc-windows-msvc
+      TRIPLET: x86-windows-static
+      NIGHTLY: nightly-2023-10-13-i686-pc-windows-msvc
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Load upstream tool versions
+        shell: bash
+        run: bash .github/scripts/deskinvolve-versions.sh
+
+      - name: Install LLVM and Clang
+        uses: rustdesk-org/install-llvm-action-32bit@6aa7d9ad3df84dff01cd4596dd0fc880a7f47fce # commit 2026-05-26
+        with:
+          version: ${{ env.LLVM_VERSION }}
+
+      - name: Install Rust toolchain
+        # Sciter needs this nightly; see build-for-windows-sciter in flutter-build.yml.
+        shell: bash
+        run: |
+          rustup toolchain install "$NIGHTLY" --target "$TARGET" --component rustfmt \
+            --profile minimal --no-self-update --force-non-host
+          rustup default "$NIGHTLY" --force-non-host
+
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+
+      - name: Restore vcpkg binary cache
+        id: vcpkg-cache
+        uses: ./.github/actions/vcpkg-cache-restore
+        with:
+          name: ${{ env.TARGET }}
+
+      - name: Install vcpkg dependencies
+        shell: bash
+        env:
+          VCPKG_BINARY_SOURCES: ${{ steps.vcpkg-cache.outputs.binary-sources }}
+          VCPKG_DEFAULT_HOST_TRIPLET: ${{ env.TRIPLET }}
+        run: |
+          if ! "$VCPKG_ROOT/vcpkg" install --triplet "$TRIPLET" --x-install-root="$VCPKG_ROOT/installed"; then
+            find "$VCPKG_ROOT/buildtrees" -name "*.log" -size -200k -print -exec tail -n 60 {} \;
+            exit 1
+          fi
+
+      - name: Save vcpkg binary cache
+        uses: ./.github/actions/vcpkg-cache-save
+        with:
+          name: ${{ env.TARGET }}
+
+      - name: Build
+        shell: bash
+        run: |
+          python3 res/inline-sciter.py
+          sed -i 's/branch = "dyn"/branch = "dyn_x86"/g' ./Cargo.toml
+          cargo update -p sciter-rs --precise 674e07d3066ca9a92ced3816203ab6b652629d1e
+          cargo build --locked --features inline,vram,hwcodec --release --bins
+          mkdir -p ./Release
+          mv ./target/release/rustdesk.exe ./Release/rustdesk.exe
+          curl -fL --retry 3 -o ./Release/sciter.dll https://github.com/c-smile/sciter-sdk/raw/f33df075d9eb2f8d252cb88f1b2c8096e56197ed/bin.win/x32/sciter.dll
+          echo "285f3e6a051a7c61845cd7e4d2120781b6bdf411239f70a85c65b38a52d38f28  ./Release/sciter.dll" | sha256sum -c -
+          curl -fL --retry 3 -o ./usbmmidd_v2.zip https://github.com/rustdesk-org/rdev/releases/download/usbmmidd_v2/usbmmidd_v2.zip
+          echo "629b51e9944762bae73948171c65d09a79595cf4c771a82ebc003fbba5b24f51  usbmmidd_v2.zip" | sha256sum -c -
+          unzip -q usbmmidd_v2.zip
+          # The x64 files stay: this build may run on 64-bit Windows.
+          rm -rf ./usbmmidd_v2/deviceinstaller.exe ./usbmmidd_v2/usbmmidd.bat
+          mv ./usbmmidd_v2 ./Release
+
+      - name: Check that the app starts and reports its version
+        run: |
+          $reported = (& ".\Release\rustdesk.exe" --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "rustdesk --version exited with $LASTEXITCODE" }
+          if ($reported -cne $env:VERSION) { throw "Reported version '$reported', expected '$env:VERSION'" }
+          Write-Output "Reported version: $reported"
+
+      - name: Sign app files (off)
+        if: env.SIGN_WINDOWS == 'true'
+        uses: ./.github/actions/deskinvolve-sign-windows
+        with:
+          path: ./Release
+          pfx-base64: ${{ secrets.WINDOWS_PFX_BASE64 }}
+          pfx-password: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+
+      - name: Build self-extracted executable
+        shell: bash
+        run: |
+          sed -i '/dpiAware/d' res/manifest.xml
+          pushd ./libs/portable
+          pip3 install -r requirements.txt
+          python3 ./generate.py -f ../../Release/ -o . -e ../../Release/rustdesk.exe
+          popd
+          mkdir -p ./out
+          mv ./target/release/rustdesk-portable-packer.exe "./out/rustdesk-$VERSION-x86-sciter-$BUILD_LABEL.exe"
+
+      - name: Sign installer (off)
+        if: env.SIGN_WINDOWS == 'true'
+        uses: ./.github/actions/deskinvolve-sign-windows
+        with:
+          path: ./out
+          pfx-base64: ${{ secrets.WINDOWS_PFX_BASE64 }}
+          pfx-password: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+
+      - name: Show checksums
+        shell: bash
+        run: cd out && ls -l && sha256sum *
+
+      - name: Upload
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ env.BUILD_LABEL }}-windows-x86
+          path: out/*
+          if-no-files-found: error
+          retention-days: ${{ env.RETENTION_DAYS }}
+
+  checksums:
+    name: SHA256SUMS
+    needs: [windows-x64, macos, windows-x86]
+    if: ${{ !cancelled() && needs.windows-x64.result == 'success' && needs.macos.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download the builds
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: ${{ env.BUILD_LABEL }}-*
+          path: dist
+          merge-multiple: true
+
+      - name: Write SHA256SUMS
+        run: |
+          cd dist
+          sha256sum rustdesk-* | tee ../SHA256SUMS
+          { echo '```'; cat ../SHA256SUMS; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ env.BUILD_LABEL }}-SHA256SUMS
+          path: SHA256SUMS
+          if-no-files-found: error
+          retention-days: ${{ env.RETENTION_DAYS }}

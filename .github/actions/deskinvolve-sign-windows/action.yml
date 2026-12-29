@@ -1,0 +1,38 @@
+name: Sign Windows files
+description: >-
+  Signs every .exe, .dll and .msi under a folder that has no valid signature yet. Not in use: we
+  have no certificate. deskinvolve-build.yml calls it only when DESKINVOLVE_SIGN_WINDOWS is 'true'.
+inputs:
+  path:
+    description: Folder to sign, searched recursively.
+    required: true
+  pfx-base64:
+    description: The certificate, as a base64 PFX file.
+    required: true
+  pfx-password:
+    description: The PFX password.
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: pwsh
+      env:
+        SIGN_PATH: ${{ inputs.path }}
+        PFX_BASE64: ${{ inputs.pfx-base64 }}
+        PFX_PASSWORD: ${{ inputs.pfx-password }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $password = ConvertTo-SecureString $env:PFX_PASSWORD -AsPlainText -Force
+        $pfx = Join-Path $env:RUNNER_TEMP 'sign.pfx'
+        [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:PFX_BASE64))
+        try {
+          $cert = Import-PfxCertificate -FilePath $pfx -Password $password -CertStoreLocation Cert:\CurrentUser\My
+        } finally {
+          Remove-Item $pfx
+        }
+        Get-ChildItem $env:SIGN_PATH -Recurse -File -Include *.exe, *.dll, *.msi |
+          Where-Object { (Get-AuthenticodeSignature $_.FullName).Status -ne 'Valid' } |
+          ForEach-Object {
+            $result = Set-AuthenticodeSignature $_.FullName -Certificate $cert -HashAlgorithm SHA256 -TimestampServer 'http://timestamp.digicert.com'
+            if ($result.Status -ne 'Valid') { throw "$($_.FullName): $($result.Status)" }
+          }
