@@ -631,6 +631,8 @@ static APP_WINDOW_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn app_window(open: bool) {
     APP_WINDOW_OPEN.store(open, std::sync::atomic::Ordering::SeqCst);
+    #[cfg(target_os = "macos")]
+    crate::platform::macos::stay_responsive(crate::platform::macos::Busy::Window, open);
     SENDER.lock().unwrap().send(ipc::Data::AppWindow(open)).ok();
 }
 

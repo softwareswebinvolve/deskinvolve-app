@@ -58,7 +58,10 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
 
   /// The window can come back without a new start, by a click on the Dock icon.
   @override
-  void onWindowFocus() => _sayOpen(true);
+  void onWindowFocus() async {
+    // A late event of a window that has just been closed does not open it again.
+    if (await windowManager.isVisible()) _sayOpen(true);
+  }
 
   void _sayOpen(bool open) =>
       bind.mainSetCommon(key: 'app-window-open', value: open ? 'Y' : 'N');

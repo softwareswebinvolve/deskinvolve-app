@@ -66,6 +66,18 @@ extern "C" {
     fn MacSetMode(display: u32, width: u32, height: u32, tryHiDPI: bool) -> BOOL;
     fn CGWarpMouseCursorPosition(newCursorPosition: CGPoint) -> CGError;
     fn CGAssociateMouseAndMouseCursorPosition(connected: BooleanT) -> CGError;
+    fn MacStayResponsive(slot: i32, on: bool);
+}
+
+/// Why macOS must not slow this process down.
+#[derive(Clone, Copy)]
+pub enum Busy {
+    Window = 0,
+    Session = 1,
+}
+
+pub fn stay_responsive(why: Busy, on: bool) {
+    unsafe { MacStayResponsive(why as i32, on) }
 }
 
 pub fn major_version() -> u32 {

@@ -1209,7 +1209,8 @@ void checkClickTime(int id, Function() callback) async {
   await bind.cmCheckClickTime(connId: id);
   Timer(const Duration(milliseconds: 120), () async {
     var d = clickCallbackTime - await bind.cmGetClickTime();
-    if (d > 120) callback();
+    // More than upstream's 120 ms: a busy computer delivers a caller's click later.
+    if (d > 500) callback();
   });
 }
 

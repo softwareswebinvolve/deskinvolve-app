@@ -317,6 +317,7 @@ pub fn core_main() -> Option<CoreMainAction> {
                 return None;
             }
         } else if args[0] == "--tray" {
+            hbb_common::config::Config::set_is_copy(true);
             if !crate::check_process("--tray", true) {
                 crate::tray::start_tray();
             }
@@ -394,6 +395,7 @@ pub fn core_main() -> Option<CoreMainAction> {
         } else if args[0] == "--cm" {
             // call connection manager to establish connections
             // meanwhile, return true to call flutter window to show control panel
+            hbb_common::config::Config::set_is_copy(true);
             crate::ui_interface::start_option_status_sync();
         } else if args[0] == "--whiteboard" {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]

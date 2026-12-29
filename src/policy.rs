@@ -57,6 +57,8 @@ pub fn reachable() -> bool {
 fn reachable_at(now: Instant) -> bool {
     use hbb_common::config::Config;
     !config_is_on("stop-service")
+        // Never with an invented ID and keys, see `Config::is_unreadable`.
+        && !Config::is_unreadable()
         && (window_is_open(now) || Config::has_local_permanent_password())
 }
 
