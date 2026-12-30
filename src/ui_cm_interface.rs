@@ -463,8 +463,8 @@ pub fn authorize(id: i32) {
         log::warn!("Nobody is let in. {why}");
         return;
     }
-    if let Some(client) = CLIENTS.write().unwrap().get_mut(&id) {
-        client.authorized = true;
+    // Connected only when the server says so with `Data::Login`: it can still refuse.
+    if let Some(client) = CLIENTS.read().unwrap().get(&id) {
         allow_err!(client.tx.send(Data::Authorize));
     };
 }
@@ -1952,7 +1952,7 @@ mod tests {
     #[test]
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn nobody_is_accepted_beside_the_old_app_but_no_always_works() {
-        use crate::other_servers::{tests::OLD_APP_IS, OldApp};
+        use crate::other_servers::{tests::old_app_is, OldApp};
         let _alone = crate::click_clock::ONE_AT_A_TIME
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -1984,17 +1984,18 @@ mod tests {
         };
         CLIENTS.write().unwrap().insert(id, client);
         for is in [OldApp::Runs, OldApp::Unknown] {
-            *OLD_APP_IS.lock().unwrap() = Some(is);
+            old_app_is(is);
             authorize(id);
             assert!(rx.try_recv().is_err(), "{is:?}");
             assert!(!CLIENTS.read().unwrap()[&id].authorized);
             close(id);
             assert!(matches!(rx.try_recv(), Ok(Data::Close)), "{is:?}");
         }
-        *OLD_APP_IS.lock().unwrap() = Some(OldApp::Gone);
+        old_app_is(OldApp::Gone);
         authorize(id);
         assert!(matches!(rx.try_recv(), Ok(Data::Authorize)));
-        *OLD_APP_IS.lock().unwrap() = None;
+        // Not before the server says so.
+        assert!(!CLIENTS.read().unwrap()[&id].authorized);
         CLIENTS.write().unwrap().remove(&id);
     }
 

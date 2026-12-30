@@ -7,7 +7,7 @@ use hbb_common::sysinfo::{ProcessStatus, System};
 use std::{
     path::{Path, PathBuf},
     sync::Mutex,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// An old process that is just ending gets this long.
@@ -48,6 +48,30 @@ pub fn find() -> Option<Vec<u32>> {
 /// role lock and our question who made a click.
 const OLD_APP: &str = "deskinvolvesupport";
 
+/// How long it counts after it was last seen. A caller can press a button through the old app, and
+/// it ends before we look: as long as `AFTER_CALLER` for the clicks of our own callers.
+const OLD_APP_COUNTS: Duration = Duration::from_secs(5);
+
+lazy_static::lazy_static! {
+    static ref OLD_APP_SEEN: Mutex<Seen> = Default::default();
+}
+
+/// What was found last, unless it was [`OldApp::Gone`].
+#[derive(Default)]
+struct Seen(Option<(OldApp, Instant)>);
+
+impl Seen {
+    fn with(&mut self, found: OldApp, now: Instant) -> OldApp {
+        if found != OldApp::Gone {
+            self.0 = Some((found, now));
+        }
+        match self.0 {
+            Some((seen, at)) if now.saturating_duration_since(at) < OLD_APP_COUNTS => seen,
+            _ => OldApp::Gone,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum OldApp {
     Gone,
@@ -81,7 +105,14 @@ impl OldApp {
 /// somebody else who is signed in at the same time shows and controls their screen, not this one,
 /// and the person here could not even quit it. A Mac also hides who runs the old service, which
 /// lets nobody in by itself: the part that does runs as the person at the screen.
+///
+/// Known limit: an old program under another name is not found.
 pub fn old_app() -> OldApp {
+    let found = look_for_old_app();
+    OLD_APP_SEEN.lock().unwrap().with(found, Instant::now())
+}
+
+fn look_for_old_app() -> OldApp {
     #[cfg(test)]
     if let Some(told) = *tests::OLD_APP_IS.lock().unwrap() {
         return told;
@@ -441,8 +472,37 @@ pub mod tests {
         }
     }
 
-    /// What [`old_app`] says without looking.
-    pub static OLD_APP_IS: Mutex<Option<OldApp>> = Mutex::new(None);
+    /// What is found without looking. So the other tests do not depend on what else runs on this
+    /// computer. `None` looks.
+    pub(super) static OLD_APP_IS: Mutex<Option<OldApp>> = Mutex::new(Some(OldApp::Gone));
+
+    /// Forgets as well what was seen before. Set it back to [`OldApp::Gone`] at the end.
+    pub fn old_app_is(is: OldApp) {
+        *OLD_APP_IS.lock().unwrap() = Some(is);
+        *OLD_APP_SEEN.lock().unwrap() = Seen::default();
+    }
+
+    #[test]
+    fn the_old_app_counts_for_a_while_after_it_has_ended() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut seen = Seen::default();
+        assert_eq!(seen.with(OldApp::Gone, at(0)), OldApp::Gone);
+        for is in [OldApp::Runs, OldApp::Unknown] {
+            let mut seen = Seen::default();
+            assert_eq!(seen.with(is, at(0)), is);
+            // Seen again, so the time starts anew.
+            assert_eq!(seen.with(is, at(1_000)), is);
+            assert_eq!(seen.with(OldApp::Gone, at(5_900)), is);
+            assert_eq!(seen.with(OldApp::Gone, at(6_100)), OldApp::Gone);
+            assert_eq!(seen.with(OldApp::Gone, at(6_200)), OldApp::Gone);
+        }
+        // The latest one explains it.
+        let mut seen = Seen::default();
+        seen.with(OldApp::Unknown, at(0));
+        assert_eq!(seen.with(OldApp::Runs, at(10)), OldApp::Runs);
+        assert_eq!(seen.with(OldApp::Gone, at(20)), OldApp::Runs);
+    }
 
     #[test]
     fn the_old_app_is_known_by_its_program() {
@@ -486,11 +546,19 @@ pub mod tests {
         let _alone = crate::click_clock::ONE_AT_A_TIME
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        assert_eq!(
-            old_app(),
-            OldApp::Gone,
-            "quit DeskInvolveSupport for this test"
-        );
+        struct Back;
+        impl Drop for Back {
+            fn drop(&mut self) {
+                old_app_is(OldApp::Gone);
+            }
+        }
+        let _back = Back;
+        old_app_is(OldApp::Gone);
+        *OLD_APP_IS.lock().unwrap() = None;
+        if old_app() != OldApp::Gone {
+            println!("SKIPPED, NOT TESTED: the real DeskInvolveSupport runs on this computer");
+            return;
+        }
         let folder = std::env::temp_dir().join(format!("old-app-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let program = folder.join(if cfg!(windows) {
@@ -498,8 +566,12 @@ pub mod tests {
         } else {
             "DeskInvolveSupport"
         });
-        // The same file under another name.
-        std::fs::hard_link(std::env::current_exe().unwrap(), &program).unwrap();
+        // The same file under another name. A Mac may report the first name of a link, and a copy
+        // costs nothing there. A link fails when the temporary folder is on another disk.
+        let own = std::env::current_exe().unwrap();
+        if cfg!(target_os = "macos") || std::fs::hard_link(&own, &program).is_err() {
+            std::fs::copy(&own, &program).unwrap();
+        }
         let mut child = std::process::Command::new(&program)
             .arg("stays_when_started_by_the_next_test")
             .env(STAY, "1")
@@ -517,7 +589,8 @@ pub mod tests {
         std::fs::remove_dir_all(&folder).ok();
         assert_eq!(found, OldApp::Runs);
         assert!(!pressed);
-        assert_eq!(old_app(), OldApp::Gone);
+        assert_eq!(look_for_old_app(), OldApp::Gone);
+        assert_eq!(old_app(), OldApp::Runs, "seen a moment ago");
     }
 
     const STAY: &str = "DESKINVOLVE_TEST_STAY";

@@ -3065,7 +3065,8 @@ impl Connection<'_> {
     fn validate_password(&mut self, allow_permanent_password: bool) -> bool {
         if password::temporary_enabled() && crate::policy::help_is_open() {
             let password = password::temporary_password();
-            if self.validate_password_plain(&password) {
+            // Not beside the old Support app either, which is only looked for with the right one.
+            if self.validate_password_plain(&password) && crate::policy::help_takes_callers() {
                 self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::TemporaryPassword);
                 raii::AuthedConnID::update_or_insert_session(
                     self.session_key(),
@@ -3537,7 +3538,7 @@ impl Connection<'_> {
             }
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            if !crate::policy::help_is_open() {
+            if !crate::policy::help_takes_callers() {
                 return self.log_in_while_help_is_closed().await;
             }
             if !self.get_help().await {
@@ -8354,6 +8355,48 @@ mod test {
         app_window(false);
         until("all are gone", || AUTHED_CONNS.lock().unwrap().is_empty()).await;
         listener.abort();
+    }
+
+    /// "Get help" is still open, for the few seconds until its window looks again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn beside_the_old_app_only_the_permanent_password_works() {
+        use crate::other_servers::{tests::old_app_is, OldApp};
+        use crate::policy::{app_window, tests::open_help};
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::trusted_devices::tests::initialize_config();
+        Config::set_option("2fa".into(), "".into());
+        let permanent = hbb_common::brand::generate_permanent_password();
+        assert!(Config::set_permanent_password(&permanent));
+        let server = crate::server::new_for_test();
+        let window = Window::default();
+        window.shown.store(true, Ordering::SeqCst);
+        let listener = window.open().await;
+        open_help();
+        let one_time = password::temporary_password();
+        old_app_is(OldApp::Runs);
+        let (_guest, error) = call(&server, 9321, 21, &one_time).await;
+        assert_eq!(error, crate::client::LOGIN_MSG_PASSWORD_WRONG);
+        let (_asks, error) = call(&server, 9322, 22, "").await;
+        assert_eq!(error, crate::client::LOGIN_MSG_PASSWORD_EMPTY);
+        assert!(!window.rows.lock().unwrap().contains_key(&9322), "no question");
+        assert!(!is_in(9321) && !is_in(9322));
+        let (_owner, error) = call(&server, 9323, 23, &permanent).await;
+        assert_eq!(error, "");
+        assert!(is_in(9323));
+        old_app_is(OldApp::Gone);
+        end_sessions();
+        until("all are gone", || AUTHED_CONNS.lock().unwrap().is_empty()).await;
+        open_help();
+        let one_time = password::temporary_password();
+        let (_guest, error) = call(&server, 9324, 24, &one_time).await;
+        assert_eq!(error, "", "and as before without it");
+        end_sessions();
+        until("all are gone", || AUTHED_CONNS.lock().unwrap().is_empty()).await;
+        app_window(false);
+        listener.abort();
+        assert!(Config::set_permanent_password(""));
     }
 
     #[tokio::test(flavor = "multi_thread")]
