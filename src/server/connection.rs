@@ -8103,6 +8103,17 @@ mod test {
         session: u64,
         pw: &str,
     ) -> (Stream, String) {
+        let files = |lr: &mut LoginRequest| lr.set_file_transfer(FileTransfer::new());
+        call_for(files, server, id, session, pw).await
+    }
+
+    async fn call_for(
+        what: impl Fn(&mut LoginRequest),
+        server: &super::super::ServerPtr,
+        id: i32,
+        session: u64,
+        pw: &str,
+    ) -> (Stream, String) {
         let (served, mut caller, addr) = stalled_incoming().await;
         let place = admit_unauthorized(id, addr.ip()).unwrap();
         let server = Arc::downgrade(server);
@@ -8132,7 +8143,7 @@ mod test {
                         password: proof.into(),
                         ..Default::default()
                     };
-                    lr.set_file_transfer(FileTransfer::new());
+                    what(&mut lr);
                     caller.send(&msg(|m| m.set_login_request(lr))).await.unwrap();
                 }
                 Some(message::Union::LoginResponse(res)) => {
@@ -8212,6 +8223,20 @@ mod test {
         let (again, error) = call(&server, 9108, 7, &permanent).await;
         assert_eq!(error, "");
         assert!(is_in(9108));
+
+        // Camera, terminal and tunnel need an answer, so they are refused with every password.
+        let wants: [fn(&mut LoginRequest); 3] = [
+            |lr| lr.set_view_camera(ViewCamera::new()),
+            |lr| lr.set_terminal(Terminal::new()),
+            |lr| lr.set_port_forward(PortForward::new()),
+        ];
+        for (id, want) in (9110..).zip(wants) {
+            for pw in ["", &current, &permanent] {
+                let (_, told) = call_for(want, &server, id, 8, pw).await;
+                assert_eq!(told, crate::policy::NOBODY_ACCEPTED, "{id}");
+                assert!(!asked(id) && !is_in(id), "{id}");
+            }
+        }
 
         // Rule 4: whoever is in cannot open it.
         app_window(true);
