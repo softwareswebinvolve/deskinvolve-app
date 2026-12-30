@@ -102,24 +102,17 @@ pub fn goto_install() {
     std::process::exit(0);
 }
 
-#[inline]
-pub fn install_me(_options: String, _path: String, _silent: bool, _debug: bool) {
+/// Waits until it is installed. An error means that it is not, also when the person said no to the
+/// question of Windows.
+pub fn install_me(_options: String, _path: String) -> hbb_common::ResultType<()> {
+    // On a thread of its own, because the question needs one that nothing else has set up.
     #[cfg(windows)]
     std::thread::spawn(move || {
-        if let Err(err) = crate::platform::windows::install_me(&_options, _path, _silent, _debug) {
-            log::error!("Installation failed: {err:#}");
-            if !_silent
-                && !err
-                    .downcast_ref::<::windows::core::Error>()
-                    .is_some_and(|err| {
-                        err.code() == ::windows::Win32::Foundation::ERROR_CANCELLED.to_hresult()
-                    })
-            {
-                crate::platform::windows::message_box(&format!("Installation failed:\n{err:#}!"));
-            }
-        }
-        std::process::exit(0);
-    });
+        crate::platform::windows::install_me(&_options, _path, false, false)
+    })
+    .join()
+    .map_err(|_| hbb_common::anyhow::anyhow!("the installation crashed"))??;
+    Ok(())
 }
 
 #[inline]

@@ -2483,8 +2483,16 @@ pub fn install_run_without_install() {
     run_without_install();
 }
 
-pub fn install_install_me(options: String, path: String) {
-    install_me(options, path, false, false);
+/// Comes back only with an error. After a success the installed app takes over.
+pub fn install_install_me(options: String, path: String) -> hbb_common::anyhow::Result<()> {
+    if let Err(err) = install_me(options, path) {
+        log::error!("Installation failed: {err:#}");
+        return Err(err);
+    }
+    #[cfg(windows)]
+    std::process::exit(0);
+    #[cfg(not(windows))]
+    Ok(())
 }
 
 pub fn install_install_path() -> SyncReturn<String> {

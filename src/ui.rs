@@ -237,7 +237,23 @@ impl UI {
     }
 
     fn install_me(&mut self, _options: String, _path: String) {
-        install_me(_options, _path, false, false);
+        #[cfg(windows)]
+        std::thread::spawn(move || {
+            if let Err(err) = install_me(_options, _path) {
+                log::error!("Installation failed: {err:#}");
+                if !err
+                    .downcast_ref::<::windows::core::Error>()
+                    .is_some_and(|err| {
+                        err.code() == ::windows::Win32::Foundation::ERROR_CANCELLED.to_hresult()
+                    })
+                {
+                    crate::platform::windows::message_box(&format!(
+                        "Installation failed:\n{err:#}!"
+                    ));
+                }
+            }
+            std::process::exit(0);
+        });
     }
 
     fn update_me(&self, _path: String) {
