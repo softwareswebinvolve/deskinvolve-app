@@ -191,6 +191,10 @@ async fn renew() {
             goodbye(number).await;
             return;
         }
+        // Sessions that are ending: a server must not hear that they go on.
+        if !HELPER.lock().unwrap().lease.holds(Instant::now()) {
+            continue;
+        }
         let asked = Instant::now();
         match ask(number, RENEW_LIMIT).await {
             Ok(answer) => {
@@ -452,6 +456,9 @@ pub mod tests {
         // The next lease does not bring the lost one back.
         crate::server::reset_role_lock();
         let server = Server::real().await;
+        // Nor does it take the role again at the new server.
+        tokio::time::sleep(Duration::from_millis(1_300)).await;
+        assert!(!crate::server::is_giving_help());
         let next = begin().await.unwrap();
         assert!(next.holds() && !giving.holds());
         drop((giving, next));
