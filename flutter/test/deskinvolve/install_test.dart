@@ -155,7 +155,8 @@ void main() {
   testWidgets('failed: what helps, and "Try again"', (tester) async {
     await page(tester, view(stage: InstallStage.failed));
     expect(
-      find.text('It could not be installed. Installing again will repair it.'),
+      find.text(
+          'It could not be installed. Try again. If it still fails, uninstall the old version first.'),
       findsOneWidget,
     );
     expect(find.text('Try again'), findsOneWidget);
