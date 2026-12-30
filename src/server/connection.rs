@@ -3646,7 +3646,7 @@ impl Connection<'_> {
             // https://github.com/rustdesk/rustdesk-server-pro/discussions/646
             // `is_logon` is used to check login with `OPTION_ALLOW_LOGON_SCREEN_PASSWORD` == "Y".
             // `is_logon_ui()` is a fallback for logon UI detection on Windows.
-            #[cfg(target_os = "windows")]
+            #[cfg(all(target_os = "windows", not(test)))]
             let is_logon = || {
                 crate::platform::is_prelogin() || crate::platform::is_locked() || {
                     match crate::platform::is_logon_ui() {
@@ -3658,8 +3658,10 @@ impl Connection<'_> {
                     }
                 }
             };
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(all(any(target_os = "linux", target_os = "macos"), not(test)))]
             let is_logon = || crate::platform::is_prelogin() || crate::platform::is_locked();
+            #[cfg(test)]
+            let is_logon = || test::LOCKED.load(Ordering::SeqCst);
             #[cfg(any(target_os = "android", target_os = "ios"))]
             let is_logon = || crate::platform::is_prelogin();
 
@@ -7770,6 +7772,9 @@ mod test {
     #[allow(unused)]
     use super::*;
 
+    /// Instead of the real screen, which may be locked while the tests run.
+    pub static LOCKED: AtomicBool = AtomicBool::new(false);
+
     lazy_static::lazy_static! {
         /// What the services send pictures and sound to, by connection.
         pub static ref INNERS: Mutex<HashMap<i32, ConnInner>> = Default::default();
@@ -8278,6 +8283,7 @@ mod test {
         async fn open(&self) -> tokio::task::JoinHandle<()> {
             // A test before this one may have given help a moment ago.
             reset_role_lock();
+            crate::other_servers::tests::old_app_is(crate::other_servers::OldApp::Gone);
             let mut incoming = crate::ipc::new_listener("_cm").await.unwrap();
             let window = self.clone();
             tokio::spawn(async move {
@@ -9216,6 +9222,26 @@ mod test {
         window.disconnect(9391);
         until("they are gone", || !is_in(9391)).await;
         until("the shell ends", || !runs()).await;
+        crate::policy::app_window(false);
+        listener.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn nobody_is_asked_on_a_locked_screen() {
+        crate::click_clock::alone();
+        crate::trusted_devices::tests::initialize_config();
+        Config::set_option("2fa".into(), "".into());
+        crate::policy::tests::open_help();
+        let server = crate::server::new_for_test();
+        let window = Window::default();
+        window.shown.store(true, Ordering::SeqCst);
+        let listener = window.open().await;
+        LOCKED.store(true, Ordering::SeqCst);
+        let terminal = |lr: &mut LoginRequest| lr.set_terminal(Default::default());
+        let (_caller, error) = call_for(terminal, &server, 9395, 95, "").await;
+        LOCKED.store(false, Ordering::SeqCst);
+        assert_eq!(error, crate::policy::NOBODY_ACCEPTED);
+        assert!(!window.rows.lock().unwrap().contains_key(&9395));
         crate::policy::app_window(false);
         listener.abort();
     }
