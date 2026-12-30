@@ -103,10 +103,19 @@ class Words {
         'हमेशा की अनुमति चालू है, इसलिए ऐप बंद करने से कोई नहीं रुकेगा। शक हो तो नीचे से इसे बंद करें। बैंक की जानकारी, कार्ड नंबर या OTP कभी न बताएं।',
       );
 
+  String get scamUnknown => _(
+        'Permanent access may be on, so closing this app may not keep people out. Never share bank details, card numbers or OTPs.',
+        'हमेशा की अनुमति चालू हो सकती है, इसलिए ऐप बंद करने पर भी कोई जुड़ सकता है। बैंक की जानकारी, कार्ड नंबर या OTP कभी न बताएं।',
+      );
+
   // Support: permanent access
   String get permanent => _('Allow permanent access', 'हमेशा की अनुमति दें');
   String get permanentIsOn =>
       _('Permanent access is on', 'हमेशा की अनुमति चालू है');
+  String get permanentUnknown => _(
+        'Cannot check permanent access now',
+        'हमेशा की अनुमति की जांच अभी नहीं हो सकती',
+      );
   String get permanentExplained => _(
         'Someone with this password can connect whenever anyone is signed in on this computer, even when nobody is here to press Accept. A bar stays on the screen while they are connected.',
         'जिसके पास यह पासवर्ड है, वह तब भी जुड़ सकता है जब “स्वीकार करें” दबाने के लिए यहां कोई न हो, बशर्ते इस कंप्यूटर पर कोई साइन इन हो। जुड़े रहने तक स्क्रीन पर एक पट्टी दिखती है।',

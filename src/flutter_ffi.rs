@@ -2810,6 +2810,9 @@ pub fn main_get_common(key: String) -> String {
         return String::new();
     } else if key == "permanent-password-set" {
         return ui_interface::is_permanent_password_set().to_string();
+    } else if key == "permanent-access" {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        return ui_interface::permanent_access().to_owned();
     } else if key == "local-permanent-password-set" {
         return ui_interface::is_local_permanent_password_set().to_string();
     } else {
@@ -2841,7 +2844,7 @@ fn deskinvolve_common(key: &str) -> String {
         // logged and never sent anywhere. Empty when it could not be stored.
         "new-permanent-password" if brand::IS_SUPPORT => {
             if crate::ui_interface::person_pressed("new permanent password") {
-                crate::ipc::new_permanent_password().unwrap_or_default()
+                crate::ui_interface::new_permanent_password()
             } else {
                 String::new()
             }

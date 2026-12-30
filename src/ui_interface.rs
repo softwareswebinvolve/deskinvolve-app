@@ -852,6 +852,22 @@ mod click_question_tests {
         assert!(seen.nobody(at(35_000), || false));
     }
 
+    #[test]
+    fn permanent_access_is_never_off_without_an_answer() {
+        let mut known = None;
+        assert_eq!(permanent_access_after(&mut known, None), "unknown");
+        assert_eq!(permanent_access_after(&mut known, Some(true)), "on");
+        assert_eq!(permanent_access_after(&mut known, None), "on");
+        assert_eq!(permanent_access_after(&mut known, Some(false)), "off");
+        assert_eq!(permanent_access_after(&mut known, None), "off");
+    }
+
+    /// Nothing listens in the tests.
+    #[test]
+    fn no_server_gives_no_answer_about_permanent_access() {
+        assert_eq!(ipc::permanent_password_answer(), None);
+    }
+
     /// The first press on "Install", with the real thread that looks for a server.
     #[test]
     fn on_a_fresh_computer_the_first_press_counts_at_once() {
@@ -970,6 +986,42 @@ pub fn is_permanent_password_set() -> bool {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+lazy_static::lazy_static! {
+    /// The last answer about permanent access.
+    static ref PERMANENT_ACCESS: Mutex<Option<bool>> = Default::default();
+}
+
+/// "on", "off" or "unknown". Without an answer it is what was known last, never just "off".
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn permanent_access() -> &'static str {
+    let answer = ipc::permanent_password_answer();
+    #[cfg(not(windows))]
+    if answer.is_some() {
+        allow_err!(ipc::sync_permanent_password_storage_from_daemon());
+    }
+    permanent_access_after(&mut PERMANENT_ACCESS.lock().unwrap(), answer)
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn permanent_access_after(known: &mut Option<bool>, answer: Option<bool>) -> &'static str {
+    *known = answer.or(*known);
+    match known {
+        Some(true) => "on",
+        Some(false) => "off",
+        None => "unknown",
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn new_permanent_password() -> String {
+    let password = ipc::new_permanent_password().unwrap_or_default();
+    if !password.is_empty() {
+        *PERMANENT_ACCESS.lock().unwrap() = Some(true);
+    }
+    password
+}
+
 #[inline]
 pub fn is_local_permanent_password_set() -> bool {
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -1001,8 +1053,14 @@ pub fn set_permanent_password_with_result(password: String) -> bool {
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
+        let on = !password.is_empty();
         match crate::ipc::set_permanent_password_with_ack(password) {
-            Ok(ok) => ok,
+            Ok(ok) => {
+                if ok {
+                    *PERMANENT_ACCESS.lock().unwrap() = Some(on);
+                }
+                ok
+            }
             Err(err) => {
                 log::warn!("Failed to set permanent password via IPC: {err}");
                 false

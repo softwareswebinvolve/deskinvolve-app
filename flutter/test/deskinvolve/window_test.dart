@@ -70,7 +70,7 @@ void main() {
               help: Help.idle,
               reach: Reach.ready,
               hindi: hindi,
-              permanentOn: false,
+              permanent: Permanent.off,
               updateReady: false,
               pressedHere: () async => true,
               onHelp: (_) {},

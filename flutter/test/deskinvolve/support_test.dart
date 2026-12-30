@@ -29,7 +29,7 @@ void main() {
     Help help = Help.idle,
     Reach reach = Reach.ready,
     bool hindi = false,
-    bool permanentOn = false,
+    Permanent permanent = Permanent.off,
     bool updateReady = false,
   }) =>
       SupportHomeView(
@@ -38,7 +38,7 @@ void main() {
         help: help,
         reach: reach,
         hindi: hindi,
-        permanentOn: permanentOn,
+        permanent: permanent,
         updateReady: updateReady,
         pressedHere: () => here(),
         onHelp: (name) => calls.add('help:$name'),
@@ -213,7 +213,7 @@ void main() {
   testWidgets('with permanent access the warning does not promise safety', (
     tester,
   ) async {
-    await show(tester, home(permanentOn: true));
+    await show(tester, home(permanent: Permanent.on));
     expect(find.text('Permanent access is on'), findsOneWidget);
     expect(
       find.textContaining('nobody can connect while it is closed'),
@@ -222,15 +222,37 @@ void main() {
     expect(find.textContaining('does not keep people out'), findsOneWidget);
   });
 
+  testWidgets('without an answer permanent access is never shown as off', (
+    tester,
+  ) async {
+    for (final state in [Permanent.checking, Permanent.unknown]) {
+      await show(tester, home(permanent: state));
+      expect(find.textContaining('nobody can connect'), findsNothing);
+      expect(find.textContaining('may not keep people out'), findsOneWidget);
+    }
+    await shot(tester, 'support-permanent-unknown');
+    expect(find.text('Cannot check permanent access now'), findsOneWidget);
+    expect(find.text('Allow permanent access'), findsNothing);
+    await tester.tap(find.byKey(const Key('permanent')));
+    expect(calls, ['permanent']);
+
+    const soon = Duration(seconds: 1), later = Duration(seconds: 5);
+    expect(permanentAfter('unknown', soon), Permanent.checking);
+    expect(permanentAfter('unknown', later), Permanent.unknown);
+    expect(permanentAfter('', later), Permanent.unknown);
+    expect(permanentAfter('off', soon), Permanent.off);
+    expect(permanentAfter('on', later), Permanent.on);
+  });
+
   group('permanent access', () {
     Widget view({
-      bool isOn = false,
+      Permanent state = Permanent.off,
       bool needsInstall = false,
       bool onMac = false,
       String made = 'shown-once-example',
     }) =>
         PermanentAccessView(
-          isOn: isOn,
+          state: state,
           needsInstall: needsInstall,
           onMac: onMac,
           pressedHere: () => here(),
@@ -264,13 +286,29 @@ void main() {
       await shot(tester, 'support-permanent-password');
       // Opened again, it only says that access is on.
       await tester.pumpWidget(const SizedBox());
-      await show(tester, view(isOn: true), padded: true);
+      await show(tester, view(state: Permanent.on), padded: true);
       expect(find.byKey(const Key('permanent-password')), findsNothing);
       expect(find.byKey(const Key('permanent-make')), findsNothing);
       await tester.tap(find.byKey(const Key('permanent-off')));
       await tester.pumpAndSettle();
       expect(calls, ['make', 'off']);
       expect(find.byKey(const Key('permanent-make')), findsOneWidget);
+    });
+
+    testWidgets('can be turned off when nobody knows whether it is on', (
+      tester,
+    ) async {
+      await show(
+        tester,
+        view(state: Permanent.unknown, needsInstall: true),
+        padded: true,
+      );
+      expect(find.text('Cannot check permanent access now'), findsOneWidget);
+      expect(find.byKey(const Key('permanent-make')), findsNothing);
+      await tester.tap(find.byKey(const Key('permanent-off')));
+      await tester.pumpAndSettle();
+      expect(calls, ['off']);
+      expect(find.text('Cannot check permanent access now'), findsNothing);
     });
 
     testWidgets('says so when the password could not be stored', (
@@ -329,7 +367,7 @@ void main() {
       // Off never asks, so nothing can hold it up.
       here = () => throw 'asked';
       await tester.pumpWidget(const SizedBox());
-      await show(tester, view(isOn: true), padded: true);
+      await show(tester, view(state: Permanent.on), padded: true);
       await tester.tap(find.byKey(const Key('permanent-off')));
       expect(calls, ['off']);
       await tester.pumpAndSettle();

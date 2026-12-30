@@ -9,6 +9,18 @@ enum Help { idle, sending, waiting, connecting, missed, ended, offline, busy }
 /// Whether this computer can be reached, and if not, why.
 enum Reach { ready, starting, noServer, paused, needsPermission, unreadable }
 
+/// Whether permanent access is on. `unknown` without an answer: never shown as off.
+enum Permanent { checking, off, on, unknown }
+
+/// `checking` while the server may still be starting.
+Permanent permanentAfter(String answer, Duration open) => switch (answer) {
+      'on' => Permanent.on,
+      'off' => Permanent.off,
+      _ => open < const Duration(seconds: 5)
+          ? Permanent.checking
+          : Permanent.unknown,
+    };
+
 class SupportHomeView extends StatefulWidget {
   const SupportHomeView({
     super.key,
@@ -17,7 +29,7 @@ class SupportHomeView extends StatefulWidget {
     required this.help,
     required this.reach,
     required this.hindi,
-    required this.permanentOn,
+    required this.permanent,
     required this.updateReady,
     required this.onHelp,
     required this.onCancelHelp,
@@ -43,7 +55,7 @@ class SupportHomeView extends StatefulWidget {
   final Help help;
   final Reach reach;
   final bool hindi;
-  final bool permanentOn;
+  final Permanent permanent;
   final bool updateReady;
 
   /// Called with the name typed in, which may be empty.
@@ -139,18 +151,32 @@ class _SupportHomeViewState extends State<SupportHomeView> {
           Wrap(
             alignment: WrapAlignment.spaceBetween,
             children: [
-              TextButton.icon(
-                key: const Key('permanent'),
-                onPressed: widget.onPermanent,
-                icon: Icon(
-                  widget.permanentOn
-                      ? Icons.check_circle
-                      : Icons.lock_clock_outlined,
-                  size: 17,
-                  color: widget.permanentOn ? Look.green : Look.blue,
-                ),
-                label: Text(
-                  widget.permanentOn ? words.permanentIsOn : words.permanent,
+              Visibility(
+                visible: widget.permanent != Permanent.checking,
+                maintainSize: true,
+                maintainAnimation: true,
+                maintainState: true,
+                child: TextButton.icon(
+                  key: const Key('permanent'),
+                  onPressed: widget.onPermanent,
+                  icon: Icon(
+                    switch (widget.permanent) {
+                      Permanent.on => Icons.check_circle,
+                      Permanent.unknown => Icons.help_outline,
+                      _ => Icons.lock_clock_outlined,
+                    },
+                    size: 17,
+                    color: switch (widget.permanent) {
+                      Permanent.on => Look.green,
+                      Permanent.unknown => Look.amberText,
+                      _ => Look.blue,
+                    },
+                  ),
+                  label: Text(switch (widget.permanent) {
+                    Permanent.on => words.permanentIsOn,
+                    Permanent.unknown => words.permanentUnknown,
+                    _ => words.permanent,
+                  }),
                 ),
               ),
               TextButton(onPressed: widget.onAbout, child: Text(words.about)),
@@ -453,7 +479,11 @@ class _SupportHomeViewState extends State<SupportHomeView> {
             const SizedBox(width: 9),
             Expanded(
               child: Text(
-                widget.permanentOn ? words.scamPermanent : words.scam,
+                switch (widget.permanent) {
+                  Permanent.on => words.scamPermanent,
+                  Permanent.off => words.scam,
+                  _ => words.scamUnknown,
+                },
                 key: const Key('scam'),
                 style: Look.body.copyWith(color: Look.amberText, height: 1.35),
               ),
@@ -467,7 +497,7 @@ class _SupportHomeViewState extends State<SupportHomeView> {
 class PermanentAccessView extends StatefulWidget {
   const PermanentAccessView({
     super.key,
-    required this.isOn,
+    required this.state,
     required this.needsInstall,
     required this.onMac,
     required this.makePassword,
@@ -480,7 +510,7 @@ class PermanentAccessView extends StatefulWidget {
 
   /// See [SupportHomeView.pressedHere].
   final Future<bool> Function() pressedHere;
-  final bool isOn;
+  final Permanent state;
   final bool needsInstall;
 
   /// On a Mac the person installs by dragging, so there is no button for it.
@@ -498,7 +528,8 @@ class PermanentAccessView extends StatefulWidget {
 }
 
 class _PermanentAccessViewState extends State<PermanentAccessView> {
-  late var _on = widget.isOn;
+  late var _on = widget.state == Permanent.on;
+  late var _unknown = !_on && widget.state != Permanent.off;
   var _password = '';
   var _busy = false;
   var _turningOff = false;
@@ -574,12 +605,20 @@ class _PermanentAccessViewState extends State<PermanentAccessView> {
         ] else ...[
           Text(words.permanentExplained),
           const SizedBox(height: 10),
-          if (_on) ...[
+          if (_on || _unknown) ...[
             Row(
               children: [
-                const Icon(Icons.check_circle, color: Look.green, size: 20),
+                Icon(
+                  _on ? Icons.check_circle : Icons.help_outline,
+                  color: _on ? Look.green : Look.amberText,
+                  size: 20,
+                ),
                 const SizedBox(width: 8),
-                Expanded(child: Text(words.permanentIsOn)),
+                Expanded(
+                  child: Text(
+                    _on ? words.permanentIsOn : words.permanentUnknown,
+                  ),
+                ),
               ],
             ),
             const SizedBox(height: 12),
@@ -592,7 +631,7 @@ class _PermanentAccessViewState extends State<PermanentAccessView> {
                         final ok = await widget
                             .turnOff()
                             .whenComplete(() => _turningOff = false);
-                        if (ok) _on = false;
+                        if (ok) _on = _unknown = false;
                         return ok;
                       }),
               child: Text(words.permanentOff),

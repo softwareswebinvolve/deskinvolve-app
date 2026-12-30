@@ -1900,11 +1900,12 @@ async fn sync_permanent_password_storage_from_daemon_async() -> ResultType<()> {
     apply_permanent_password_storage_and_salt_payload(v.as_deref())
 }
 
-pub fn is_permanent_password_set() -> bool {
+/// `None` without an answer, which must not be shown as "off".
+pub fn permanent_password_answer() -> Option<bool> {
     match get_config("permanent-password-set") {
         Ok(Some(v)) => {
             let v = v.trim();
-            return v == "Y";
+            return Some(v == "Y");
         }
         Ok(None) => {
             // No response/value (timeout).
@@ -1914,7 +1915,11 @@ pub fn is_permanent_password_set() -> bool {
         }
     }
     log::warn!("Failed to query permanent password state from daemon");
-    false
+    None
+}
+
+pub fn is_permanent_password_set() -> bool {
+    permanent_password_answer().unwrap_or(false)
 }
 
 pub fn is_permanent_password_preset() -> bool {

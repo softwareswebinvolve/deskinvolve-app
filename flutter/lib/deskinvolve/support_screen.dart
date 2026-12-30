@@ -26,7 +26,8 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
   late final Timer _timer;
   var _help = Help.idle;
   var _reach = Reach.starting;
-  var _permanentOn = false;
+  var _permanent = Permanent.checking;
+  final _open = Stopwatch()..start();
   var _reading = false;
   var _sessions = 0;
   BuildContext? _permanentOpen;
@@ -81,7 +82,7 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
       final sessions = await readConnectStatus();
       final help = await bind.mainGetCommon(key: 'help-request-state');
       final permanent = await bind.mainGetCommon(
-        key: 'local-permanent-password-set',
+        key: 'permanent-access',
       );
       final paused = await mainGetBoolOption(kOptionStopService);
       final reach = supportReach(
@@ -104,7 +105,7 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
           (h) => h.name == help,
           orElse: () => Help.idle,
         );
-        _permanentOn = permanent == 'true';
+        _permanent = permanentAfter(permanent, _open.elapsed);
         _reach = reach;
       });
     } catch (e) {
@@ -124,7 +125,7 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
     }
   }
 
-  Future<void> _permanent() async {
+  Future<void> _showPermanent() async {
     if (_sessions > 0) {
       // The core refuses it as well (`src/ipc.rs`).
       await showOurDialog(
@@ -151,7 +152,7 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
       _permanentOpen = context;
       return PermanentAccessView(
         onMac: isMacOS && !installed,
-        isOn: _permanentOn,
+        state: _permanent,
         needsInstall: !installed ||
             (isMacOS && !bind.mainIsInstalledDaemon(prompt: false)),
         pressedHere: pressedHere,
@@ -191,7 +192,7 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
               help: _help,
               reach: _reach,
               hindi: words.hindi,
-              permanentOn: _permanentOn,
+              permanent: _permanent,
               updateReady: stateGlobal.updateUrl.value.isNotEmpty,
               onHelp: (name) async {
                 setState(() => _help = Help.sending);
@@ -208,7 +209,7 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
                 if (mounted) setState(() {});
               },
               onFix: _fix,
-              onPermanent: _permanent,
+              onPermanent: _showPermanent,
               onAbout: () => showAbout(context),
               onUpdate: () => openUrl(stateGlobal.updateUrl.value),
             ),
