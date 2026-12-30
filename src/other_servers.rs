@@ -417,12 +417,21 @@ mod tests {
         assert!(wait() >= 900);
         std::thread::sleep(Duration::from_millis(1_500));
         let ago = crate::click_clock::since_last_click();
+        // It can let callers in, and does not ask us.
+        crate::server::reset_role_lock();
+        assert_eq!(
+            crate::server::give_help(1),
+            Err(crate::role_lock::No::Wait)
+        );
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(ago < 1_500, "{ago}");
         std::thread::sleep(Duration::from_millis(2_500));
         assert!(crate::click_clock::since_last_click() > ago);
         assert_eq!(find(), Some(vec![]));
+        std::thread::sleep(Duration::from_millis(3_000));
+        assert_eq!(crate::server::give_help(1), Ok(()));
+        crate::server::gave_help(1);
         // Nothing of this for the other tests.
         *OTHERS.lock().unwrap() = Others::default();
     }

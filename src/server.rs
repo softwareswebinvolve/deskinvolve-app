@@ -676,6 +676,7 @@ pub async fn start_server(is_server: bool, no_server: bool) {
     });
 
     if is_server {
+        new_role_lock();
         crate::other_servers::watch();
         #[cfg(windows)]
         if !crate::is_server() {
@@ -741,6 +742,7 @@ pub async fn start_server(is_server: bool, no_server: bool) {
         scrap::hwcodec::start_check_process();
         crate::RendezvousMediator::start_all().await;
     } else {
+        NO_SERVER.store(no_server, std::sync::atomic::Ordering::SeqCst);
         match crate::ipc::connect(1000, "").await {
             Ok(mut conn) => {
                 Config::set_is_copy(true);
@@ -785,6 +787,27 @@ pub async fn start_server(is_server: bool, no_server: bool) {
                 }
             }
         }
+    }
+}
+
+/// This window was told not to become the server.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+static NO_SERVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Nothing answers where our own server should be. Blocks.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn bring_back() {
+    #[cfg(windows)]
+    if crate::platform::is_self_service_running() {
+        // It starts the server again by itself.
+        return;
+    }
+    if crate::common::is_server_running() {
+        // It is this process, and its socket was deleted.
+        #[cfg(not(windows))]
+        allow_err!(crate::ipc::start(""));
+    } else if !NO_SERVER.load(std::sync::atomic::Ordering::SeqCst) {
+        start_server(false, false);
     }
 }
 

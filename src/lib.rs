@@ -36,6 +36,7 @@ pub mod help_request;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod our_update;
 pub mod policy;
+mod role_lock;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod window_watch;
 mod click_clock;

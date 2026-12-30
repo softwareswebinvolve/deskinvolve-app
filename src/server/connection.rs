@@ -18,7 +18,9 @@ use crate::{
     client::{
         new_voice_call_response, start_audio_thread, MediaData, MediaSender,
     },
-    display_service, ipc, privacy_mode, video_service, VERSION,
+    display_service, ipc, privacy_mode,
+    role_lock::{No, RoleLock},
+    video_service, VERSION,
 };
 #[cfg(any(target_os = "android", target_os = "ios"))]
 use crate::{common::DEVICE_NAME, flutter::connection_manager::start_channel};
@@ -197,7 +199,7 @@ lazy_static::lazy_static! {
     /// locked, so a login that was under way at that moment is noticed.
     static ref ENDED_HERE: Mutex<u64> = Default::default();
     static ref ALIVE_CONNS: Arc::<Mutex<Vec<i32>>> = Default::default();
-    pub static ref AUTHED_CONNS: Arc::<Mutex<Vec<AuthedConn>>> = Default::default();
+    pub static ref AUTHED_CONNS: Arc::<Mutex<Conns>> = Default::default();
     pub static ref CONTROL_PERMISSIONS_ARRAY: Arc::<Mutex<Vec<(i32, ControlPermissions)>>> = Default::default();
     static ref WAKELOCK_SENDER: Arc::<Mutex<std::sync::mpsc::Sender<(usize, usize)>>> = Arc::new(Mutex::new(start_wakelock_thread()));
     static ref WAKELOCK_KEEP_AWAKE_OPTION: Arc::<Mutex<Option<bool>>> = Default::default();
@@ -342,6 +344,101 @@ pub fn shown_one_time_password() -> String {
         return String::new();
     }
     without_session(password::temporary_password).unwrap_or_default()
+}
+
+/// The sessions, and who may start one, behind one lock.
+pub struct Conns {
+    list: Vec<AuthedConn>,
+    role: RoleLock,
+}
+
+impl Default for Conns {
+    fn default() -> Self {
+        Self {
+            list: Default::default(),
+            role: new_role(),
+        }
+    }
+}
+
+#[cfg(not(test))]
+fn new_role() -> RoleLock {
+    RoleLock::new(Instant::now().into_std())
+}
+
+/// As if this server had run for a while.
+#[cfg(test)]
+fn new_role() -> RoleLock {
+    RoleLock::new(std::time::Instant::now() - Duration::from_secs(10))
+}
+
+impl std::ops::Deref for Conns {
+    type Target = Vec<AuthedConn>;
+    fn deref(&self) -> &Self::Target {
+        &self.list
+    }
+}
+
+impl std::ops::DerefMut for Conns {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.list
+    }
+}
+
+/// A window of this computer wants to connect to another one, or still does.
+pub fn give_help(number: u64) -> Result<(), No> {
+    // Another server beside this one can let callers in, and does not know what we say here.
+    let quiet = crate::role_lock::QUIET.as_millis() as i64;
+    let other = crate::other_servers::last();
+    if other.map_or(false, |last| crate::click_clock::now_ms() - last < quiet) {
+        return Err(No::Wait);
+    }
+    let mut conns = AUTHED_CONNS.lock().unwrap();
+    // Every session has asked for its role, so this is only for a mistake of ours.
+    if !conns.is_empty() {
+        return Err(No::GettingHelp);
+    }
+    conns.role.give(number, Instant::now().into_std())
+}
+
+pub fn gave_help(number: u64) {
+    AUTHED_CONNS.lock().unwrap().role.gave(number);
+}
+
+/// This process becomes the server, perhaps in the place of another one.
+pub fn new_role_lock() {
+    let mut conns = AUTHED_CONNS.lock().unwrap();
+    conns.role.restart(Instant::now().into_std());
+}
+
+#[cfg(test)]
+pub fn reset_role_lock() {
+    AUTHED_CONNS.lock().unwrap().role = new_role();
+}
+
+#[cfg(test)]
+pub fn is_giving_help() -> bool {
+    let mut conns = AUTHED_CONNS.lock().unwrap();
+    conns.role.is_giving(std::time::Instant::now())
+}
+
+/// Connection `.0` has a question on the screen, a correct password or a session. As long as this
+/// lives, nobody connects from here to another computer.
+struct Getting(i32);
+
+impl Getting {
+    fn begin(id: i32) -> Result<Self, No> {
+        let mut conns = AUTHED_CONNS.lock().unwrap();
+        conns.role.get(id, Instant::now().into_std())?;
+        Ok(Self(id))
+    }
+}
+
+impl Drop for Getting {
+    fn drop(&mut self) {
+        let mut conns = AUTHED_CONNS.lock().unwrap();
+        conns.role.got(self.0, Instant::now().into_std());
+    }
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -508,6 +605,7 @@ pub struct Connection<'a> {
     by_permanent_password: bool,
     /// The person here sees a question about this connection.
     question: bool,
+    getting: Option<Getting>,
     /// Since when the question that `policy::needs_accept` demands is open.
     asked: Option<Instant>,
     file_remove_log_control: FileRemoveLogControl,
@@ -819,6 +917,7 @@ impl Connection<'_> {
             came_back: false,
             by_permanent_password: false,
             question: false,
+            getting: None,
             asked: None,
             file_remove_log_control: FileRemoveLogControl::new(id),
             last_supported_encoding: None,
@@ -2931,6 +3030,29 @@ impl Connection<'_> {
         false
     }
 
+    /// Before a question is shown or a password lets anyone in. False when the caller was refused.
+    async fn get_help(&mut self) -> bool {
+        if self.getting.is_some() {
+            return true;
+        }
+        let start = Instant::now();
+        loop {
+            match Getting::begin(self.inner.id()) {
+                Ok(getting) => {
+                    self.getting = Some(getting);
+                    return true;
+                }
+                // Only for the first seconds of a server.
+                Err(No::Wait) if start.elapsed() < crate::role_lock::QUIET => sleep(0.2).await,
+                Err(_) => {
+                    self.send_login_error_before_close(crate::policy::NOT_NOW)
+                        .await;
+                    return false;
+                }
+            }
+        }
+    }
+
     /// The person here is not on "Get help", so nothing asks them: only the permanent password
     /// works. Returns whether this connection is kept.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -2956,7 +3078,7 @@ impl Connection<'_> {
                 .await;
             return true;
         }
-        if !self.begin_trusted_device().await {
+        if !self.get_help().await || !self.begin_trusted_device().await {
             return false;
         }
         self.try_start_cm_ipc();
@@ -3334,6 +3456,9 @@ impl Connection<'_> {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             if !crate::policy::help_is_open() {
                 return self.log_in_while_help_is_closed().await;
+            }
+            if !self.get_help().await {
+                return false;
             }
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -7141,6 +7266,8 @@ mod raii {
                 if !by_permanent_password && !crate::policy::help_is_open() {
                     return None;
                 }
+                // It has the role since its question or password; without it, not even now.
+                conns.role.get(conn_id, Instant::now().into_std()).ok()?;
                 conns.push(AuthedConn {
                     conn_id,
                     conn_type,
@@ -7309,6 +7436,7 @@ mod raii {
             {
                 let mut conns = AUTHED_CONNS.lock().unwrap();
                 conns.retain(|c| c.conn_id != self.0);
+                conns.role.got(self.0, Instant::now().into_std());
                 if conns.is_empty() {
                     crate::policy::last_session_ended();
                     // Shown again from now on, so it must be one that nobody could have read.
@@ -8114,6 +8242,136 @@ mod test {
         watch.abort();
         listener.abort();
         assert!(Config::set_permanent_password(""));
+    }
+
+    fn let_in(id: i32) -> Option<raii::AuthedConnID> {
+        raii::AuthedConnID::new(
+            id,
+            AuthConnType::FileTransfer,
+            SessionKey::default(),
+            mpsc::unbounded_channel().0,
+            LoginRequest::new(),
+            raii::AuthedConnID::ended_here(),
+            false,
+            true,
+        )
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rules_5_6_and_9_this_computer_never_gets_and_gives_help_at_once() {
+        use crate::policy::{app_window, tests::open_help, NOT_NOW};
+        if !hbb_common::brand::IS_SUPPORT {
+            return;
+        }
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::trusted_devices::tests::initialize_config();
+        Config::set_option("2fa".into(), "".into());
+        let permanent = hbb_common::brand::generate_permanent_password();
+        assert!(Config::set_permanent_password(&permanent));
+        let server = crate::server::new_for_test();
+        let window = Window::default();
+        window.shown.store(true, Ordering::SeqCst);
+        let listener = window.open().await;
+        let asked = |id| window.rows.lock().unwrap().contains_key(&id);
+        reset_role_lock();
+
+        // Rule 6: no question, no password and no login under way.
+        for (id, open, pw) in [
+            (9201, true, ""),
+            (9202, true, permanent.as_str()),
+            (9203, false, permanent.as_str()),
+        ] {
+            if open {
+                open_help();
+            } else {
+                app_window(false);
+            }
+            assert_eq!(give_help(1), Ok(()));
+            assert_eq!(call(&server, id, 1, pw).await.1, NOT_NOW, "{id}");
+            assert!(!asked(id) && !is_in(id), "{id}");
+        }
+        assert_eq!(give_help(1), Ok(()));
+        assert!(let_in(9204).is_none());
+
+        // Rule 5: somebody who only knocks changes nothing.
+        gave_help(1);
+        let wrong = call(&server, 9205, 2, "wrong").await;
+        assert_eq!(wrong.1, crate::client::LOGIN_MSG_PASSWORD_WRONG);
+        assert_eq!(give_help(2), Ok(()));
+        gave_help(2);
+
+        // A question, and a session that begins meanwhile.
+        open_help();
+        let question = {
+            let server = server.clone();
+            tokio::spawn(async move { call(&server, 9206, 3, "").await.1 })
+        };
+        until("the question is there", || asked(9206)).await;
+        assert!(AUTHED_CONNS.lock().unwrap().is_empty());
+        assert_eq!(give_help(3), Err(No::GettingHelp));
+        let (owner, error) = call(&server, 9207, 4, &permanent).await;
+        assert_eq!(error, "");
+        window.disconnect(9206);
+        question.await.unwrap();
+        assert_eq!(give_help(3), Err(No::GettingHelp), "the session is left");
+        drop(owner);
+        until("all are gone", || AUTHED_CONNS.lock().unwrap().is_empty()).await;
+        let end = Instant::now();
+        until("the role is free", || give_help(3) == Err(No::Wait)).await;
+        while give_help(3).is_err() {
+            assert!(end.elapsed() < Duration::from_secs(7));
+            sleep(0.05).await;
+        }
+        assert!(end.elapsed() > Duration::from_millis(4_500), "{:?}", end.elapsed());
+
+        // Rule 9: a new server says no to both, and a caller only waits a little longer.
+        new_role_lock();
+        let start = Instant::now();
+        assert_eq!(give_help(3), Err(No::Wait));
+        assert!(let_in(9208).is_none());
+        sleep(2.0).await;
+        open_help();
+        let (owner, error) = call(&server, 9209, 5, &permanent).await;
+        assert_eq!(error, "");
+        assert!(start.elapsed() >= Duration::from_secs(5), "{:?}", start.elapsed());
+        drop(owner);
+        until("all are gone", || AUTHED_CONNS.lock().unwrap().is_empty()).await;
+        listener.abort();
+        app_window(false);
+        assert!(Config::set_permanent_password(""));
+        reset_role_lock();
+    }
+
+    #[test]
+    fn rule_7_both_at_the_same_moment_never_both() {
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let start = Arc::new(std::sync::Barrier::new(2));
+        for round in 0..1_000u64 {
+            reset_role_lock();
+            let other = {
+                let start = start.clone();
+                std::thread::spawn(move || {
+                    start.wait();
+                    give_help(round).is_ok()
+                })
+            };
+            start.wait();
+            // Half of them come as far as the last step without having asked before.
+            let (question, session);
+            let get = if round % 2 == 0 {
+                question = Getting::begin(9301);
+                question.is_ok()
+            } else {
+                session = let_in(9301);
+                session.is_some()
+            };
+            assert!(other.join().unwrap() != get, "round {round}");
+        }
+        reset_role_lock();
     }
 
     /// Real connections, one after another: what lets a caller back in, and what does not.
