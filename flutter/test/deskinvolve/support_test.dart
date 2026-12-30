@@ -2,16 +2,42 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common.dart' show isTest;
 import 'package:flutter_hbb/deskinvolve/app.dart';
 import 'package:flutter_hbb/deskinvolve/support_screen.dart';
 import 'package:flutter_hbb/deskinvolve/support_view.dart';
 import 'package:flutter_hbb/deskinvolve/words.dart';
+import 'package:flutter_hbb/generated_bridge.dart';
+import 'package:flutter_hbb/models/model.dart';
+import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/models/server_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'screens.dart';
 
 const supportSize = Size(400, 690);
+
+/// The core, which gives no password while it hides it.
+class _Core extends Fake implements RustdeskImpl {
+  var password = '';
+
+  @override
+  String translate({
+    required String name,
+    required String locale,
+    dynamic hint,
+  }) =>
+      name;
+
+  @override
+  Future<String> mainGetTemporaryPassword({dynamic hint}) async => password;
+
+  @override
+  Future<String> mainGetOption({required String key, dynamic hint}) async => '';
+}
+
+class _Session extends Fake implements FFI {}
 
 void main() {
   setUpAll(loadFonts);
@@ -72,6 +98,39 @@ void main() {
     expect(calls, ['copy:Your ID: 123 456 789\nOne-time password: k7m2qp']);
     await tester.pump();
     expect(find.text('Copied'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('a used-up password is not shown until there is a new one', (
+    tester,
+  ) async {
+    isTest = true; // no timers in the model
+    addTearDown(() => isTest = false);
+    final core = _Core();
+    platformFFI.setBindingForTesting(core);
+    final session = _Session();
+    final model = ServerModel(WeakReference(session));
+    var told = 0;
+    model.addListener(() => told++);
+    Future<void> read(String password) async {
+      core.password = password;
+      await model.updatePasswordModel();
+      await show(tester, home(password: model.serverPasswd.text));
+    }
+
+    await read('k7m2qp');
+    expect(find.text('k7m2qp'), findsOneWidget);
+    told = 0;
+    // During a session and for a while after it.
+    await read('');
+    expect(told, 1, reason: 'the screen is drawn again');
+    expect(find.text('k7m2qp'), findsNothing);
+    await tester.tap(find.byKey(const Key('copy')), warnIfMissed: false);
+    expect(calls, isEmpty);
+    await read('w3x9ab');
+    expect(find.text('w3x9ab'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('copy')));
+    expect(calls, ['copy:Your ID: 123 456 789\nOne-time password: w3x9ab']);
     await tester.pump(const Duration(seconds: 3));
   });
 

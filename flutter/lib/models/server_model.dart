@@ -231,10 +231,8 @@ class ServerModel with ChangeNotifier {
         _approveMode == 'click') {
       _serverPasswd.text = '-';
     } else {
-      if (_serverPasswd.text != temporaryPassword &&
-          temporaryPassword.isNotEmpty) {
-        _serverPasswd.text = temporaryPassword;
-      }
+      // Empty while the core hides it, because the old one has been used up.
+      _serverPasswd.text = temporaryPassword;
     }
     if (oldPwdText != _serverPasswd.text) {
       update = true;
