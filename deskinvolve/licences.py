@@ -152,8 +152,8 @@ def rust(targets, features, windows):
     used = {}
     for target in targets:
         # What is linked into the programs: no build tools, test tools or macros.
-        # Windows also packs the single-file program and the virtual display library.
-        extra = [["-p", "rustdesk-portable-packer"], ["-p", "dylib_virtual_display"]] if windows else []
+        # Windows also packs the single-file program. The virtual display library is not shipped.
+        extra = [["-p", "rustdesk-portable-packer"]] if windows else []
         for selection in [["--features", features], *extra]:
             tree = run("cargo", "tree", "--locked", "--offline", "--target", target, *selection,
                        "-e", "normal,no-proc-macro", "--prefix", "none", "-f", "{p}\t{l}\t{r}")
@@ -445,7 +445,7 @@ def pods(app, flutter, packages):
 
 
 def dlls(release, packages):
-    known = {"flutter_windows.dll", "librustdesk.dll", "dylib_virtual_display.dll"}
+    known = {"flutter_windows.dll", "librustdesk.dll"}
     known |= {f"{name}_plugin.dll" for name in packages}
     for dll in sorted(release.rglob("*.dll")):
         if dll.name not in known:

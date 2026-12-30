@@ -1,0 +1,4 @@
+#!/bin/bash
+# lets upstream's GNU sed calls run with the Mac's sed
+a=(); for x in "$@"; do [ "$x" = 's/\r$//' ] && x=$'s/\r$//'; if [ "$x" = "-i" ]; then a+=(-i ''); else a+=("$x"); fi; done
+exec /usr/bin/sed "${a[@]}"
