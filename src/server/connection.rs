@@ -193,6 +193,9 @@ lazy_static::lazy_static! {
     // decayed in `check_id_whitelist` and cleared on auth, never on a bare id match.
     static ref LOGIN_FAILURES: [Arc::<Mutex<HashMap<String, (i32, i32, i32)>>>; 3] = Default::default();
     static ref SESSIONS: Arc::<Mutex<HashMap<SessionKey, Session>>> = Default::default();
+    /// How often the person here has ended access. Changed and compared only while `SESSIONS` is
+    /// locked, so a login that was under way at that moment is noticed.
+    static ref ENDED_HERE: Mutex<u64> = Default::default();
     static ref ALIVE_CONNS: Arc::<Mutex<Vec<i32>>> = Default::default();
     pub static ref AUTHED_CONNS: Arc::<Mutex<Vec<AuthedConn>>> = Default::default();
     pub static ref CONTROL_PERMISSIONS_ARRAY: Arc::<Mutex<Vec<(i32, ControlPermissions)>>> = Default::default();
@@ -493,6 +496,10 @@ pub struct Connection<'a> {
     authed_conn_id: Option<self::raii::AuthedConnID>,
     /// The person here pressed Accept for this connection.
     accepted: bool,
+    /// `ENDED_HERE` when this login began, or when the person accepted it.
+    ended_before: u64,
+    /// Let in because of an earlier session.
+    came_back: bool,
     /// Since when the question that `policy::needs_accept` demands is open.
     asked: Option<Instant>,
     file_remove_log_control: FileRemoveLogControl,
@@ -610,6 +617,27 @@ fn ended_here(
     }
     false
 }
+
+/// The person here ends access: nobody comes back without a new question or password, not even
+/// with another session key, which the caller chooses. Called outside the connections' own loops,
+/// because a caller who reads nothing can hold those up. `window_of` is the connection whose window
+/// was used or lost; `None` ends access as a whole.
+pub fn person_ended_access(window_of: Option<i32>) {
+    let mut sessions = SESSIONS.lock().unwrap();
+    sessions.clear();
+    *ENDED_HERE.lock().unwrap() += 1;
+    let conns = AUTHED_CONNS.lock().unwrap();
+    // Saying no to a new caller does not cut off somebody else.
+    if window_of.map_or(false, |id| !conns.iter().any(|c| c.conn_id == id)) {
+        return;
+    }
+    // Who came back without being asked for could be the same caller.
+    for conn in conns.iter().filter(|c| c.came_back) {
+        conn.sender.send(Data::CmErr(ACCESS_ENDED.into())).ok();
+    }
+}
+
+const ACCESS_ENDED: &str = "access ended here";
 
 impl Connection<'_> {
     pub async fn start(
@@ -761,6 +789,8 @@ impl Connection<'_> {
             auto_disconnect_timer: None,
             authed_conn_id: None,
             accepted: false,
+            ended_before: 0,
+            came_back: false,
             asked: None,
             file_remove_log_control: FileRemoveLogControl::new(id),
             last_supported_encoding: None,
@@ -875,6 +905,7 @@ impl Connection<'_> {
                         ipc::Data::Authorize => {
                             conn.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::Click);
                             conn.accepted = true;
+                            conn.ended_before = raii::AuthedConnID::ended_here();
                             conn.trusted_device = None;
                             conn.require_2fa.take();
                             if !conn.send_logon_response_and_keep_alive().await {
@@ -1272,6 +1303,12 @@ impl Connection<'_> {
                 },
                 Some(data) = rx_from_authed.recv() => {
                     match data {
+                        ipc::Data::CmErr(reason) => {
+                            manual_disconnect = true;
+                            conn.send_close_reason_no_retry("").await;
+                            conn.on_close(&reason, true).await;
+                            break;
+                        }
                         ipc::Data::Close => {
                             conn.send_before_close(crate::common::make_privacy_mode_msg(
                                 back_notification::PrivacyModeState::PrvOnByOther,
@@ -2092,13 +2129,23 @@ impl Connection<'_> {
         } else {
             (0, AuthConnType::Remote)
         };
-        self.authed_conn_id = Some(self::raii::AuthedConnID::new(
+        self.authed_conn_id = self::raii::AuthedConnID::new(
             self.inner.id(),
             auth_conn_type,
             self.session_key(),
             self.tx_from_authed.clone(),
             self.lr.clone(),
-        ));
+            self.ended_before,
+            self.came_back,
+        );
+        if self.authed_conn_id.is_none() {
+            // The person here ended access while this login was under way.
+            self.authorized = false;
+            self.send_login_error_before_close(crate::policy::NOBODY_ACCEPTED)
+                .await;
+            self.on_close(ACCESS_ENDED, false).await;
+            return false;
+        }
         self.session_last_recv_time = SESSIONS
             .lock()
             .unwrap()
@@ -2808,6 +2855,7 @@ impl Connection<'_> {
                     self.session_key(),
                     Some(password),
                     Some(false),
+                    self.ended_before,
                 );
                 self.check_update_temporary_password(true);
                 return true;
@@ -2848,15 +2896,11 @@ impl Connection<'_> {
     }
 
     fn is_recent_session(&mut self, tfa: bool) -> bool {
-        SESSIONS
-            .lock()
-            .unwrap()
-            .retain(|_, s| s.last_recv_time.lock().unwrap().elapsed() < SESSION_TIMEOUT);
-        let session = SESSIONS
-            .lock()
-            .unwrap()
-            .get(&self.session_key())
-            .map(|s| s.to_owned());
+        let session = {
+            let mut sessions = SESSIONS.lock().unwrap();
+            sessions.retain(|_, s| s.last_recv_time.lock().unwrap().elapsed() < SESSION_TIMEOUT);
+            sessions.get(&self.session_key()).map(|s| s.to_owned())
+        };
         // last_recv_time is a mutex variable shared with connection, can be updated lively.
         if let Some(session) = session {
             if !self.lr.password.is_empty()
@@ -2868,6 +2912,7 @@ impl Connection<'_> {
                 } else {
                     self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::TemporaryPassword);
                 }
+                self.came_back = true;
                 log::info!("is recent session");
                 return true;
             }
@@ -3052,15 +3097,22 @@ impl Connection<'_> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn try_start_cm_ipc(&mut self) {
         if let Some(p) = self.start_cm_ipc_para.take() {
+            let id = self.inner.id();
             tokio::spawn(async move {
                 let tx_from_cm_clone = p.tx_from_cm.clone();
                 let silent = crate::window_watch::went_silent(p.window_ready.subscribe());
+                let over = AtomicBool::new(false);
                 let ended = tokio::select! {
-                    res = start_ipc(p.rx_to_cm, p.tx_from_cm, p.window_ready) => res,
+                    res = start_ipc(p.rx_to_cm, p.tx_from_cm, p.window_ready, id, &over) => res,
                     _ = silent => Err(hbb_common::anyhow::anyhow!("the connection window does not answer")),
                 };
                 if let Err(err) = ended {
                     log::warn!("ipc to connection manager exit: {}", err);
+                    // Not when the session was over first: then a lost network may be the reason.
+                    let was_in = || AUTHED_CONNS.lock().unwrap().iter().any(|c| c.conn_id == id);
+                    if err.to_string() != "expected" && !over.load(Ordering::SeqCst) && was_in() {
+                        person_ended_access(Some(id));
+                    }
                     // A session is never hidden: without its window it ends, on every platform
                     // and without exceptions. Sending fails only when it is already over.
                     tx_from_cm_clone.send(Data::CmErr(err.to_string())).ok();
@@ -3107,6 +3159,8 @@ impl Connection<'_> {
             }
             self.awaiting_2fa = false;
             self.trusted_device = None;
+            self.ended_before = raii::AuthedConnID::ended_here();
+            self.came_back = false;
             if !self.authorized {
                 self.require_2fa = crate::auth_2fa::get_2fa(None);
             }
@@ -3298,7 +3352,7 @@ impl Connection<'_> {
                         if let Some(attempt) = self.trusted_device.as_mut() {
                             attempt.enroll = tfa.trust_this_device;
                         }
-                        raii::AuthedConnID::set_session_2fa(self.session_key());
+                        raii::AuthedConnID::set_session_2fa(self.session_key(), self.ended_before);
                         if !self.send_logon_response_and_keep_alive().await {
                             return false;
                         }
@@ -5419,11 +5473,12 @@ impl Connection<'_> {
         }
         let mut msg_out = Message::new();
         msg_out.set_misc(misc);
+        // First, because the caller can hold up the send.
+        raii::AuthedConnID::check_remove_session(self.inner.id(), self.session_key());
         match self.stream.send(&msg_out).await {
             Ok(()) => self.sent_final_message = true,
             Err(err) => log::debug!("Failed to send CloseReason: {err}"),
         }
-        raii::AuthedConnID::check_remove_session(self.inner.id(), self.session_key());
     }
 
     async fn handle_read_job_init_result(
@@ -6433,6 +6488,8 @@ async fn start_ipc(
     mut rx_to_cm: mpsc::UnboundedReceiver<ipc::Data>,
     tx_from_cm: mpsc::UnboundedSender<ipc::Data>,
     window_ready: watch::Sender<bool>,
+    id: i32,
+    over: &AtomicBool,
 ) -> ResultType<()> {
     use hbb_common::anyhow::anyhow;
 
@@ -6529,6 +6586,14 @@ async fn start_ipc(
                                 })?;
                             }
                             _ => {
+                                // The window sends these only when a person ends it.
+                                #[cfg(target_os = "linux")]
+                                let ended = matches!(data, Data::Close | Data::CmWindowClosed);
+                                #[cfg(not(target_os = "linux"))]
+                                let ended = matches!(data, Data::Close);
+                                if ended {
+                                    person_ended_access(Some(id));
+                                }
                                 tx_from_cm.send(data)?;
                             }
                         }
@@ -6539,6 +6604,9 @@ async fn start_ipc(
             res = rx_to_cm.recv() => {
                 match res {
                     Some(data) => {
+                        if matches!(data, Data::Close | Data::Disconnected) {
+                            over.store(true, Ordering::SeqCst);
+                        }
                         if let Data::FS(ipc::FS::WriteBlock{id,
                             file_num,
                             data,
@@ -6916,6 +6984,8 @@ pub struct AuthedConn {
     pub session_key: SessionKey,
     pub sender: mpsc::UnboundedSender<Data>,
     pub printer: bool,
+    /// Let in because of an earlier session.
+    pub came_back: bool,
 }
 
 mod raii {
@@ -6958,23 +7028,40 @@ mod raii {
                 .any(|c| Self::is_newer_session_remote(c, id, key))
         }
 
+        pub fn ended_here() -> u64 {
+            let _sessions = SESSIONS.lock().unwrap();
+            let ended = *ENDED_HERE.lock().unwrap();
+            ended
+        }
+
+        /// `None` when the person here has ended access since `ended_before`.
         pub fn new(
             conn_id: i32,
             conn_type: AuthConnType,
             session_key: SessionKey,
             sender: mpsc::UnboundedSender<Data>,
             lr: LoginRequest,
-        ) -> Self {
+            ended_before: u64,
+            came_back: bool,
+        ) -> Option<Self> {
             let printer = conn_type == crate::server::AuthConnType::Remote
                 && crate::is_support_remote_print(&lr.version)
                 && lr.my_platform == hbb_common::whoami::Platform::Windows.to_string();
-            AUTHED_CONNS.lock().unwrap().push(AuthedConn {
-                conn_id,
-                conn_type,
-                session_key,
-                sender,
-                printer,
-            });
+            {
+                // Either this sees that access was ended, or `person_ended_access` sees this.
+                let _sessions = SESSIONS.lock().unwrap();
+                if *ENDED_HERE.lock().unwrap() != ended_before {
+                    return None;
+                }
+                AUTHED_CONNS.lock().unwrap().push(AuthedConn {
+                    conn_id,
+                    conn_type,
+                    session_key,
+                    sender,
+                    printer,
+                    came_back,
+                });
+            }
             // One-time means gone once it has let a peer in. This session's later logins come in
             // on the password the session remembers, so they are not affected. After the push:
             // from then on the new one is not shown, see `shown_one_time_password`.
@@ -6991,7 +7078,7 @@ mod raii {
                     .unwrap()
                     .on_connection_open(conn_id);
             }
-            Self(conn_id, conn_type)
+            Some(Self(conn_id, conn_type))
         }
 
         fn check_wake_lock() {
@@ -7065,8 +7152,12 @@ mod raii {
             key: SessionKey,
             password: Option<String>,
             tfa: Option<bool>,
+            ended_before: u64,
         ) {
             let mut lock = SESSIONS.lock().unwrap();
+            if *ENDED_HERE.lock().unwrap() != ended_before {
+                return;
+            }
             let session = lock.get_mut(&key);
             if let Some(session) = session {
                 if let Some(password) = password {
@@ -7087,8 +7178,11 @@ mod raii {
             }
         }
 
-        pub fn set_session_2fa(key: SessionKey) {
+        pub fn set_session_2fa(key: SessionKey, ended_before: u64) {
             let mut lock = SESSIONS.lock().unwrap();
+            if *ENDED_HERE.lock().unwrap() != ended_before {
+                return;
+            }
             let session = lock.get_mut(&key);
             if let Some(session) = session {
                 session.tfa = true;
@@ -7432,7 +7526,10 @@ mod test {
                 SessionKey::default(),
                 sender,
                 LoginRequest::new(),
+                raii::AuthedConnID::ended_here(),
+                false,
             )
+            .unwrap()
         };
         let before = shown_one_time_password();
         assert!(!before.is_empty());
@@ -7647,7 +7744,12 @@ mod test {
         };
         let known = |id: &str| SESSIONS.lock().unwrap().contains_key(&key(id));
         for id in ["forget-test-1", "forget-test-2"] {
-            raii::AuthedConnID::update_or_insert_session(key(id), Some("password".into()), None);
+            raii::AuthedConnID::update_or_insert_session(
+                key(id),
+                Some("password".into()),
+                None,
+                raii::AuthedConnID::ended_here(),
+            );
         }
         raii::AuthedConnID::check_remove_session(-1, key("forget-test-1"));
         assert!(!known("forget-test-1"));
@@ -7666,6 +7768,251 @@ mod test {
             calls,
             [error, "\"Reset by the peer\"", error, error, error, "\"Timeout\""]
         );
+    }
+
+    #[test]
+    fn a_login_under_way_when_access_ends_is_not_let_in() {
+        let key = SessionKey {
+            peer_id: "race-test".to_owned(),
+            ..Default::default()
+        };
+        let let_in = |ended_before| {
+            raii::AuthedConnID::new(
+                i32::MAX - 3,
+                AuthConnType::FileTransfer,
+                key.clone(),
+                mpsc::unbounded_channel().0,
+                LoginRequest::new(),
+                ended_before,
+                false,
+            )
+        };
+        let before = raii::AuthedConnID::ended_here();
+        person_ended_access(None);
+        let pw = || Some("password".to_owned());
+        raii::AuthedConnID::update_or_insert_session(key.clone(), pw(), None, before);
+        raii::AuthedConnID::set_session_2fa(key.clone(), before);
+        assert!(!SESSIONS.lock().unwrap().contains_key(&key), "not again");
+        assert!(let_in(before).is_none());
+        assert!(!AUTHED_CONNS.lock().unwrap().iter().any(|c| c.session_key == key));
+        // The next one is an ordinary new login.
+        assert!(let_in(raii::AuthedConnID::ended_here()).is_some());
+    }
+
+    /// A stand-in for the connection window, on its real socket.
+    #[derive(Clone, Default)]
+    struct Window {
+        shown: Arc<AtomicBool>,
+        gone: Arc<AtomicBool>,
+        rows: Arc<Mutex<HashMap<i32, mpsc::UnboundedSender<Data>>>>,
+    }
+
+    impl Window {
+        async fn open(&self) -> tokio::task::JoinHandle<()> {
+            let mut incoming = crate::ipc::new_listener("_cm").await.unwrap();
+            let window = self.clone();
+            tokio::spawn(async move {
+                while let Some(Ok(stream)) = incoming.next().await {
+                    let mut stream = crate::ipc::Connection::new(stream);
+                    let window = window.clone();
+                    tokio::spawn(async move {
+                        let (tx, mut rx) = mpsc::unbounded_channel();
+                        let mut tick = time::interval(Duration::from_millis(100));
+                        while !window.gone.load(Ordering::SeqCst) {
+                            tokio::select! {
+                                data = stream.next() => match data {
+                                    Ok(Some(Data::Login { id, .. })) => {
+                                        window.rows.lock().unwrap().insert(id, tx.clone());
+                                    }
+                                    Ok(_) => {}
+                                    Err(_) => break,
+                                },
+                                Some(data) = rx.recv() => stream.send(&data).await.unwrap(),
+                                _ = tick.tick() => if window.shown.load(Ordering::SeqCst) {
+                                    stream.send(&Data::ConnectionWindowShown(true)).await.ok();
+                                }
+                            }
+                        }
+                    });
+                }
+            })
+        }
+
+        fn disconnect(&self, id: i32) {
+            self.rows.lock().unwrap()[&id].send(Data::Close).unwrap();
+        }
+    }
+
+    fn is_in(id: i32) -> bool {
+        AUTHED_CONNS.lock().unwrap().iter().any(|c| c.conn_id == id)
+    }
+
+    async fn until(what: &str, done: impl Fn() -> bool) {
+        for _ in 0..250 {
+            if done() {
+                return;
+            }
+            sleep(0.02).await;
+        }
+        panic!("{what}");
+    }
+
+    /// Connects with a real loop on our side and logs in for files. The other side of the
+    /// connection, and the error that it was told.
+    async fn call(
+        server: &super::super::ServerPtr,
+        id: i32,
+        session: u64,
+        pw: &str,
+    ) -> (Stream, String) {
+        let (served, mut caller, addr) = stalled_incoming().await;
+        let place = admit_unauthorized(id, addr.ip()).unwrap();
+        let server = Arc::downgrade(server);
+        tokio::spawn(Connection::start(addr, served, id, server, Default::default(), place));
+        loop {
+            let frame = match caller.next_timeout(5_000).await {
+                Some(Ok(frame)) => frame,
+                _ => return (caller, "closed".to_owned()),
+            };
+            match Message::parse_from_bytes(&frame).unwrap().union {
+                Some(message::Union::Hash(hash)) => {
+                    let digest = |a: &[u8], b: &str| {
+                        let mut hasher = Sha256::new();
+                        hasher.update(a);
+                        hasher.update(b.as_bytes());
+                        hasher.finalize().to_vec()
+                    };
+                    let proof = digest(&digest(pw.as_bytes(), &hash.salt), &hash.challenge);
+                    let mut lr = LoginRequest {
+                        username: Config::get_id(),
+                        my_id: "comes-back-test".to_owned(),
+                        my_name: "Test".to_owned(),
+                        session_id: session,
+                        password: proof.into(),
+                        ..Default::default()
+                    };
+                    lr.set_file_transfer(FileTransfer::new());
+                    caller.send(&msg(|m| m.set_login_request(lr))).await.unwrap();
+                }
+                Some(message::Union::LoginResponse(res)) => {
+                    let error = res.error().to_owned();
+                    return (caller, error);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Real connections, one after another: what lets a caller back in, and what does not.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn after_the_person_ended_access_nobody_comes_back() {
+        if !hbb_common::brand::IS_SUPPORT {
+            return;
+        }
+        let _serial = UNAUTHORIZED_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        crate::policy::app_window(true);
+        let server = crate::server::new_for_test();
+        let window = Window::default();
+        window.shown.store(true, Ordering::SeqCst);
+        let listener = window.open().await;
+        let wrong = crate::client::LOGIN_MSG_PASSWORD_WRONG;
+
+        // An honest caller whose network fails comes back on the same password.
+        let pw = password::temporary_password();
+        let (caller, error) = call(&server, 9001, 1, &pw).await;
+        assert_eq!(error, "");
+        assert_ne!(password::temporary_password(), pw, "it was used up");
+        drop(caller);
+        until("the cut is noticed", || !is_in(9001)).await;
+        // Longer than the connection needs to wind up.
+        sleep(0.5).await;
+        let (caller, error) = call(&server, 9002, 1, &pw).await;
+        assert_eq!(error, "", "after a lost network");
+        assert_eq!(call(&server, 9003, 2, &pw).await.1, wrong, "never another key");
+        drop(caller);
+        until("the cut is noticed", || !is_in(9002)).await;
+
+        // Turned off after the caller cut the line.
+        {
+            let _check = crate::ipc::CheckIfRestart::new();
+            Config::set_option("stop-service".into(), "Y".into());
+        }
+        Config::set_option("stop-service".into(), "".into());
+        assert_eq!(call(&server, 9004, 1, &pw).await.1, wrong, "after Turn off");
+
+        // The caller reads nothing more, so our loop hangs in a send when Disconnect is pressed.
+        let pw = password::temporary_password();
+        let (mut stuck, error) = call(&server, 9005, 1, &pw).await;
+        assert_eq!(error, "");
+        let key = |session_id| SessionKey {
+            peer_id: "comes-back-test".to_owned(),
+            name: "Test".to_owned(),
+            session_id,
+        };
+        let now = raii::AuthedConnID::ended_here();
+        raii::AuthedConnID::update_or_insert_session(key(2), Some(pw.clone()), None, now);
+        let (mut second, error) = call(&server, 9006, 1, &pw).await;
+        assert_eq!(error, "", "it came back beside the first");
+        let file = std::env::temp_dir().join(format!("stuck-{}", std::process::id()));
+        // Random, because zeros are compressed to almost nothing.
+        let bytes: Vec<u8> = (0..32 << 20).map(|_| hbb_common::rand::random()).collect();
+        std::fs::write(&file, bytes).unwrap();
+        let mut action = FileAction::new();
+        action.set_send(FileTransferSendRequest {
+            id: 1,
+            path: file.to_string_lossy().into_owned(),
+            ..Default::default()
+        });
+        stuck.send(&msg(|m| m.set_file_action(action))).await.unwrap();
+        sleep(1.5).await;
+        window.disconnect(9005);
+        until("the second one ends too", || !is_in(9006)).await;
+        assert!(is_in(9005), "it hangs in the send");
+        assert_eq!(call(&server, 9007, 1, &pw).await.1, wrong, "the same key");
+        assert_eq!(call(&server, 9008, 2, &pw).await.1, wrong, "a second key");
+        let mut told = String::new();
+        while let Some(Ok(frame)) = second.next_timeout(1_000).await {
+            let message = Message::parse_from_bytes(&frame).unwrap();
+            if !message.misc().close_reason().is_empty() {
+                told = message.misc().close_reason().to_owned();
+            }
+        }
+        assert_eq!(told, "Closed manually by the peer");
+        drop(stuck);
+        until("the first one ends", || !is_in(9005)).await;
+        std::fs::remove_file(&file).ok();
+
+        // Access ends while a caller is coming back and the window is not on the screen yet.
+        let pw = password::temporary_password();
+        let (caller, error) = call(&server, 9009, 1, &pw).await;
+        assert_eq!(error, "");
+        drop(caller);
+        until("the cut is noticed", || !is_in(9009)).await;
+        window.shown.store(false, Ordering::SeqCst);
+        let coming = {
+            let (server, pw) = (server.clone(), pw.clone());
+            tokio::spawn(async move { call(&server, 9010, 1, &pw).await.1 })
+        };
+        sleep(1.).await;
+        assert!(!coming.is_finished());
+        person_ended_access(None);
+        window.shown.store(true, Ordering::SeqCst);
+        assert_eq!(coming.await.unwrap(), crate::policy::NOBODY_ACCEPTED);
+        assert!(!is_in(9010));
+        assert_eq!(call(&server, 9011, 1, &pw).await.1, wrong);
+
+        // The window is lost during a session.
+        let pw = password::temporary_password();
+        let (_caller, error) = call(&server, 9012, 1, &pw).await;
+        assert_eq!(error, "");
+        let now = raii::AuthedConnID::ended_here();
+        raii::AuthedConnID::update_or_insert_session(key(2), Some(pw.clone()), None, now);
+        window.gone.store(true, Ordering::SeqCst);
+        until("a session without a window ends", || !is_in(9012)).await;
+        window.gone.store(false, Ordering::SeqCst);
+        assert_eq!(call(&server, 9013, 1, &pw).await.1, wrong, "after a lost window");
+        assert_eq!(call(&server, 9014, 2, &pw).await.1, wrong, "nor with a second key");
+        listener.abort();
     }
 
     #[test]
@@ -8204,6 +8551,7 @@ mod test {
             session_key,
             sender: mpsc::unbounded_channel().0,
             printer: false,
+            came_back: false,
         };
         let mine = key(7, "peer");
         let remote = AuthConnType::Remote;

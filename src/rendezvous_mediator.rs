@@ -347,6 +347,9 @@ impl RendezvousMediator {
                 let now = crate::policy::reachable();
                 if now != before {
                     before = now;
+                    if !now {
+                        crate::server::person_ended_access(None);
+                    }
                     Self::restart();
                 }
             }

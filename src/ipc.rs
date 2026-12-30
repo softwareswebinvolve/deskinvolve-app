@@ -848,6 +848,9 @@ impl Drop for CheckIfRestart {
             || self.disable_udp != Config::get_option(keys::OPTION_DISABLE_UDP)
             || self.api_server != Config::get_option("api-server")
         {
+            if self.stop_service != "Y" && Config::get_option("stop-service") == "Y" {
+                crate::server::person_ended_access(None);
+            }
             if allow_insecure_tls_fallback_changed {
                 hbb_common::tls::reset_tls_cache();
             }
@@ -2608,6 +2611,7 @@ mod test {
             session_key: Default::default(),
             sender,
             printer: false,
+            came_back: false,
         });
         let new = hbb_common::brand::generate_permanent_password();
         let during = (
