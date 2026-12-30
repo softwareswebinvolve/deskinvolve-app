@@ -2027,7 +2027,7 @@ pub async fn io_loop<T: InvokeUiSession>(handler: Session<T>, round: u32) {
         Ok(giving) => {
             let session = remote.io_loop(&key, &token, round, &giving);
             if giving.cut_off(session).await.is_none() {
-                remote.end(crate::give_help::LOST, round);
+                remote.end(crate::give_help::why_lost(), round);
             }
         }
         Err(err) => remote.end(&err.to_string(), round),
@@ -2067,7 +2067,7 @@ async fn start_one_port_forward<T: InvokeUiSession>(
         result = listen => if let Err(err) = result {
             handler.on_error(&format!("Failed to listen on {}: {}", port, err));
         },
-        _ = giving.lost() => handler.on_error(crate::give_help::LOST),
+        _ = giving.lost() => handler.on_error(crate::give_help::why_lost()),
     }
     log::info!("port forward (:{}) exit", port);
 }
@@ -2076,4 +2076,104 @@ async fn start_one_port_forward<T: InvokeUiSession>(
 async fn send_note(url: String, id: String, sid: u64, note: String) {
     let body = serde_json::json!({ "id": id, "session_id": sid, "note": note });
     allow_err!(crate::post_request(url, body.to_string(), "").await);
+}
+
+#[cfg(all(test, feature = "flutter", not(any(target_os = "android", target_os = "ios"))))]
+mod role_tests {
+    use super::*;
+    use crate::give_help::tests::{Server, STARTED};
+    use std::{
+        sync::atomic::Ordering,
+        time::{Duration, Instant},
+    };
+    type Session = super::Session<crate::flutter::FlutterHandler>;
+
+    /// With an ID that is refused only after the role was asked for, so nothing leaves this
+    /// computer.
+    fn session(conn_type: ConnType) -> Session {
+        let session = Session::default();
+        session.lc.write().unwrap().initialize(
+            "abcdef".to_owned(),
+            conn_type,
+            None,
+            false,
+            None,
+            None,
+            None,
+            "",
+        );
+        session
+    }
+
+    /// How often it went on to connect.
+    async fn connects(session: &Session, round: u32) -> usize {
+        let before = STARTED.load(Ordering::SeqCst);
+        let session = session.clone();
+        tokio::task::spawn_blocking(move || io_loop(session, round))
+            .await
+            .unwrap();
+        STARTED.load(Ordering::SeqCst) - before
+    }
+
+    fn tunnel(port: u16) -> impl std::future::Future<Output = ()> {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        async move {
+            let session = session(ConnType::PORT_FORWARD);
+            let host = "localhost".to_owned();
+            start_one_port_forward(session, port as _, host, 80, receiver, "", "").await;
+            drop(sender);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rule_10_sessions_reconnects_and_tunnels_need_the_role() {
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::trusted_devices::tests::initialize_config();
+        crate::server::reset_role_lock();
+        let server = Server::real().await;
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let listens = || std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
+        let sessions = [
+            ConnType::DEFAULT_CONN,
+            ConnType::FILE_TRANSFER,
+            ConnType::VIEW_CAMERA,
+            ConnType::TERMINAL,
+        ]
+        .map(session);
+
+        let question = crate::server::question_for_test(9401);
+        for (round, session) in sessions.iter().enumerate() {
+            assert_eq!(connects(session, round as u32).await, 0);
+        }
+        tokio::time::timeout(Duration::from_secs(2), tunnel(port))
+            .await
+            .expect("it listens");
+        // The question has gone, and a caller's clicks may still be on their way.
+        drop(question);
+        assert_eq!(connects(&sessions[0], 7).await, 0);
+
+        // Otherwise all of them connect, and the same ones again after that.
+        crate::server::reset_role_lock();
+        for round in 8..10 {
+            for session in &sessions {
+                assert_eq!(connects(session, round).await, 1);
+            }
+        }
+        let run = tokio::spawn(tunnel(port));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!run.is_finished() && crate::server::is_giving_help());
+        // Whoever knows the way in has to wait until the tunnel is gone, not only its connections.
+        crate::server::new_role_lock();
+        let start = Instant::now();
+        tokio::time::timeout(Duration::from_secs(2), run)
+            .await
+            .expect("it listens on")
+            .unwrap();
+        assert!(!listens(), "{:?}", start.elapsed());
+        drop(server);
+    }
 }

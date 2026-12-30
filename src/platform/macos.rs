@@ -13,6 +13,7 @@ use core_foundation::{
     dictionary::CFDictionaryRef,
     string::CFStringRef,
 };
+use core_foundation::{base::TCFType, boolean::CFBoolean, string::CFString};
 use core_graphics::{
     display::{kCGNullWindowID, kCGWindowListOptionOnScreenOnly, CGWindowListCopyWindowInfo},
     window::{kCGWindowName, kCGWindowOwnerPID},
@@ -67,6 +68,7 @@ extern "C" {
     fn CGWarpMouseCursorPosition(newCursorPosition: CGPoint) -> CGError;
     fn CGAssociateMouseAndMouseCursorPosition(connected: BooleanT) -> CGError;
     fn MacStayResponsive(slot: i32, on: bool);
+    fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
 }
 
 /// Why macOS must not slow this process down.
@@ -618,6 +620,22 @@ pub fn is_locked() -> bool {
             false
         }
     }
+}
+
+/// Whether the screen shows the person who runs this process. Not after "fast user switching" to
+/// somebody else or to the login window; a locked screen counts as before. `false` when macOS does
+/// not tell.
+pub fn is_session_in_front() -> bool {
+    let session = unsafe { CGSessionCopyCurrentDictionary() };
+    if session.is_null() {
+        return false;
+    }
+    let session: core_foundation::dictionary::CFDictionary<CFString, core_foundation::base::CFType> =
+        unsafe { TCFType::wrap_under_create_rule(session) };
+    session
+        .find(CFString::from_static_string("kCGSSessionOnConsoleKey"))
+        .and_then(|on| on.downcast::<CFBoolean>())
+        .map_or(false, |on| on.into())
 }
 
 pub fn is_logon_screen() -> bool {

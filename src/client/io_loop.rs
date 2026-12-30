@@ -293,7 +293,8 @@ impl<T: InvokeUiSession> Remote<T> {
                 loop {
                     tokio::select! {
                         _ = giving.lost() => {
-                            self.handler.msgbox("error", "Connection Error", crate::give_help::LOST, "");
+                            let why = crate::give_help::why_lost();
+                            self.handler.msgbox("error", "Connection Error", why, "");
                             break;
                         }
                         res = peer.next() => {

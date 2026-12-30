@@ -422,6 +422,12 @@ pub fn reset_role_lock() {
     AUTHED_CONNS.lock().unwrap().role = new_role();
 }
 
+/// A question on the screen until this is dropped.
+#[cfg(test)]
+pub fn question_for_test(id: i32) -> impl Drop {
+    Getting::begin(id).unwrap()
+}
+
 #[cfg(test)]
 pub fn is_giving_help() -> bool {
     let mut conns = AUTHED_CONNS.lock().unwrap();

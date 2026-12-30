@@ -390,8 +390,10 @@ impl Client {
     )> {
         debug_assert!(peer == interface.get_id());
         if !giving.holds() {
-            bail!(crate::give_help::LOST);
+            bail!(crate::give_help::why_lost());
         }
+        #[cfg(test)]
+        crate::give_help::tests::STARTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         interface.update_direct(None);
         interface.update_received(false);
         match Self::_start(peer, key, token, conn_type, interface.clone()).await {

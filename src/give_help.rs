@@ -19,6 +19,9 @@ const SECOND_APP: &str =
 pub const LOST: &str =
     "A part of DeskInvolve on this computer stopped for a moment. Please connect again.";
 
+const AWAY: &str =
+    "Another person is using this computer now. Connect again when you are back.";
+
 const RENEW_EVERY: Duration = Duration::from_secs(1);
 /// In milliseconds, for each half of a question. Several fit into [`GIVE_UP`], so one slow answer
 /// does not end a session.
@@ -27,7 +30,7 @@ const RENEW_LIMIT: u64 = GIVE_UP.as_millis() as u64 / 5;
 /// Whether an error is one of ours. Then nothing tries again by itself: the press on Connect could
 /// have come from somebody who controlled this computer, and must not work after they have gone.
 pub fn refused(err: &str) -> bool {
-    [GETTING_HELP, WAIT, STARTING, SECOND_APP, LOST].contains(&err)
+    [GETTING_HELP, WAIT, STARTING, SECOND_APP, LOST, AWAY].contains(&err)
 }
 
 #[derive(Default)]
@@ -39,12 +42,37 @@ struct Helper {
     run: u64,
     sessions: usize,
     renewing: bool,
+    /// The last lease ended because somebody else signed in.
+    away: bool,
 }
 
 lazy_static::lazy_static! {
     static ref HELPER: Mutex<Helper> = Default::default();
     /// Held for a whole question and answer: beginning and ending cannot overtake each other.
     static ref TALK: tokio::sync::Mutex<()> = Default::default();
+}
+
+/// Whether the person who opened this window sits at the screen, and not another one who signed in
+/// meanwhile. A locked screen changes nothing.
+fn person_is_here() -> bool {
+    #[cfg(test)]
+    return tests::PERSON_IS_HERE.load(std::sync::atomic::Ordering::SeqCst);
+    #[cfg(all(not(test), target_os = "macos"))]
+    return crate::platform::macos::is_session_in_front();
+    #[cfg(all(not(test), windows))]
+    return crate::platform::get_current_process_session_id()
+        == Some(crate::platform::get_current_session_id(true));
+    #[cfg(all(not(test), not(any(windows, target_os = "macos"))))]
+    true
+}
+
+/// For the person whose session ended.
+pub fn why_lost() -> &'static str {
+    if HELPER.lock().unwrap().away {
+        AWAY
+    } else {
+        LOST
+    }
 }
 
 /// Permission to connect to another computer. Every session holds one until it ends.
@@ -98,6 +126,9 @@ impl Giving {
 /// Before anything else that connects to another computer.
 pub async fn begin() -> ResultType<Giving> {
     let _talk = TALK.lock().await;
+    if !person_is_here() {
+        bail!(AWAY);
+    }
     let number = {
         let mut helper = HELPER.lock().unwrap();
         if helper.sessions == 0 || !helper.lease.holds(Instant::now()) {
@@ -125,6 +156,7 @@ pub async fn begin() -> ResultType<Giving> {
     } else {
         helper.lease = Lease::begin(asked);
         helper.run += 1;
+        helper.away = false;
     }
     if !helper.lease.holds(Instant::now()) {
         bail!(WAIT);
@@ -148,6 +180,10 @@ async fn renew() {
             if over {
                 helper.renewing = false;
                 helper.lease = Default::default();
+            } else if helper.lease.holds(Instant::now()) && !person_is_here() {
+                log::info!("Connections to other computers end: another person signed in");
+                helper.lease = Default::default();
+                helper.away = true;
             }
             (helper.number, over)
         };
@@ -228,9 +264,12 @@ pub mod tests {
     use super::*;
     use crate::ipc::Data;
     use hbb_common::futures::StreamExt;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     pub static BROUGHT_BACK: AtomicUsize = AtomicUsize::new(0);
+    /// How often `Client::start` went on with a permission.
+    pub static STARTED: AtomicUsize = AtomicUsize::new(0);
+    pub static PERSON_IS_HERE: AtomicBool = AtomicBool::new(true);
 
     /// As after a yes of the server just now.
     pub fn held() -> Giving {
@@ -260,7 +299,7 @@ pub mod tests {
     }
 
     /// A server that can be killed, with everything that it was doing.
-    struct Server(Option<tokio::runtime::Runtime>);
+    pub struct Server(Option<tokio::runtime::Runtime>);
 
     impl Server {
         fn start(run: impl Future<Output = ()> + Send + 'static) -> Self {
@@ -274,7 +313,7 @@ pub mod tests {
         }
 
         /// The one of the app.
-        async fn real() -> Self {
+        pub async fn real() -> Self {
             let server = Self::start(async {
                 let incoming = crate::ipc::new_listener("").await.unwrap();
                 crate::ipc::start_with_listener("", incoming).await;
@@ -444,5 +483,32 @@ pub mod tests {
         );
         is_refused("a new server says no for five seconds").await;
         drop((giving, server));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rule_11_another_person_at_the_screen_ends_the_sessions() {
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::trusted_devices::tests::initialize_config();
+        crate::server::reset_role_lock();
+        let server = Server::real().await;
+        let giving = begin().await.unwrap();
+        PERSON_IS_HERE.store(false, Ordering::SeqCst);
+        let start = Instant::now();
+        ends(&giving).await;
+        assert!(start.elapsed() < Duration::from_millis(1_500), "{:?}", start.elapsed());
+        assert_eq!(why_lost(), AWAY);
+        // Not by coming back, only by a new press.
+        PERSON_IS_HERE.store(true, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        assert!(!giving.holds());
+        PERSON_IS_HERE.store(false, Ordering::SeqCst);
+        assert_eq!(begin().await.err().unwrap().to_string(), AWAY);
+        PERSON_IS_HERE.store(true, Ordering::SeqCst);
+        let next = begin().await.unwrap();
+        assert!(next.holds() && !giving.holds());
+        assert_eq!(why_lost(), LOST);
+        drop((giving, next, server));
     }
 }
