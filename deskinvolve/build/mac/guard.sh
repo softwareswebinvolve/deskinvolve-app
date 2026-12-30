@@ -1,10 +1,11 @@
 # source this file. What the build scripts may delete or overwrite, and the disk they need.
 MARK=.deskinvolve-owned
 
-# A build stops before a step when less than 4 GB is free. No step is known to need more than about 2.5 GB.
+# A build stops before a compile step when less than 6 GB is free, and before any other step when
+# less than 4 GB is. No step is known to need more than about 2.5 GB. room [GB], step <name> [GB]
 free(){ df -g ~ | tail -1 | awk '{print $4}'; }
-room(){ [ $(free) -ge 4 ] || { echo "disk below 4 GB"; exit 1; }; }
-step(){ room; echo "== $(date +%H:%M:%S) $1 ($(free) GB free)"; }
+room(){ local need=${1:-4} have; have=$(free); [ "$have" -ge $need ] || { echo "disk below $need GB ($have GB free). Safe to delete: $DESKINVOLVE_TOOLS/target-release, the release compile folder (deleting it only costs compile time)."; exit 1; }; }
+step(){ room $2; echo "== $(date +%H:%M:%S) $1 ($(free) GB free)"; }
 
 refuse(){ echo "refused to delete or overwrite '$1': $2. Delete it yourself if it is an old build folder, or choose another." >&2; return 1; }
 

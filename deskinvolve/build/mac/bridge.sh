@@ -22,7 +22,7 @@ A="$SRC" WORK="$W" bash "$H/sync-from.sh"
 export DESKINVOLVE_FLAVOUR=support DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer} MACOSX_DEPLOYMENT_TARGET=12.3
 cd "$W"; rm -f src/bridge_generated*.rs flutter/lib/generated_bridge.dart flutter/lib/generated_bridge.freezed.dart flutter/macos/Runner/bridge_generated.h
 (cd flutter; flutter config --no-enable-swift-package-manager >/dev/null; flutter pub get --enforce-lockfile)
-room
+room 6
 flutter_rust_bridge_codegen --llvm-path "${LLVM_PATH:-/Library/Developer/CommandLineTools/usr}" --rust-input ./src/flutter_ffi.rs --dart-output ./flutter/lib/generated_bridge.dart --c-output ./flutter/macos/Runner/bridge_generated.h
 for f in src/bridge_generated.rs src/bridge_generated.io.rs flutter/lib/generated_bridge.dart flutter/lib/generated_bridge.freezed.dart flutter/macos/Runner/bridge_generated.h; do [ -s "$f" ] || { echo "$f was not made"; exit 1; }; done
 echo "bridge files are in $W"

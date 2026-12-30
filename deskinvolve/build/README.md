@@ -52,7 +52,7 @@ We used an Apple chip Mac. It builds the Intel image too; building on an Intel M
 | Ruby / CocoaPods | 4.0.10 (the copy inside Homebrew 7.0.21) / 1.16.2 |
 | Python 3, Git | Python 3.14.3 |
 
-A release build stops before a step when less than 4 GB is free. The universal build needs about 7 GB free at the start (4 GB of them stay unused); the tools need more on top.
+A release build stops before a compile step when less than 6 GB is free, and before any other step when less than 4 GB is. The universal build needs about 7 GB free at the start; the tools need more on top.
 
 ### Set up once
 Clone the `deskinvolve-apps` branch, which holds this folder. Everything else goes to `~/deskinvolve-toolchain`; to change that, set `DESKINVOLVE_TOOLS` (no spaces) before sourcing `mac/env.sh`.
@@ -135,7 +135,7 @@ mac/verify.sh ~/deskinvolve-toolchain/release/FILE.dmg arm64 COMMIT
 - It overwrites `/Users/Shared/deskinvolve-src` and `/Users/Shared/deskinvolve-build`. Run one build at a time.
 - `bridge.sh` and the release scripts delete or overwrite a build folder only if it is missing, empty, or one they made themselves (`mac/guard.sh`). A folder left by an older version of these scripts has no marker: delete it yourself once.
 - Result: `DeskInvolve-VERSION-COMMIT12-ARCH.dmg` (ARCH: `arm64`, `x86_64` or `universal`) in `~/deskinvolve-toolchain/release` (`OUT` changes it), with its SHA-256 printed.
-- `verify.sh` ends with `ALL OK`. It starts the app once, so checking the Intel image on an Apple chip Mac needs Rosetta. It expects the official server name and, unless you set your own, the official keys.
+- `verify.sh` ends with `ALL OK`. It starts the app once, so checking the Intel image on an Apple chip Mac needs Rosetta. It expects the official server name and the official keys, as `windows/check_app.py` does: a build with your own keys fails these two checks. `verify.sh` also fails on a path into a home folder, and ends with `NOT ALL CHECKED` if a check could not be run on your computer.
 
 ## Windows
 

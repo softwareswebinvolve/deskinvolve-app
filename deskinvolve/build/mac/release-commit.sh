@@ -8,7 +8,8 @@
 # One chip at a time, to need little disk: after a chip only its two finished programs are kept
 # (in DESKINVOLVE_PARTS_DIR, default $DESKINVOLVE_TOOLS/parts-release) and its compile folder is
 # deleted (CARGO_TARGET_DIR, default $DESKINVOLVE_TOOLS/target-release). A second run after a stop
-# reuses finished parts of the same commit, flags, keys, bridge files and libraries.
+# reuses a finished part only if nothing that went into it has changed: commit, app, flags, features,
+# keys, bridge files, libraries, Rust, Xcode and this script.
 # Other folders, if another build runs here: CARGO_TARGET_DIR, DESKINVOLVE_PARTS_DIR,
 # DESKINVOLVE_SRC_DIR, DESKINVOLVE_BUILD_DIR and DESKINVOLVE_BRIDGE_DIR (the WORK folder that bridge.sh used).
 set -eo pipefail; H=$(cd "$(dirname "$0")" && pwd); R=${REPO:-$(cd "$H/../../.." && pwd)}; F=$1; ARCH=$2; C=$3; . "$H/env.sh"; . "$H/ruby.sh"; . "$H/keys.sh"; . "$H/guard.sh"; T=$DESKINVOLVE_TOOLS; OUT=${OUT:-$T/release}
@@ -35,7 +36,14 @@ drop; trap drop EXIT
 git -C "$R" worktree add -q --detach "$SRC" $C
 own_worktree "$SRC"
 SUB=$(git -C "$SRC" rev-parse $C:libs/hbb_common); rm -rf "${SRC:?}/libs/hbb_common"
-git -C "$R/libs/hbb_common" cat-file -e $SUB 2>/dev/null || git -C "$R/libs/hbb_common" fetch -q origin
+# The submodule commit must be public too: asked of GitHub without any login or configuration of ours.
+COMMON=https://github.com/softwareswebinvolve/deskinvolve-common
+anonymous(){ GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_ASKPASS= SSH_ASKPASS= git -C "$R/libs/hbb_common" -c credential.helper= "$@"; }
+heads=$(anonymous ls-remote --heads $COMMON) || { echo "cannot ask $COMMON"; exit 1; }
+anonymous fetch -q --no-write-fetch-head $COMMON $(echo "$heads" | cut -f2)
+public=; for h in $(echo "$heads" | cut -f1); do ! git -C "$R/libs/hbb_common" merge-base --is-ancestor $SUB $h 2>/dev/null || public=$h; done
+[ -n "$public" ] || { echo "submodule commit $SUB is not on any branch of $COMMON"; exit 1; }
+echo "submodule commit $SUB is public"
 git -C "$R/libs/hbb_common" worktree add -q --detach "$SRC/libs/hbb_common" $SUB
 clean(){ [ "$(git -C "$SRC" rev-parse HEAD)" = $C ] && [ "$(git -C "$SRC/libs/hbb_common" rev-parse HEAD)" = $SUB ] && [ -z "$(git -C "$SRC" status --porcelain; git -C "$SRC/libs/hbb_common" status --porcelain)" ] || { echo "the sources were changed: $1"; exit 1; }; }
 clean start
@@ -59,23 +67,33 @@ for a in $ARCHS; do for l in aom avcodec avformat avutil jpeg opus pkgconf turbo
   [ "$(lipo -archs "$l" 2>/dev/null)" = $a ] || { echo "library missing or for the wrong chip: $l"; exit 1; }
 done; done
 mkdir -p "$PARTS"; echo "made by the DeskInvolve build scripts" > "$PARTS/$MARK"
+FEATURES=flutter,hwcodec,unix-file-copy-paste,screencapturekit
+# the libraries of vcpkg that the Rust build links; a new one stops the build below until it is added here
+LINKED="aom avcodec avformat avutil opus vpx yuv"
+XCODE=$(xcodebuild -version) || { echo "xcodebuild does not answer"; exit 1; }
 # everything that goes into the programs, apart from the libraries (added for each chip below)
-KEY=$({ echo "$C $SUB $CARGO_ENCODED_RUSTFLAGS $CFLAGS $DESKINVOLVE_SERVER_KEY $DESKINVOLVE_UPDATE_KEY"; rustc -V; cat "$B"/src/bridge_generated*.rs; } | shasum -a 256 | cut -d' ' -f1)
+KEY=$({ echo "$C $SUB $F $FEATURES $CARGO_ENCODED_RUSTFLAGS $CFLAGS $DESKINVOLVE_SERVER_KEY $DESKINVOLVE_UPDATE_KEY $XCODE" && rustc -V && shasum -a 256 < "$H/release-commit.sh" && cat "$B"/src/bridge_generated*.rs; } | shasum -a 256 | cut -d' ' -f1)
 for a in $ARCHS; do
   TT=$(triple $a); TARGET=; O=$CARGO_TARGET_DIR/release
   [ $a = arm64 ] || { TARGET="--target $TT"; O=$CARGO_TARGET_DIR/$TT/release; }
-  # hwcodec keeps a copy of FFmpeg and does not notice a new one
-  FF=$(shasum -a 256 "$(libs $a)"/libav{codec,format,util}.a | shasum -a 256 | cut -d' ' -f1); STAMP=$CARGO_TARGET_DIR/.ffmpeg-$a
-  D=$PARTS/${C:0:12}-$a
-  part(){ echo "$KEY $FF"; (cd "$D" && shasum -a 256 liblibrustdesk.dylib service); }
+  LIBS=$(for l in $LINKED; do shasum -a 256 < "$(libs $a)/lib$l.a"; done | shasum -a 256 | cut -d' ' -f1); STAMP=$CARGO_TARGET_DIR/.inputs-$a
+  D=$PARTS/$F-${C:0:12}-$a
+  part(){ echo "$KEY $LIBS"; (cd "$D" && shasum -a 256 liblibrustdesk.dylib service); }
   if [ -f "$D/stamp" ] && [ "$(part 2>/dev/null)" = "$(cat "$D/stamp")" ]; then
     echo "== $a: the finished parts of an earlier run are used"
   else
-    step "compile $a"
-    mkdir -p "$CARGO_TARGET_DIR"; echo "made by the DeskInvolve build scripts" > "$CARGO_TARGET_DIR/$MARK"
-    [ "$(cat "$STAMP" 2>/dev/null)" = $FF ] || { (cd "$SRC"; cargo clean --release -p hwcodec $TARGET); echo $FF > "$STAMP"; }
-    (cd "$SRC"; cargo build --locked --release $TARGET --features flutter,hwcodec,unix-file-copy-paste,screencapturekit 2>&1 | grep -E "^error|Finished" -A6)
+    # Cargo does not notice a new library: a compile folder of other inputs is thrown away.
+    if [ -e "$CARGO_TARGET_DIR" ] && [ "$(cat "$STAMP" 2>/dev/null)" != "$KEY $LIBS" ]; then
+      may_overwrite "$CARGO_TARGET_DIR"; rm -rf "${CARGO_TARGET_DIR:?}"
+    fi
+    step "compile $a" 6
+    mkdir -p "$CARGO_TARGET_DIR"; echo "made by the DeskInvolve build scripts" > "$CARGO_TARGET_DIR/$MARK"; echo "$KEY $LIBS" > "$STAMP"
+    (cd "$SRC"; cargo build --locked --release $TARGET --features $FEATURES 2>&1 | grep -E "^error|Finished" -A6)
     clean "after the Rust build for $a"
+    # what was really linked from vcpkg must be in the list above
+    for l in $(find "$CARGO_TARGET_DIR" -path '*/build/*' -name output -exec sed -n 's/^cargo::*rustc-link-lib=//p' {} + | sed 's/.*=//' | sort -u); do
+      [ ! -f "$(libs $a)/lib$l.a" ] || case " $LINKED " in *" $l "*) ;; *) echo "lib$l.a of vcpkg is linked but not in LINKED of this script"; exit 1;; esac
+    done
     rm -rf "${D:?}"; mkdir -p "$D"; cp $O/liblibrustdesk.dylib $O/service "$D/"
     part > "$D/stamp"   # last: only a complete part counts
     echo "== $a: compile folder $(du -sh "$CARGO_TARGET_DIR" | cut -f1), now deleted"
@@ -83,7 +101,7 @@ for a in $ARCHS; do
   fi
   mkdir -p target/release/$a; cp "$D/liblibrustdesk.dylib" "$D/service" target/release/$a/
 done
-step "join and Flutter build"
+step "join and Flutter build" 6
 # Both chips are joined here, before anything is signed. The libraries of vcpkg are inside each half.
 for f in liblibrustdesk.dylib service; do
   if [ $ARCH = universal ]; then lipo -create target/release/arm64/$f target/release/x86_64/$f -output target/release/$f
@@ -99,5 +117,5 @@ A=$(ls -d $P/*.app); cp ../target/release/service "$A/Contents/MacOS/"
 step "package"
 bash "$SRC/deskinvolve/mac_package.sh" "$A" "$OUT" 2>&1 | tail -40; ls -lh "$OUT"
 # the image is made: the parts and Flutter's working files are not needed any more
-for a in $ARCHS; do rm -rf "${PARTS:?}/${C:0:12}-$a"; done; rm -rf "${W:?}/flutter/build"
+for a in $ARCHS; do rm -rf "${PARTS:?}/$F-${C:0:12}-$a"; done; rm -rf "${W:?}/flutter/build"
 echo "== $(date +%H:%M:%S) done ($(free) GB free)"

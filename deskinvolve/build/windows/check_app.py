@@ -33,7 +33,8 @@ texts |= {t: t for t in (
     "api.rustdesk.com", "admin.rustdesk.com", "rs-ny.rustdesk.com")}
 # The public update key of the released apps: a build with any other key, such as
 # a throwaway key for tests, must never be released.
-wanted = {"server": os.environ.get("DESKINVOLVE_SERVER_KEY", ""),
+# Both are written here: what the shell has set must not decide what a release may hold.
+wanted = {"server": "UOiPW3uUBOUZRSGGKR1EFWdkchDFxDhauuYyZliGWlo=",
           "update": "PqxzIbLDB9h8E4JFXeYakwhI5bdjSrRWoaWzQM1WdJY="}
 # Written into the library by res/vcpkg/ffmpeg/portfile.cmake: version and port-version of vcpkg.json there.
 ffmpeg = "(DeskInvolve FFmpeg 7.1.6-1)"
@@ -47,17 +48,15 @@ for file in files:
     packed = file == target and os.environ.get("CHECK_PACKED") == "1"
     if file.name.lower() == unwanted or (packed and any(unwanted.encode(e) in lower for e in ("utf-8", "utf-16-le"))):
         bad.append(f"MUST NOT BE SHIPPED: {unwanted} (in {file.name if file == target else file.relative_to(target)})")
-    found |= {name for name, key in wanted.items() if key and key.encode() in data}
+    found |= {name for name, key in wanted.items() if key.encode() in data}
     if ffmpeg.encode() in data:
         found.add("ffmpeg")
     for text, name in texts.items():
         if any(text.lower().encode(e) in lower for e in ("utf-8", "utf-16-le")):
             bad.append(f"FOUND {name} in {file.name if file == target else file.relative_to(target)}")
 if os.environ.get("CHECK_PACKED") != "1":
-    if not wanted["server"]:
-        bad.append("Set DESKINVOLVE_SERVER_KEY first")
     if "ffmpeg" not in found:
         bad.append(f"OLD FFmpeg, not {ffmpeg}: run cargo clean --release -p hwcodec and build again")
-    bad += [f"MISSING the real {name} key" for name, key in wanted.items() if key and name not in found]
+    bad += [f"MISSING the real {name} key" for name in wanted if name not in found]
 print("\n".join(dict.fromkeys(bad)) or f"{len(files)} file(s) clean")
 sys.exit(bool(bad))
