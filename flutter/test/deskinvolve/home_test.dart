@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/deskinvolve/home.dart';
 import 'package:flutter_hbb/deskinvolve/open_lease.dart';
@@ -61,12 +62,16 @@ void main() {
   final said = <String>[];
   final left = <Side>[];
   var hindi = false;
+  var permanent = 'off';
+  var abouts = 0;
   String states() => said.map((s) => s[0]).toSet().join();
 
   Widget home() => HomeSides(
         words: () => Words(hindi),
         getHelp: (_) => _GetHelp(said),
         giveHelp: (_) => const Text('Connect'),
+        permanent: () async => permanent,
+        onAbout: () => abouts++,
         onLanguage: (value) {
           hindi = value;
           openSide.refresh();
@@ -78,6 +83,7 @@ void main() {
     said.clear();
     left.clear();
     hindi = false;
+    permanent = 'off';
   });
 
   testWidgets('rules 1, 2 and 15: only one click on Get help opens the door',
@@ -133,6 +139,50 @@ void main() {
     expect(find.text('वापस'), findsOneWidget);
     await tester.tap(find.byKey(const Key('back')));
     await tester.pump();
+  });
+
+  testWidgets('says that nobody can connect only when that is certain',
+      (tester) async {
+    final line = find.byKey(const Key('permanent-line'));
+    final closed = find.text(Words.english.closedDoor);
+    permanent = '';
+    await show(tester, home());
+    expect(closed, findsNothing, reason: 'not known yet');
+    permanent = 'off';
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+    expect(closed, findsOneWidget);
+    expect(line, findsNothing);
+
+    permanent = 'on';
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+    expect(closed, findsNothing);
+    expect(find.text('Permanent access is on'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('giveHelp')));
+    await tester.pump();
+    expect(line, findsOneWidget, reason: 'on Give help too');
+
+    // Without an answer it is not shown as off.
+    await show(tester, const SizedBox());
+    permanent = '';
+    await show(tester, home());
+    await tester.pump(const Duration(seconds: 2));
+    expect(closed, findsNothing);
+  });
+
+  testWidgets('by keyboard alone, and About is there', (tester) async {
+    await show(tester, home(), size: const Size(800, 560));
+    await tabTo(tester, find.byKey(const Key('giveHelp')));
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(openSide.value, Side.giveHelp);
+    await tabTo(tester, find.byKey(const Key('back')));
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(openSide.value, Side.choice);
+    await tester.tap(find.byKey(const Key('about')));
+    expect(abouts, 1);
   });
 
   test('the settings open on Give help only, without the other side', () {

@@ -14,6 +14,7 @@ import 'app.dart';
 import 'look.dart';
 import 'open_lease.dart';
 import 'support_view.dart';
+import 'words.dart';
 
 /// Connects [SupportHomeView] to the core.
 class SupportScreen extends StatefulWidget {
@@ -34,6 +35,9 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
   final _open = Stopwatch()..start();
   var _reading = false;
   var _sessions = 0;
+
+  /// How many seconds there was no password without a reason that we know.
+  var _without = 0;
   BuildContext? _permanentOpen;
 
   @override
@@ -57,8 +61,8 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
     super.dispose();
   }
 
-  /// Closing the app keeps everyone out, because the scam warning says so (`reachable` in
-  /// `src/policy.rs`; permanent access is the exception, and the warning says that instead).
+  /// Closing the app keeps everyone out (`reachable` in `src/policy.rs`). Permanent access is the
+  /// exception, and every screen says when it is on.
   /// Quitting or killing it does the same without this.
   @override
   void onWindowClose() {
@@ -101,7 +105,10 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
         Navigator.of(_permanentOpen!).pop();
       }
       _sessions = sessions;
+      final password = gFFI.serverModel.serverPasswd.text;
+      final open = reach == Reach.ready && password.isEmpty;
       setState(() {
+        _without = open && sessions == 0 ? _without + 1 : 0;
         _help = Help.values.firstWhere(
           (h) => h.name == help,
           orElse: () => Help.idle,
@@ -176,47 +183,45 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
 
   @override
   Widget build(BuildContext context) {
-    final words = currentWords();
-    return OurScreen(
-      words: words,
-      child: AnimatedBuilder(
-        animation: gFFI.serverModel,
-        builder: (_, __) {
-          final password = gFFI.serverModel.serverPasswd.text;
-          final id = (gFFI.serverModel.serverId as IDTextEditingController).id;
-          return Obx(
-            () => SupportHomeView(
-              id: RegExp(r'^[0-9]+$').hasMatch(id) ? id : '',
-              // While someone is connected it is hidden, and changed afterwards.
-              password: password == '-' || _sessions > 0 ? '' : password,
-              pressedHere: pressedHere,
-              help: _help,
-              reach: _reach,
-              hindi: words.hindi,
-              permanent: _permanent,
-              updateReady: stateGlobal.updateUrl.value.isNotEmpty,
-              onHelp: (name) async {
-                setState(() => _help = Help.sending);
-                await bind.mainSetCommon(
-                  key: 'help-request-start',
-                  value: name,
-                );
-              },
-              onCancelHelp: _cancelHelp,
-              onNewPassword: () => bind.mainUpdateTemporaryPassword(),
-              onCopy: _copy,
-              onLanguage: (hindi) async {
-                await chooseLanguage(hindi);
-                if (mounted) setState(() {});
-              },
-              onFix: _fix,
-              onPermanent: _showPermanent,
-              onAbout: () => showAbout(context),
-              onUpdate: () => openUrl(stateGlobal.updateUrl.value),
-            ),
-          );
-        },
-      ),
+    // Of the frame around this screen, so that a new language shows at once.
+    Words.of(context);
+    return AnimatedBuilder(
+      animation: gFFI.serverModel,
+      builder: (_, __) {
+        final password = gFFI.serverModel.serverPasswd.text;
+        final id = (gFFI.serverModel.serverId as IDTextEditingController).id;
+        return Obx(
+          () => SupportHomeView(
+            id: RegExp(r'^[0-9]+$').hasMatch(id) ? id : '',
+            // While someone is connected it is hidden, and changed afterwards.
+            password: password == '-' || _sessions > 0 ? '' : password,
+            pressedHere: pressedHere,
+            help: _help,
+            reach: _reach,
+            noPassword: _sessions > 0
+                ? NoPassword.connected
+                : _without > 2
+                    ? NoPassword.helping
+                    : NoPassword.notYet,
+            permanent: _permanent,
+            updateReady: stateGlobal.updateUrl.value.isNotEmpty,
+            onHelp: (name) async {
+              setState(() => _help = Help.sending);
+              await bind.mainSetCommon(
+                key: 'help-request-start',
+                value: name,
+              );
+            },
+            onCancelHelp: _cancelHelp,
+            onNewPassword: () => bind.mainUpdateTemporaryPassword(),
+            onCopy: _copy,
+            onFix: _fix,
+            onPermanent: _showPermanent,
+            onAbout: () => showAbout(context),
+            onUpdate: () => openUrl(stateGlobal.updateUrl.value),
+          ),
+        );
+      },
     );
   }
 }

@@ -19,9 +19,12 @@ const freeAreasOf = {
   'small MacBook, largest text': Size(1024, 540),
 };
 
-/// The whole Support window and what the frame and the title bar take of it.
+/// A narrow window and what the frame and the title bar take of it.
 const supportWindow = Size(411, 728);
 const frame = Size(11, 38);
+
+/// The logo, "Back" and the language above every side.
+const top = 60;
 
 void main() {
   setUpAll(loadFonts);
@@ -61,7 +64,7 @@ void main() {
         'ID, password and Get help show without scrolling: ${entry.key} $hindi',
         (tester) async {
           final height = entry.value.height.clamp(0, supportWindow.height);
-          final size = Size(400, height - frame.height);
+          final size = Size(400, height - frame.height - top);
           await show(
             tester,
             SupportHomeView(
@@ -69,7 +72,6 @@ void main() {
               password: 'k7m2qp',
               help: Help.idle,
               reach: Reach.ready,
-              hindi: hindi,
               permanent: Permanent.off,
               updateReady: false,
               pressedHere: () async => true,
@@ -77,7 +79,6 @@ void main() {
               onCancelHelp: () {},
               onNewPassword: () {},
               onCopy: (_) {},
-              onLanguage: (_) {},
               onFix: () {},
               onPermanent: () {},
               onAbout: () {},

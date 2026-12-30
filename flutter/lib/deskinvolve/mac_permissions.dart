@@ -47,8 +47,8 @@ class MacPermissionsView extends StatelessWidget {
         const SizedBox(height: 8),
         Text(words.macIntro),
         const SizedBox(height: 12),
-        for (final entry in allowed.entries) ...[
-          _line(words, entry.key, entry.value),
+        for (final (i, entry) in allowed.entries.indexed) ...[
+          _line(words, i + 1, entry.key, entry.value),
           const SizedBox(height: 8),
         ],
         Text(words.macReopen, style: Look.small),
@@ -63,7 +63,7 @@ class MacPermissionsView extends StatelessWidget {
     );
   }
 
-  Widget _line(Words words, MacPermission permission, bool ok) {
+  Widget _line(Words words, int step, MacPermission permission, bool ok) {
     final macHindi = Platform.localeName.startsWith('hi');
     final name = {
       MacPermission.screen: words.macScreen(macHindi),
@@ -78,12 +78,32 @@ class MacPermissionsView extends StatelessWidget {
     return Panel(
       child: Row(
         children: [
-          Icon(
-            ok ? Icons.check_circle : Icons.radio_button_unchecked,
-            color: ok ? Look.green : Look.muted,
-            size: 24,
-            semanticLabel: ok ? words.allowed : null,
-          ),
+          if (ok || allowed.length == 1)
+            Icon(
+              ok ? Icons.check_circle : Icons.radio_button_unchecked,
+              color: ok ? Look.green : Look.muted,
+              size: 28,
+              semanticLabel: ok ? words.allowed : null,
+            )
+          else
+            Container(
+              width: 28,
+              height: 28,
+              alignment: Alignment.center,
+              decoration: const BoxDecoration(
+                color: Look.blue,
+                shape: BoxShape.circle,
+              ),
+              child: Text(
+                '$step',
+                textScaler: TextScaler.noScaling,
+                style: const TextStyle(
+                  height: 1,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.white,
+                ),
+              ),
+            ),
           const SizedBox(width: 12),
           Expanded(
             child: Column(

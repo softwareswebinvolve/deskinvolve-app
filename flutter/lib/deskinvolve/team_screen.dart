@@ -14,6 +14,7 @@ import 'look.dart';
 import 'mac_permissions.dart';
 import 'quality.dart';
 import 'team_view.dart';
+import 'words.dart';
 
 /// Shown to the customer when connecting (`src/client.rs`).
 const _staffName = 'staff-name';
@@ -29,6 +30,10 @@ class TeamScreen extends StatefulWidget {
 class _TeamScreenState extends State<TeamScreen> with WindowListener {
   late final Timer _timer;
   var _allowed = <MacPermission, bool>{};
+  var _starting = false;
+
+  /// As the core says it, or empty.
+  var _refusal = '';
 
   @override
   void initState() {
@@ -67,6 +72,25 @@ class _TeamScreenState extends State<TeamScreen> with WindowListener {
     }
   }
 
+  /// Asks first, so that the answer stands beside the button and not in another window. The core
+  /// asks again before every connection (`src/give_help.rs`), so this is no guard.
+  Future<void> _go(void Function() connect) async {
+    if (_starting) return;
+    setState(() => _refusal = '');
+    final refusal = await whyNotGiveHelp(
+      () => bind.mainGetCommon(key: 'why-not-give-help'),
+      onStarting: () {
+        if (mounted) setState(() => _starting = true);
+      },
+    );
+    if (!mounted) return;
+    setState(() {
+      _starting = false;
+      _refusal = refusal;
+    });
+    if (refusal.isEmpty) connect();
+  }
+
   List<RecentComputer> _recent() => gFFI.recentPeersModel.peers
       .where((peer) => typedComputerId(peer.id) != null)
       .map(
@@ -97,47 +121,63 @@ class _TeamScreenState extends State<TeamScreen> with WindowListener {
 
   @override
   Widget build(BuildContext context) {
-    final words = currentWords();
-    return OurScreen(
-      words: words,
-      child: AnimatedBuilder(
-        animation: gFFI.recentPeersModel,
-        builder: (_, __) => Obx(
-          () => TeamHomeView(
-            recent: _recent(),
-            quality: Quality.fromImageQuality(
-              bind.mainGetUserDefaultOption(key: 'image_quality'),
-            ),
-            staffName: bind.mainGetLocalOption(key: _staffName),
-            hindi: words.hindi,
-            updateReady: stateGlobal.updateUrl.value.isNotEmpty,
-            needsPermission: _allowed.values.contains(false),
-            onConnect: (id) => connect(context, id),
-            onFiles: (id) => connect(context, id, isFileTransfer: true),
-            onRemove: _remove,
-            nameAllowed: nameAllowed,
-            onQuality: (quality) async {
-              for (final option in quality.options.entries) {
-                await bind.mainSetUserDefaultOption(
-                  key: option.key,
-                  value: option.value,
-                );
-              }
-              if (mounted) setState(() {});
-            },
-            onStaffName: (name) =>
-                bind.mainSetLocalOption(key: _staffName, value: name),
-            onLanguage: (hindi) async {
-              await chooseLanguage(hindi);
-              if (mounted) setState(() {});
-            },
-            onFixPermission: () => showMacPermissions(context, support: false),
-            onAbout: () => showAbout(context),
-            onUpdate: () => openUrl(stateGlobal.updateUrl.value),
+    // Of the frame around this screen, so that a new language shows at once.
+    final words = Words.of(context);
+    return AnimatedBuilder(
+      animation: gFFI.recentPeersModel,
+      builder: (_, __) => Obx(
+        () => TeamHomeView(
+          recent: _recent(),
+          quality: Quality.fromImageQuality(
+            bind.mainGetUserDefaultOption(key: 'image_quality'),
           ),
+          staffName: bind.mainGetLocalOption(key: _staffName),
+          starting: _starting,
+          refusal:
+              _refusal.isEmpty ? null : words.session(_refusal) ?? words.failed,
+          updateReady: stateGlobal.updateUrl.value.isNotEmpty,
+          needsPermission: _allowed.values.contains(false),
+          onConnect: (id) => _go(() => connect(context, id)),
+          onPassword: (id) => _go(() async {
+            await askPasswordFirst();
+            if (mounted) connect(context, id);
+          }),
+          onFiles: (id) =>
+              _go(() => connect(context, id, isFileTransfer: true)),
+          onRemove: _remove,
+          nameAllowed: nameAllowed,
+          onQuality: (quality) async {
+            for (final option in quality.options.entries) {
+              await bind.mainSetUserDefaultOption(
+                key: option.key,
+                value: option.value,
+              );
+            }
+            if (mounted) setState(() {});
+          },
+          onStaffName: (name) =>
+              bind.mainSetLocalOption(key: _staffName, value: name),
+          onFixPermission: () => showMacPermissions(context, support: false),
+          onAbout: () => showAbout(context),
+          onUpdate: () => openUrl(stateGlobal.updateUrl.value),
         ),
       ),
     );
+  }
+}
+
+/// Empty when this computer may connect now. While the app still starts, asks again for as long as
+/// that can take.
+Future<String> whyNotGiveHelp(
+  Future<String> Function() ask, {
+  required void Function() onStarting,
+  Duration every = const Duration(milliseconds: 500),
+}) async {
+  for (var left = 20;; left--) {
+    final refusal = await ask();
+    if (left == 0 || !Words.stillStarting(refusal)) return refusal;
+    onStarting();
+    await Future.delayed(every);
   }
 }
 

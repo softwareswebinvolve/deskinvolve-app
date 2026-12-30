@@ -57,7 +57,7 @@ void main() {
     await tester.tap(find.byKey(const Key('accept')));
     await tester.pumpAndSettle();
     expect(find.text('Please restart this computer.'), findsOneWidget);
-    expect(find.textContaining('press Accept again'), findsNothing);
+    expect(find.textContaining('Accept once more'), findsNothing);
   });
 
   const question = Size(300, 490);
@@ -68,9 +68,8 @@ void main() {
     await shot(tester, 'support-accept');
     expect(find.text('Ravi Kumar'), findsOneWidget);
     expect(find.textContaining('987 654 321'), findsOneWidget);
-    expect(find.textContaining('not checked'), findsNWidgets(2));
+    expect(find.textContaining('not checked'), findsOneWidget);
     expect(find.textContaining('Webinvolve'), findsNothing);
-    expect(find.textContaining('press Reject'), findsOneWidget);
     expect(find.textContaining('see your screen'), findsOneWidget);
     expect(calls, isEmpty);
     await tester.tap(find.byKey(const Key('reject')));
@@ -177,24 +176,32 @@ void main() {
         'IndowsestNameWithoutAnySpaceAtAll',
         'रवि कुमार शर्मा ' * 10,
       ]) {
-        await show(tester, bar(names: name), size: barSize, hindi: hindi);
-        expect(tester.takeException(), isNull);
-        final warning = find.byKey(const Key('not-checked'));
-        final text = tester.renderObject<RenderParagraph>(
-          find.descendant(of: warning, matching: find.byType(RichText)),
-        );
-        expect(text.didExceedMaxLines, isFalse);
-        expect(
-          text.getMaxIntrinsicWidth(double.infinity),
-          lessThanOrEqualTo(text.size.width),
-        );
-        final bounds = tester.getRect(find.byType(ConnectedBar));
-        expect(bounds.contains(tester.getRect(warning).topLeft), isTrue);
-        expect(bounds.contains(tester.getRect(warning).bottomRight), isTrue);
-        await shot(
-          tester,
-          'support-connected-bar-long${hindi ? '-hindi' : ''}',
-        );
+        for (final scale in [1.0, 2.0]) {
+          await show(
+            tester,
+            bar(names: name),
+            size: barSize,
+            hindi: hindi,
+            textScale: scale,
+          );
+          expect(tester.takeException(), isNull);
+          final warning = find.byKey(const Key('not-checked'));
+          final text = tester.renderObject<RenderParagraph>(
+            find.descendant(of: warning, matching: find.byType(RichText)),
+          );
+          expect(text.didExceedMaxLines, isFalse);
+          expect(
+            text.getMaxIntrinsicWidth(double.infinity),
+            lessThanOrEqualTo(text.size.width),
+          );
+          final bounds = tester.getRect(find.byType(ConnectedBar));
+          expect(bounds.contains(tester.getRect(warning).topLeft), isTrue);
+          expect(bounds.contains(tester.getRect(warning).bottomRight), isTrue);
+          await shot(
+            tester,
+            'support-connected-bar-long${hindi ? '-hindi' : ''}',
+          );
+        }
       }
     }
   });

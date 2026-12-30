@@ -42,6 +42,7 @@ String _pressAgain(Words words) => words.acceptAgain;
 
 class _AcceptViewState extends State<AcceptView> {
   final _keys = FocusNode();
+  final _scroll = ScrollController();
   bool _checking = false;
   bool _again = false;
 
@@ -73,12 +74,20 @@ class _AcceptViewState extends State<AcceptView> {
   @override
   void dispose() {
     _keys.dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
+  /// The window is narrow and does not grow, so the largest text stops at one and a half.
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => MediaQuery.withClampedTextScaling(
+        maxScaleFactor: 1.5,
+        child: Builder(builder: _question),
+      );
+
+  Widget _question(BuildContext context) {
     final words = Words.of(context);
+    final large = MediaQuery.textScalerOf(context).scale(1) > 1.2;
     // Both answers stay in place; only the text above them may scroll.
     return CallbackShortcuts(
       bindings: {
@@ -92,59 +101,64 @@ class _AcceptViewState extends State<AcceptView> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Expanded(
-                child: SingleChildScrollView(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (widget.showLogo) ...const [
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: Logo(height: 30),
+                child: Scrollbar(
+                  controller: _scroll,
+                  thumbVisibility: true,
+                  child: SingleChildScrollView(
+                    controller: _scroll,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (widget.showLogo && !large) ...const [
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: Logo(height: 30),
+                          ),
+                          SizedBox(height: 12),
+                        ],
+                        Text(
+                          words.wantsTo(widget.kind),
+                          style: Look.title.copyWith(fontSize: 21, height: 1.3),
                         ),
-                        SizedBox(height: 12),
-                      ],
-                      Text(words.wantsTo(widget.kind), style: Look.title),
-                      const SizedBox(height: 10),
-                      Panel(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(words.person, style: Look.label),
-                            Text(
-                              widget.name.isEmpty ? words.noName : widget.name,
-                              key: const Key('who'),
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: Look.title,
-                            ),
-                            const SizedBox(height: 4),
-                            Text(words.theirId, style: Look.label),
-                            Text(
-                              Look.grouped(widget.id),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Look.body.copyWith(
-                                fontWeight: FontWeight.w600,
+                        const SizedBox(height: 14),
+                        Panel(
+                          color: Look.purpleTint,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                widget.name.isEmpty
+                                    ? words.noName
+                                    : widget.name,
+                                key: const Key('who'),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: Look.title.copyWith(fontSize: 20),
                               ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      Text(words.wants(widget.kind)),
-                      const SizedBox(height: 10),
-                      Panel(
-                        color: Look.amberTint,
-                        child: Text(
-                          words.acceptOnly,
-                          style: Look.body.copyWith(
-                            fontWeight: FontWeight.w600,
-                            color: Look.amberText,
+                              Text(
+                                Look.grouped(widget.id),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Look.body.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                words.notChecked,
+                                key: const Key('not-checked'),
+                                style: Look.small.copyWith(color: Look.text),
+                              ),
+                            ],
                           ),
                         ),
-                      ),
-                      const SizedBox(height: 10),
-                    ],
+                        const SizedBox(height: 14),
+                        Text(words.wants(widget.kind)),
+                        const SizedBox(height: 8),
+                        Text(words.acceptMore),
+                        const SizedBox(height: 10),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -215,7 +229,13 @@ class ConnectedBar extends StatelessWidget {
   final VoidCallback onDrag;
 
   @override
-  Widget build(BuildContext context) {
+  // Its height is fixed, and Disconnect must never leave it.
+  Widget build(BuildContext context) => MediaQuery.withClampedTextScaling(
+        maxScaleFactor: 1.15,
+        child: Builder(builder: _bar),
+      );
+
+  Widget _bar(BuildContext context) {
     final words = Words.of(context);
     final line = Look.small.copyWith(height: 1.25);
     return GestureDetector(

@@ -103,7 +103,11 @@ String privacyUrl() => '${appInfo().website}/privacy';
 void showAbout(BuildContext context) => showOurDialog(
       context,
       currentWords(),
-      (_) => AboutView(info: appInfo(), open: openUrl),
+      (_) => AboutView(
+        info: appInfo(),
+        open: openUrl,
+        otherLicences: AppInfo.otherLicences(),
+      ),
     );
 
 /// The About page inside the settings.
@@ -115,7 +119,11 @@ class AboutScreen extends StatelessWidget {
         words: currentWords(),
         child: Padding(
           padding: const EdgeInsets.all(24),
-          child: AboutView(info: appInfo(), open: openUrl),
+          child: AboutView(
+            info: appInfo(),
+            open: openUrl,
+            otherLicences: AppInfo.otherLicences(),
+          ),
         ),
       );
 }

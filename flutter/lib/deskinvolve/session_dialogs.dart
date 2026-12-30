@@ -97,7 +97,7 @@ class _AskInViewState extends State<AskInView> {
             ),
             decoration: InputDecoration(
               labelText: words.theirPassword,
-              labelStyle: Look.label,
+              labelStyle: Look.label.copyWith(letterSpacing: 0),
             ),
           ),
           const SizedBox(height: 14),

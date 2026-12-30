@@ -43,7 +43,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           words: currentWords,
           getHelp: (_) => const SupportScreen(),
           giveHelp: (_) => const TeamScreen(),
+          permanent: () => bind.mainGetCommon(key: 'permanent-access'),
           onLanguage: chooseLanguage,
+          onAbout: () => showAbout(context),
           // The settings belong to "Give help", so nobody who is let in finds them open.
           onBack: (_) => DesktopTabPage.closeSetting(),
         ))));

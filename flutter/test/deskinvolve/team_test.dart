@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/deskinvolve/about.dart';
 import 'package:flutter_hbb/deskinvolve/links.dart';
@@ -5,6 +7,7 @@ import 'package:flutter_hbb/deskinvolve/look.dart';
 import 'package:flutter_hbb/deskinvolve/mac_permissions.dart';
 import 'package:flutter_hbb/deskinvolve/quality.dart';
 import 'package:flutter_hbb/deskinvolve/session_dialogs.dart';
+import 'package:flutter_hbb/deskinvolve/team_screen.dart';
 import 'package:flutter_hbb/deskinvolve/team_view.dart';
 import 'package:flutter_hbb/deskinvolve/words.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -18,7 +21,8 @@ void main() {
   setUp(calls.clear);
 
   Widget home({
-    bool hindi = false,
+    bool starting = false,
+    String? refusal,
     String name = 'Ravi Kumar',
     List<RecentComputer>? recent,
   }) =>
@@ -32,15 +36,16 @@ void main() {
         quality: Quality.balanced,
         staffName: name,
         nameAllowed: (name) => name != 'Webinvolve',
-        hindi: hindi,
+        starting: starting,
+        refusal: refusal,
         updateReady: false,
         needsPermission: false,
         onConnect: (id) => calls.add('connect:$id'),
+        onPassword: (id) => calls.add('password:$id'),
         onFiles: (id) => calls.add('files:$id'),
         onRemove: (computer) => calls.add('remove:${computer.id}'),
         onQuality: (q) => calls.add('quality:${q.name}'),
         onStaffName: (name) => calls.add('name:$name'),
-        onLanguage: (hindi) => calls.add('hindi:$hindi'),
         onFixPermission: () => calls.add('fix'),
         onAbout: () => calls.add('about'),
         onUpdate: () => calls.add('update'),
@@ -78,12 +83,15 @@ void main() {
     await tester.tap(
       find.descendant(of: first, matching: find.text('Connect')),
     );
-    await tester.tap(find.descendant(of: first, matching: find.text('Files')));
+    await tester.tap(find.byKey(const Key('more-123456789')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Files'));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('quality-smooth')));
     expect(calls, ['connect:123456789', 'files:123456789', 'quality:smooth']);
     await show(
       tester,
-      home(hindi: true, recent: const []),
+      home(recent: const []),
       size: window,
       hindi: true,
     );
@@ -111,7 +119,10 @@ void main() {
     await tester.tap(
       find.descendant(of: first, matching: find.text('Connect')),
     );
-    await tester.tap(find.descendant(of: first, matching: find.text('Files')));
+    await tester.tap(find.byKey(const Key('more-123456789')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Files'));
+    await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const Key('staff-name')), 'Webinvolve');
     await tester.tap(find.byKey(const Key('connect')));
     await tester.pump();
@@ -127,14 +138,10 @@ void main() {
     tester,
   ) async {
     await show(tester, home(), size: window);
-    final first = find.byKey(const Key('recent-123456789'));
-    final remove = find.descendant(of: first, matching: find.text('Remove'));
-    final connect = find.descendant(of: first, matching: find.text('Connect'));
-    expect(
-      tester.getRect(remove).left - tester.getRect(connect).right,
-      greaterThan(24),
-    );
-    await tester.tap(remove);
+    await tester.tap(find.byKey(const Key('more-123456789')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Remove'));
+    await tester.pumpAndSettle();
     expect(calls, ['remove:123456789']);
     bool? answer;
     await show(
@@ -171,6 +178,70 @@ void main() {
     await tester.pump();
     expect(answers, isEmpty);
     expect(find.text(Words.english.nameFirst), findsOneWidget);
+  });
+
+  testWidgets('the button waits while the app starts, and a refusal is plain', (
+    tester,
+  ) async {
+    const box = Key('connect-id');
+    await show(tester, home(starting: true), size: window);
+    expect(find.text('Starting…'), findsOneWidget);
+    await tester.enterText(find.byKey(box), '123456789');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.tap(find.byKey(const Key('connect')), warnIfMissed: false);
+    await tester.tap(
+      find.byKey(const Key('password-first')),
+      warnIfMissed: false,
+    );
+    expect(calls, isEmpty);
+    await show(tester, home(refusal: 'Because.'), size: window);
+    expect(find.text('Because.'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('password-first')));
+    expect(calls, ['password:123456789']);
+  });
+
+  test('a press while the app starts goes on by itself, others are told',
+      () async {
+    var started = 0;
+    Future<String> ask(List<String> answers) => whyNotGiveHelp(
+          () async => answers.length > 1 ? answers.removeAt(0) : answers.single,
+          onStarting: () => started++,
+          every: Duration.zero,
+        );
+    const starting = 'DeskInvolve is still starting. Please wait.';
+    expect(await ask([starting, starting, '']), '');
+    expect(started, 2);
+    expect(await ask(['Please wait a few seconds']), startsWith('Please'));
+    expect(started, 2);
+    expect(await ask([starting]), starting, reason: 'not for ever');
+  });
+
+  /// The texts come from the core, so a change there must not leave ours behind.
+  test('every refusal of the core has its own words in both languages', () {
+    final source = File('../src/give_help.rs').readAsStringSync();
+    final texts = [
+      for (final match in RegExp(
+        r'(?:pub )?const [A-Z_]+: &str =\s*"([^"]+)";',
+      ).allMatches(source))
+        match[1]!,
+      'Close or uninstall the old DeskInvolve Support app, then press Connect again.',
+    ].toSet();
+    expect(texts.length, greaterThanOrEqualTo(7));
+    for (final hindi in [false, true]) {
+      final ours = texts.map(Words(hindi).session).toSet();
+      expect(ours, isNot(contains(null)));
+      expect(ours.length, texts.length);
+    }
+  });
+
+  testWidgets('a known name is one line, and can be changed', (tester) async {
+    await show(tester, home(), size: window);
+    expect(find.text('They will see your name: Ravi Kumar'), findsOneWidget);
+    expect(find.byKey(const Key('staff-name')), findsNothing);
+    await tester.tap(find.byKey(const Key('change-name')));
+    await tester.pump();
+    await tester.enterText(find.byKey(const Key('staff-name')), 'Asha');
+    expect(calls, ['name:Asha']);
   });
 
   testWidgets('waiting for Accept, or a password instead', (tester) async {
@@ -292,17 +363,34 @@ void main() {
 
   testWidgets('About: licence, origin and the exact source', (tester) async {
     final opened = <String>[];
+    // As in the Mac app.
+    final app = Directory.systemTemp.createTempSync('about');
+    addTearDown(() => app.deleteSync(recursive: true));
+    final program = File('${app.path}/Contents/MacOS/DeskInvolve');
+    program.createSync(recursive: true);
+    expect(AppInfo.otherLicences(program: program.path, mac: true), isNull);
+    final others =
+        File('${app.path}/Contents/Resources/THIRD-PARTY-LICENCES.txt')
+          ..createSync(recursive: true);
+    expect(AppInfo.otherLicences(program: program.path, mac: false), isNull);
+    File('${program.parent.path}/THIRD-PARTY-LICENCES.txt').createSync();
+    expect(
+      AppInfo.otherLicences(program: program.path, mac: false),
+      isNotNull,
+      reason: 'Windows: beside the program',
+    );
     await show(
       tester,
       AboutView(
         info: const AppInfo(
           name: 'DeskInvolve',
-          version: '1.0.0',
+          version: '1.1.0',
           basedOn: '1.5.5',
           website: 'https://desk.webinvolve.com',
           source: 'https://github.com/x/y/tree/abc',
         ),
         open: opened.add,
+        otherLicences: AppInfo.otherLicences(program: program.path, mac: true),
       ),
       padded: true,
       size: const Size(420, 380),
@@ -311,13 +399,15 @@ void main() {
     expect(find.textContaining('AGPL-3.0'), findsOneWidget);
     expect(find.textContaining('Based on RustDesk 1.5.5'), findsOneWidget);
     expect(find.textContaining('since 29 December 2026'), findsOneWidget);
-    expect(find.textContaining('+91 78894 02820'), findsOneWidget);
+    expect(find.textContaining(Words.phone), findsOneWidget);
     expect(find.textContaining('Purslane'), findsOneWidget);
     await tester.tap(find.text(Words.english.source));
     await tester.tap(find.text(Words.english.readLicence));
+    await tester.tap(find.text(Words.english.otherLicences));
     expect(opened, [
       'https://github.com/x/y/tree/abc',
       'https://github.com/x/y/blob/abc/LICENCE',
+      others.uri.toString(),
     ]);
   });
 
@@ -341,6 +431,8 @@ void main() {
       [Look.green, Colors.white],
       [Look.red, Colors.white],
       [Look.green, Look.section],
+      [Look.text, Look.purpleTint],
+      [Look.text, Look.tint],
     ]) {
       expect(
         contrast(pair[0], pair[1]),
@@ -353,7 +445,7 @@ void main() {
   test('About names a window from another source than the core', () {
     const info = AppInfo(
       name: 'DeskInvolve',
-      version: '1.0.0',
+      version: '1.1.0',
       basedOn: '1.5.5',
       website: 'https://desk.webinvolve.com',
       source: 'https://github.com/x/y/tree/abc',
