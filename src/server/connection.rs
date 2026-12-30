@@ -4267,7 +4267,8 @@ impl Connection<'_> {
             return Some("No active console user logged on, please connect and logon first.");
         }
 
-        if crate::platform::is_installed() {
+        // As the system also when the installation cannot be found: never its own rights.
+        if crate::platform::is_installed() || crate::platform::is_root() {
             return self.handle_installed_user();
         }
 
