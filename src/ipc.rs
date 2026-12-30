@@ -1846,7 +1846,7 @@ pub fn update_temporary_password() -> ResultType<()> {
 
 /// Refused while anyone is connected: whoever controls this computer could otherwise give
 /// themselves access that stays.
-async fn store_permanent_password(value: String) -> bool {
+pub(crate) async fn store_permanent_password(value: String) -> bool {
     if Config::is_disable_change_permanent_password() {
         log::warn!("Changing permanent password is disabled");
         return false;
@@ -1856,6 +1856,7 @@ async fn store_permanent_password(value: String) -> bool {
         return false;
     }
     let affected = crate::trusted_devices::config::changes_password(&value);
+    let off = value.is_empty();
     match crate::trusted_devices::config::update_auth(affected, move || {
         // Turning it off only takes something away from a caller, so that is always possible. That no
         // caller pressed the button is asked before (`ui_interface::caller_pressed`).
@@ -1871,7 +1872,12 @@ async fn store_permanent_password(value: String) -> bool {
     })
     .await
     {
-        Ok(updated) => updated,
+        Ok(updated) => {
+            if off && updated {
+                crate::server::end_permanent_sessions();
+            }
+            updated
+        }
         Err(error) => {
             log::error!("Password change rejected: {error}");
             false

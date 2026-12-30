@@ -841,6 +841,10 @@ fn end_access(conn: &AuthedConn) {
     conn.sender.send(Data::CmErr(ACCESS_ENDED.into())).ok();
 }
 
+async fn send_last(stream: &mut Stream, msg: &Message) -> ResultType<()> {
+    timeout(CLOSE_REASON_TIMEOUT, stream.send(msg)).await?
+}
+
 /// "End and go back": every session, also with the permanent password. That goes on working for a
 /// new one.
 pub fn end_sessions() {
@@ -851,6 +855,20 @@ pub fn end_sessions() {
     *ended_here += 1;
     for conn in conns.iter() {
         end_access(conn);
+    }
+}
+
+/// Permanent access was turned off: whoever came in with its password has to go, and who is still on
+/// the way in with it is refused.
+pub fn end_permanent_sessions() {
+    let mut sessions = SESSIONS.lock().unwrap();
+    let mut ended_here = ENDED_HERE.lock().unwrap();
+    let conns = AUTHED_CONNS.lock().unwrap();
+    sessions.clear();
+    *ended_here += 1;
+    for conn in conns.iter().filter(|c| c.by_permanent_password) {
+        session_end::end(conn.conn_id, session_end::TURNED_OFF);
+        conn.sender.send(Data::CmErr(ACCESS_ENDED.into())).ok();
     }
 }
 
@@ -5860,10 +5878,9 @@ impl Connection<'_> {
         if self.ended.cut_off() {
             return;
         }
-        match timeout(CLOSE_REASON_TIMEOUT, self.stream.send(&msg_out)).await {
-            Ok(Ok(())) => self.sent_final_message = true,
-            Ok(Err(err)) => log::debug!("Failed to send CloseReason: {err}"),
-            Err(_) => log::debug!("The caller did not take the CloseReason"),
+        match send_last(self.stream, &msg_out).await {
+            Ok(()) => self.sent_final_message = true,
+            Err(err) => log::debug!("Failed to send CloseReason: {err}"),
         }
     }
 
@@ -9018,6 +9035,129 @@ mod test {
         std::fs::remove_file(&file).ok();
         crate::policy::app_window(false);
         listener.abort();
+    }
+
+    /// What the caller is told at the end. `pause` is between two messages.
+    async fn told(caller: &mut Stream, pause: f32) -> String {
+        let mut told = String::new();
+        while let Some(Ok(frame)) = caller.next_timeout(1_500).await {
+            let message = Message::parse_from_bytes(&frame).unwrap();
+            if !message.misc().close_reason().is_empty() {
+                told = message.misc().close_reason().to_owned();
+            }
+            sleep(pause).await;
+        }
+        told
+    }
+
+    const ON_PURPOSE: &str = "Closed manually by the peer";
+
+    /// Sessions for files and for the screen, and whoever was let in otherwise stays. The screen
+    /// session is only an entry in the list: a real one would touch the screen of this computer.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn turning_off_permanent_access_ends_its_sessions() {
+        use crate::ipc::store_permanent_password;
+        use crate::policy::{app_window, tests::open_help};
+        crate::click_clock::alone();
+        crate::trusted_devices::tests::initialize_config();
+        Config::set_option("2fa".into(), "".into());
+        let server = crate::server::new_for_test();
+        let window = Window::default();
+        window.shown.store(true, Ordering::SeqCst);
+        let listener = window.open().await;
+        for (id, help) in [(9350, true), (9360, false)] {
+            if help {
+                open_help();
+            } else {
+                app_window(false);
+            }
+            let permanent = hbb_common::brand::generate_permanent_password();
+            assert!(Config::set_permanent_password(&permanent));
+            let (mut owner, error) = call(&server, id, id as u64, &permanent).await;
+            assert_eq!(error, "");
+            let screen = EndSignal::new(id + 1);
+            let (sender, mut hears) = mpsc::unbounded_channel();
+            let screen_session = raii::AuthedConnID::new(
+                id + 1,
+                AuthConnType::Remote,
+                SessionKey::default(),
+                sender,
+                LoginRequest::new(),
+                raii::AuthedConnID::ended_here(),
+                false,
+                true,
+            )
+            .unwrap();
+            let mut guests = Vec::new();
+            if help {
+                let pw = password::temporary_password();
+                let (guest, error) = call(&server, id + 2, 52, &pw).await;
+                assert_eq!(error, "");
+                guests.push(guest);
+                let asks = {
+                    let server = server.clone();
+                    tokio::spawn(async move { call(&server, id + 3, 53, "").await })
+                };
+                window.accept(id + 3).await;
+                let (guest, error) = asks.await.unwrap();
+                assert_eq!(error, "");
+                guests.push(guest);
+            }
+
+            assert!(store_permanent_password("".to_owned()).await);
+            assert_eq!(screen.get(), Some(session_end::TURNED_OFF));
+            assert!(matches!(hears.try_recv(), Ok(Data::CmErr(_))));
+            until("it ends", || !is_in(id)).await;
+            assert_eq!(told(&mut owner, 0.).await, ON_PURPOSE);
+            if help {
+                assert!(is_in(id + 2) && is_in(id + 3), "Get help is still open");
+                let wrong = crate::client::LOGIN_MSG_PASSWORD_WRONG;
+                assert_eq!(call(&server, id + 4, id as u64, &permanent).await.1, wrong);
+            }
+            end_sessions();
+            drop(screen_session);
+            until("all are gone", || AUTHED_CONNS.lock().unwrap().is_empty()).await;
+        }
+        app_window(false);
+        listener.abort();
+    }
+
+    /// Nobody may connect any more, and there was no "Turn off" in this process.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sessions_end_when_nobody_may_connect_any_more() {
+        crate::click_clock::alone();
+        crate::trusted_devices::tests::initialize_config();
+        Config::set_option("2fa".into(), "".into());
+        crate::policy::app_window(false);
+        let permanent = hbb_common::brand::generate_permanent_password();
+        assert!(Config::set_permanent_password(&permanent));
+        let server = crate::server::new_for_test();
+        let window = Window::default();
+        window.shown.store(true, Ordering::SeqCst);
+        let listener = window.open().await;
+        let watch = tokio::spawn(crate::RendezvousMediator::watch_access());
+        let (_owner, error) = call(&server, 9371, 71, &permanent).await;
+        assert_eq!(error, "");
+        sleep(1.5).await;
+        assert!(is_in(9371));
+        assert!(Config::set_permanent_password(""));
+        until("it ends", || !is_in(9371)).await;
+        watch.abort();
+        listener.abort();
+    }
+
+    #[tokio::test]
+    async fn the_last_message_waits_only_a_second() {
+        let (mut served, mut caller, _) = stalled_incoming().await;
+        let why = msg(|m| m.set_misc(Misc::new()));
+        send_last(&mut served, &why).await.unwrap();
+        assert!(caller.next_timeout(1_000).await.is_some());
+        // The caller reads nothing more, and the line is full.
+        let much = vec![7u8; 32 << 20].into();
+        assert!(timeout(500, served.send_bytes(much)).await.is_err());
+        let start = Instant::now();
+        assert!(timeout(5_000, send_last(&mut served, &why)).await.unwrap().is_err());
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
     }
 
     #[tokio::test(flavor = "multi_thread")]

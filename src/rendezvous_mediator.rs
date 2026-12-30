@@ -326,7 +326,7 @@ impl RendezvousMediator {
             if now != before {
                 before = now;
                 if !now {
-                    crate::server::person_ended_access(None);
+                    crate::server::end_sessions();
                 }
                 Self::restart();
             }
