@@ -1,10 +1,14 @@
-# FFmpeg 7.1.1 includes the HEVC WPP slice-thread deadlock fix:
+# FFmpeg 7.1.6 has the fixes for hostile H.264 and HEVC streams, among them the check for too many
+# slices in libavcodec/h264_slice.c, and the HEVC WPP slice-thread deadlock fix:
 # https://github.com/FFmpeg/FFmpeg/commit/79c47dfd25f101b6842bbec8c6ffef8d5077c3ae
+# The files of this tag are those of ffmpeg-7.1.6.tar.xz on ffmpeg.org, which carries the release
+# signature. SHA-256 of that archive:
+# d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f
 vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO ffmpeg/ffmpeg
     REF "n${VERSION}"
-    SHA512 6b9a5ee501be41d6abc7579a106263b31f787321cbc45dedee97abf992bf8236cdb2394571dd256a74154f4a20018d429ae7e7f0409611ddc4d6f529d924d175
+    SHA512 e08433c6f91e0187c86fe017be1e948fc66480b942d1f459dcef482371b1861dc68b4cd65c4a918ff245cf13f63a3ca4cb5efd24d67c74b1f6516148db0396df
     HEAD_REF master
     PATCHES
     0001-create-lib-libraries.patch
@@ -18,7 +22,6 @@ vcpkg_from_github(
     0024-fix-osx-host-c11.patch
     0040-ffmpeg-add-av_stream_get_first_dts-for-chromium.patch # Do not remove this patch. It is required by chromium
     0041-add-const-for-opengl-definition.patch
-    0043-fix-miss-head.patch
     patch/0001-avcodec-amfenc-add-query_timeout-option-for-h264-hev.patch
     patch/0002-libavcodec-amfenc-reconfig-when-bitrate-change.patch
     patch/0004-videotoolbox-changing-bitrate.patch

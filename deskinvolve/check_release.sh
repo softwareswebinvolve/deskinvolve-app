@@ -39,6 +39,11 @@ for target in "$@"; do
            { echo "WRONG LINK TYPE in $target"; bad=1; } ;;
     esac
   fi
+  # The FFmpeg before 7.1.6, which a cached build of the hwcodec crate would keep, lacks this check.
+  if [[ "$target" == *.app ]] && ! LC_ALL=C grep -aqF 'Too many slices (%d)' \
+    "$target/Contents/Frameworks/liblibrustdesk.dylib"; then
+    echo "OLD FFmpeg in $target: run cargo clean -p hwcodec and build again"; bad=1
+  fi
   if [[ "$target" == *.app ]] && command -v otool >/dev/null; then
     while IFS= read -r -d '' file; do
       foreign=$(otool -L "$file" 2>/dev/null | awk '/^\t/ {print $1}' |
