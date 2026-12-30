@@ -270,7 +270,8 @@ fn controller_credentials_are_bound_and_storage_errors_surface() {
     credentials.save(&token, settings.info.clone()).unwrap();
     assert_eq!(credentials.load().unwrap(), Some(token.to_vec()));
     let loaded = PeerConfig::load(&peer_id);
-    assert_eq!(loaded.password, settings.password);
+    // Passwords for other computers are never saved.
+    assert!(loaded.password.is_empty());
     assert_eq!(loaded.options, settings.options);
     assert!(serde_json::to_value(&loaded)
         .unwrap()

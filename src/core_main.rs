@@ -205,6 +205,7 @@ pub fn core_main() -> Option<CoreMainAction> {
     if args.is_empty() || crate::common::is_empty_uni_link(&args[0]) {
         #[cfg(windows)]
         hbb_common::config::PeerConfig::preload_peers();
+        std::thread::spawn(hbb_common::config::PeerConfig::forget_passwords);
         std::thread::spawn(move || crate::start_server(false, no_server));
     } else {
         #[cfg(any(target_os = "linux", target_os = "macos"))]

@@ -336,8 +336,6 @@ class Words {
         'Password shown on the other computer',
         'दूसरे कंप्यूटर पर दिख रहा पासवर्ड',
       );
-  String get remember =>
-      _('Remember on this computer', 'इस कंप्यूटर पर याद रखें');
   String get checkingPassword =>
       _('Checking the password…', 'पासवर्ड जांच रहे हैं…');
   String get wrongPassword => _(

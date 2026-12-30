@@ -177,8 +177,7 @@ void main() {
     Widget view({bool wrong = false, bool first = false}) => AskInView(
           wrongPassword: wrong,
           passwordFirst: first,
-          remember: false,
-          onPassword: (p, r) => calls.add('$p:$r'),
+          onPassword: calls.add,
           onCancel: () => calls.add('cancel'),
         );
     const size = Size(420, 340);
@@ -190,7 +189,8 @@ void main() {
     await tester.pump();
     await tester.enterText(find.byType(TextField), 'k7m 2qp');
     await tester.tap(find.byKey(const Key('send-password')));
-    expect(calls, ['k7m2qp:false']);
+    expect(calls, ['k7m2qp']);
+    expect(find.byType(Checkbox), findsNothing);
     await tester.pumpWidget(const SizedBox());
     await show(tester, view(first: true), padded: true, size: size);
     expect(find.byType(TextField), findsOneWidget);

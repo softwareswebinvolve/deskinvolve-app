@@ -907,8 +907,7 @@ void enterPasswordDialog(
 
 /// DeskInvolve: waiting for Accept and typing a password are one dialog.
 void _askInDialog(SessionID sessionId, OverlayDialogManager dialogManager,
-    {required bool wrongPassword}) async {
-  final remember = await bind.sessionGetRemember(sessionId: sessionId) ?? false;
+    {required bool wrongPassword}) {
   final passwordFirst = takePasswordFirst();
   dialogManager.dismissAll();
   dialogManager.show((setState, close, context) {
@@ -924,9 +923,9 @@ void _askInDialog(SessionID sessionId, OverlayDialogManager dialogManager,
         child: AskInView(
           wrongPassword: wrongPassword,
           passwordFirst: passwordFirst,
-          remember: remember,
-          onPassword: (password, remember) {
-            gFFI.login('', '', sessionId, password, remember);
+          onPassword: (password) {
+            // Passwords for other computers are never saved.
+            gFFI.login('', '', sessionId, password, false);
             close();
             dialogManager.showLoading(currentWords().checkingPassword,
                 onCancel: closeConnection);
