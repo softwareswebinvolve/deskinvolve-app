@@ -665,8 +665,10 @@ class Words {
   String get startMenuShortcut =>
       _('Start menu shortcut', 'स्टार्ट मेन्यू में शॉर्टकट');
   String get installing => _('Installing…', 'इंस्टॉल हो रहा है…');
-  String get installFailed =>
-      _('It could not be installed.', 'इंस्टॉल नहीं हो पाया।');
+  String get installFailed => _(
+        'It could not be installed. Installing again will repair it.',
+        'इंस्टॉल नहीं हो पाया। दोबारा इंस्टॉल करने से ठीक हो जाएगा।',
+      );
   String get licenceLink => _('Licence', 'लाइसेंस');
   String get privacyLink => _('Privacy', 'प्राइवेसी');
 

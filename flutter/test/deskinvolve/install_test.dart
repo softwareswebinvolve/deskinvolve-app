@@ -152,9 +152,12 @@ void main() {
     expect(byKey('options'), findsNothing);
   });
 
-  testWidgets('failed: one sentence and "Try again"', (tester) async {
+  testWidgets('failed: what helps, and "Try again"', (tester) async {
     await page(tester, view(stage: InstallStage.failed));
-    expect(find.text('It could not be installed.'), findsOneWidget);
+    expect(
+      find.text('It could not be installed. Installing again will repair it.'),
+      findsOneWidget,
+    );
     expect(find.text('Try again'), findsOneWidget);
     await tap(tester, 'install');
     expect(calls, ['install']);
