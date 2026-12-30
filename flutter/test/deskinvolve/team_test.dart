@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart' show globalKey;
+import 'package:flutter_hbb/common/widgets/toolbar.dart' show toolbarControls;
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/deskinvolve/about.dart';
 import 'package:flutter_hbb/deskinvolve/app.dart';
@@ -16,22 +17,59 @@ import 'package:flutter_hbb/deskinvolve/team_screen.dart';
 import 'package:flutter_hbb/deskinvolve/team_view.dart';
 import 'package:flutter_hbb/deskinvolve/words.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
+import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/models/shortcut_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:uuid/uuid.dart';
 
 import 'screens.dart';
 
 class _Core extends Fake implements RustdeskImpl {
   var sessions = 0;
   final stored = <String>[];
+  final local = <String, String>{};
+  final display = <String, String>{};
+  final builtIn = <String, String>{};
+
+  @override
+  String mainGetBuildinOption({required String key, dynamic hint}) =>
+      builtIn[key] ?? '';
+  @override
+  bool isDisableAccount({dynamic hint}) => true;
+  @override
+  String sessionGetCommonSync({
+    required UuidValue sessionId,
+    required String key,
+    required String param,
+    dynamic hint,
+  }) =>
+      '';
+  @override
+  String translate({
+    required String name,
+    required String locale,
+    dynamic hint,
+  }) =>
+      name;
+  @override
+  String mainGetUserDefaultOption({required String key, dynamic hint}) =>
+      display[key] ?? '';
+  @override
+  Future<void> mainSetUserDefaultOption({
+    required String key,
+    required String value,
+    dynamic hint,
+  }) async =>
+      display[key] = value;
 
   @override
   Future<String> mainGetConnectStatus({dynamic hint}) async =>
       '{"status_num": 1, "video_conn_count": $sessions}';
   @override
   String mainGetLocalOption({required String key, dynamic hint}) =>
-      key == 'staff-name' ? 'Ravi Kumar' : '';
+      local[key] ?? (key == 'staff-name' ? 'Ravi Kumar' : '');
   @override
   String mainGetCommonSync({required String key, dynamic hint}) => 'true';
   @override
@@ -39,8 +77,37 @@ class _Core extends Fake implements RustdeskImpl {
     required String key,
     required String value,
     dynamic hint,
-  }) async =>
-      stored.add('$key=$value');
+  }) async {
+    local[key] = value;
+    stored.add('$key=$value');
+  }
+}
+
+/// A session as its toolbar sees it.
+class _Toolbar extends Fake implements FFI {
+  @override
+  var closed = false;
+  @override
+  final connType = ConnType.defaultConn;
+  @override
+  final sessionId = UuidValue(Uuid.NAMESPACE_URL);
+  @override
+  late final elevationModel = ElevationModel(WeakReference(this));
+  @override
+  late final shortcutModel = ShortcutModel(WeakReference(this));
+  @override
+  final ffiModel = _Peer();
+}
+
+class _Peer extends Fake implements FfiModel {
+  @override
+  final pi = PeerInfo();
+  @override
+  final permissions = <String, bool>{};
+  @override
+  final viewOnly = false;
+  @override
+  final keyboard = false;
 }
 
 void main() {
@@ -625,6 +692,72 @@ void main() {
         expect(find.byIcon(Icons.check_circle), findsOneWidget);
         expect(find.byKey(const Key('mac-note')), findsOneWidget);
         expect(tester.takeException(), isNull);
+      }
+    }
+  });
+
+  test('an old Smooth gets the new value once, every other choice stays',
+      () async {
+    const old = {
+      'image_quality': 'custom',
+      'custom_image_quality': '50',
+      'custom-fps': '18',
+    };
+    final core = _Core();
+    platformFFI.setBindingForTesting(core);
+    core.display.addAll(old);
+    await updateOldSmooth();
+    expect(core.display, Quality.smooth.options);
+    // Chosen by hand afterwards.
+    core.display.addAll(old);
+    await updateOldSmooth();
+    expect(core.display, old);
+
+    for (final other in [
+      Quality.balanced.options,
+      Quality.sharp.options,
+      Quality.smooth.options,
+      {...old, 'custom_image_quality': '60'},
+      {...old, 'custom-fps': '30'},
+      {...old, 'image_quality': 'low'},
+    ]) {
+      core.local.clear();
+      core.display.addAll(other);
+      await updateOldSmooth();
+      expect(core.display, other);
+    }
+  });
+
+  testWidgets('the menu of a session offers no camera, terminal or tunnel',
+      (tester) async {
+    final core = _Core();
+    platformFFI.setBindingForTesting(core);
+    await show(tester, const SizedBox());
+    final context = tester.element(find.byType(SizedBox).first);
+    List<String> menu(Map<String, String> builtIn) {
+      core.builtIn
+        ..clear()
+        ..addAll(builtIn);
+      return [
+        for (final item in toolbarControls(context, '123456789', _Toolbar()))
+          if (item.child is Text) (item.child as Text).data!,
+      ];
+    }
+
+    const camera = 'View camera';
+    const terminal = 'Terminal (beta)';
+    const tunnel = 'TCP tunneling';
+    expect(menu({}), containsAll(['Transfer file', camera, terminal, tunnel]));
+    // The core locks both; each is enough.
+    for (final (name, keys) in [
+      (camera, [kOptionHideToolbarViewCamera, kOptionHideViewCameraMenu]),
+      (terminal, [kOptionHideToolbarTerminal, kOptionHideTerminalMenu]),
+      (tunnel, [kOptionHideToolbarTcpTunneling, kOptionHideTcpTunnelingMenu]),
+    ]) {
+      for (final key in keys) {
+        final shown = menu({key: 'Y'});
+        expect(shown, contains('Transfer file'));
+        expect(shown, isNot(contains(name)), reason: key);
       }
     }
   });

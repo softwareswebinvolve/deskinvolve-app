@@ -96,15 +96,11 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
         permissions: readMacPermissions(support: true).values,
         service: stateGlobal.svcStatus.value,
       );
-      // Without "Get help" the server may not be reached either, so this does not wait for it.
-      final oldApp = sessions == 0 && _password.isEmpty
-          ? await bind.mainGetCommon(key: 'old-app')
-          : 'no';
-      if ((sessions > 0 || oldApp != 'no') && help != Help.idle.name) {
-        // They are in, so it has done its work. Or nobody can come because of the old app, and the
-        // button to cancel it is gone.
-        bind.mainSetCommon(key: 'help-request-cancel', value: '');
-      }
+      final oldApp = await whatIsInTheWay(
+        sessions: sessions,
+        password: _password,
+        help: help,
+      );
       if (!mounted) return;
       if (sessions > 0 && _permanentOpen != null) {
         // Whoever has just connected must not see the password or press the buttons.
@@ -170,6 +166,7 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
         needsInstall: !installed ||
             (isMacOS && !bind.mainIsInstalledDaemon(prompt: false)),
         pressedHere: pressedHere,
+        mayTurnOff: mayTurnOff,
         makePassword: () => bind.mainGetCommon(key: 'new-permanent-password'),
         turnOff: () => bind.mainSetPermanentPasswordWithResult(password: ''),
         onInstall: () {
@@ -224,6 +221,25 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
       },
     );
   }
+}
+
+/// The core's answer to `old-app`, looked for only while there is no password. Ends a waiting [help]
+/// request that is over.
+Future<String> whatIsInTheWay({
+  required int sessions,
+  required String password,
+  required String help,
+}) async {
+  // Without "Get help" the server may not be reached either, so this does not wait for it.
+  final oldApp = sessions == 0 && password.isEmpty
+      ? await bind.mainGetCommon(key: 'old-app')
+      : 'no';
+  if ((sessions > 0 || oldAppFound(oldApp)) && help != Help.idle.name) {
+    // They are in, so it has done its work. Or nobody can come because of the old app, and the
+    // button to cancel it is gone. A search that failed can work a second later.
+    bind.mainSetCommon(key: 'help-request-cancel', value: '');
+  }
+  return oldApp;
 }
 
 /// The first thing that has to be solved comes first.

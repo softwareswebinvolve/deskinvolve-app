@@ -769,12 +769,7 @@ pub fn person_pressed(what: &str) -> bool {
         log::warn!("Refused: {what}. {why}");
         return false;
     }
-    let number = ask_click_time();
-    let answer = (0..150).find_map(|_| {
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        click_answer(number)
-    });
-    if !long_after_caller(answer) {
+    if !long_after_caller(last_click()) {
         log::warn!("Refused, a caller may have pressed it: {what}");
         return false;
     }
@@ -783,6 +778,27 @@ pub fn person_pressed(what: &str) -> bool {
         return false;
     }
     true
+}
+
+/// The other way round, for what only takes something away from a caller: a clear answer that a
+/// caller has just clicked says yes, and nothing else does. The person here must be able to do it
+/// also beside the old Support app, or when no server answers. Waits as well.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn caller_pressed(what: &str) -> bool {
+    let caller = matches!(last_click(), Some(LastClick::Before(ms)) if ms <= AFTER_CALLER);
+    if caller {
+        log::warn!("Refused, a caller may have pressed it: {what}");
+    }
+    caller
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn last_click() -> Option<LastClick> {
+    let number = ask_click_time();
+    (0..150).find_map(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        click_answer(number)
+    })
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -889,6 +905,7 @@ mod click_question_tests {
         ] {
             old_app_is(is);
             assert_eq!(person_pressed("test"), counts, "{is:?}");
+            assert!(!caller_pressed("test"), "turning off always works: {is:?}");
         }
         let start = std::time::Instant::now();
         assert!(person_pressed("test"));
@@ -896,6 +913,10 @@ mod click_question_tests {
         // This process carried out a caller's click itself.
         crate::click_clock::clicked();
         assert!(!person_pressed("test"));
+        for is in [OldApp::Runs, OldApp::Gone] {
+            old_app_is(is);
+            assert!(caller_pressed("test"), "{is:?}");
+        }
         crate::click_clock::forget_clicks();
     }
 

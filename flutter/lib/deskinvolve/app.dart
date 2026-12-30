@@ -13,6 +13,7 @@ import 'home.dart';
 import 'look.dart';
 import 'mac_permissions.dart';
 import 'own_click.dart';
+import 'quality.dart';
 import 'words.dart';
 
 /// What both sides need from the core.
@@ -33,6 +34,21 @@ Future<void> defaultToEnglish() async {
   if (bind.mainGetLocalOption(key: kCommConfKeyLang).isEmpty) {
     await bind.mainSetLocalOption(key: kCommConfKeyLang, value: 'en');
   }
+}
+
+/// "Smooth" was 50 at first, which needs more data than "Balanced" (`quality.dart`). Whoever chose
+/// it gets the new value, once. Another choice stays as it is.
+Future<void> updateOldSmooth() async {
+  const done = 'smooth-updated';
+  if (bind.mainGetLocalOption(key: done) == 'Y') return;
+  if (Quality.isOldSmooth(
+    (key) => bind.mainGetUserDefaultOption(key: key),
+  )) {
+    for (final option in Quality.smooth.options.entries) {
+      await bind.mainSetUserDefaultOption(key: option.key, value: option.value);
+    }
+  }
+  await bind.mainSetLocalOption(key: done, value: 'Y');
 }
 
 Future<void> openUrl(String url) async {
@@ -127,6 +143,16 @@ Future<bool> pressedHere() async {
   if (oldApp == null) return true;
   // Long enough to read and to follow.
   showToast(oldApp, timeout: const Duration(seconds: 12));
+  return false;
+}
+
+/// Before permanent access is turned off: a caller must not lock the owner out. As long after a
+/// caller's click as in [pressedHere], but the person here can always do it in the end, also beside
+/// the old app or when nothing answers. The core asks as well (`caller_pressed`).
+Future<bool> mayTurnOff() async {
+  final click = _ownClick(const Duration(seconds: 5));
+  if (!await click.madeByCaller(null)) return true;
+  showToast(currentWords().pressAgain);
   return false;
 }
 

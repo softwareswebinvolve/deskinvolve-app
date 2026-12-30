@@ -25,6 +25,12 @@ enum Quality {
   /// The display options every new connection starts with.
   final Map<String, String> options;
 
+  /// Whether these are exactly the values that "Smooth" had before.
+  static bool isOldSmooth(String Function(String key) saved) => {
+        ...smooth.options,
+        'custom_image_quality': '50'
+      }.entries.every((option) => saved(option.key) == option.value);
+
   static Quality fromImageQuality(String value) => values.firstWhere(
         (q) => q.options['image_quality'] == value,
         orElse: () => Quality.balanced,

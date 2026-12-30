@@ -389,6 +389,7 @@ void main() {
             needsInstall: false,
             onMac: false,
             pressedHere: () async => true,
+            mayTurnOff: () async => true,
             makePassword: () async => '',
             turnOff: () async => true,
             onInstall: () {},

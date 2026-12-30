@@ -1857,7 +1857,8 @@ async fn store_permanent_password(value: String) -> bool {
     }
     let affected = crate::trusted_devices::config::changes_password(&value);
     match crate::trusted_devices::config::update_auth(affected, move || {
-        // Turning it off only takes something away from a caller, so that is always possible.
+        // Turning it off only takes something away from a caller, so that is always possible. That no
+        // caller pressed the button is asked before (`ui_interface::caller_pressed`).
         if value.is_empty() {
             return crate::trusted_devices::config::set_password(&value);
         }

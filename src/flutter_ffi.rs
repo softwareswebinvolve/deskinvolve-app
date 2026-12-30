@@ -1828,6 +1828,11 @@ pub fn main_get_temporary_password() -> String {
 }
 
 pub fn main_set_permanent_password_with_result(password: String) -> bool {
+    // A caller must not lock the owner out. The person here can always do it in the end.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if crate::ui_interface::caller_pressed("turn off permanent access") {
+        return false;
+    }
     ui_interface::set_permanent_password_with_result(password)
 }
 

@@ -326,6 +326,8 @@ class Words {
     return _('Choose “$name”.', '“$name” चुनिए।');
   }
 
+  /// NOT VERIFIED on macOS 27.3: that "Choose Apps" is not enough. By its text it is for
+  /// controlling single apps.
   String macStepChooseMore(bool macHindi) {
     final name = macChooseApps(macHindi);
     return _(
@@ -347,8 +349,8 @@ class Words {
         'इसके बाद आपका Mac अपना पासवर्ड पूछेगा।',
       );
   String get macOverrideNote => _(
-        'This lets the person who helps you use your mouse and keyboard. You can take it back on the same page at any time: choose DeskInvolve and click “−”.',
-        'इससे आपकी मदद करने वाला आपका माउस और कीबोर्ड चला सकता है। आप इसे उसी पेज पर कभी भी हटा सकते हैं: DeskInvolve चुनकर “−” पर क्लिक कीजिए।',
+        'This lets the person who helps you use your mouse and keyboard. macOS gives DeskInvolve wide access to this Mac, and it stays on until you turn it off. You can do that on the same page at any time: choose DeskInvolve and click “−”.',
+        'इससे आपकी मदद करने वाला आपका माउस और कीबोर्ड चला सकता है। macOS इसके लिए DeskInvolve को इस Mac पर बहुत कुछ करने की अनुमति देता है, और वह तब तक चालू रहती है जब तक आप उसे बंद न करें। आप ऐसा उसी पेज पर कभी भी कर सकते हैं: DeskInvolve चुनकर “−” पर क्लिक कीजिए।',
       );
   String get next => _('Next', 'आगे');
   String get macControlWhy => _(

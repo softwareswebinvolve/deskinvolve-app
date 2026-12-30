@@ -43,6 +43,20 @@ void main() {
     }
   });
 
+  test('only a clear answer blames a caller', () async {
+    for (final (before, caller) in [
+      (1000000, false),
+      (3, true),
+      (null, false)
+    ]) {
+      final connection = _Connection();
+      final result = connection.guard.madeByCaller(null);
+      await Future.delayed(const Duration(milliseconds: 10));
+      if (before != null) connection.answered(1, before);
+      expect(await result, caller, reason: '$before');
+    }
+  });
+
   test('a late answer is waited for', () async {
     final connection = _Connection();
     final result = connection.guard.madeHere(1);

@@ -4,7 +4,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart' show isTest;
-import 'package:flutter_hbb/deskinvolve/app.dart';
+import 'package:flutter_hbb/deskinvolve/app.dart' hide mayTurnOff;
+import 'package:flutter_hbb/deskinvolve/app.dart' as app;
 import 'package:flutter_hbb/deskinvolve/support_screen.dart';
 import 'package:flutter_hbb/deskinvolve/support_view.dart';
 import 'package:flutter_hbb/deskinvolve/words.dart';
@@ -37,6 +38,22 @@ class _Core extends Fake implements RustdeskImpl {
 
   @override
   Future<String> mainGetOption({required String key, dynamic hint}) async => '';
+
+  /// Answers to `mainGetCommon`, and what was done.
+  final answers = <String, String>{};
+  final did = <String>[];
+
+  @override
+  Future<String> mainGetCommon({required String key, dynamic hint}) async =>
+      answers[key.split(':').first]!;
+
+  @override
+  Future<void> mainSetCommon({
+    required String key,
+    required String value,
+    dynamic hint,
+  }) async =>
+      did.add(key);
 }
 
 class _Session extends Fake implements FFI {}
@@ -46,9 +63,11 @@ void main() {
 
   final calls = <String>[];
   Future<bool> Function() here = () async => true;
+  Future<bool> Function() mayTurnOff = () async => true;
   setUp(() {
     calls.clear();
     here = () async => true;
+    mayTurnOff = () async => true;
   });
 
   SupportHomeView home({
@@ -323,7 +342,8 @@ void main() {
           state: state,
           needsInstall: false,
           onMac: false,
-          pressedHere: () async => throw 'turning off never waits',
+          pressedHere: () async => throw 'turning off has its own check',
+          mayTurnOff: () async => true,
           makePassword: () async => throw 'no new password',
           turnOff: () async {
             on = false;
@@ -342,6 +362,49 @@ void main() {
     expect(find.byKey(const Key('permanent-busy')), findsOneWidget);
     expect(find.byKey(const Key('permanent-off')), findsNothing);
     expect(find.byType(ElevatedButton), findsNothing);
+  });
+
+  test('the person here can always turn permanent access off', () async {
+    final core = _Core();
+    platformFFI.setBindingForTesting(core);
+    core.answers['old-app'] = 'The old DeskInvolveSupport app is running.';
+    for (final (number, answer) in [
+      ('1', 'nobody'),
+      ('1', '60000'),
+      ('1', 'old-server'),
+      ('', ''),
+    ]) {
+      core.answers['click-ask'] = number;
+      core.answers['click-answer'] = answer;
+      expect(await app.mayTurnOff(), isTrue, reason: '$number $answer');
+    }
+  });
+
+  test('a request ends when they are in or the old app was really found',
+      () async {
+    final core = _Core();
+    platformFFI.setBindingForTesting(core);
+    const old = 'The old DeskInvolveSupport app is still running.';
+    const unknown = 'DeskInvolve cannot check this computer right now.';
+    for (final (sessions, answer, help, ends) in [
+      (0, 'no', 'waiting', false),
+      (0, old, 'waiting', true),
+      (0, unknown, 'waiting', false),
+      (0, '', 'waiting', false),
+      (0, old, 'idle', false),
+      (1, 'no', 'waiting', true),
+    ]) {
+      core.did.clear();
+      core.answers['old-app'] = answer;
+      final said = await whatIsInTheWay(
+        sessions: sessions,
+        password: '',
+        help: help,
+      );
+      expect(said, answer);
+      expect(core.did, ends ? ['help-request-cancel'] : isEmpty,
+          reason: '$sessions $answer $help');
+    }
   });
 
   test('a missing password has a reason only when there is one', () {
@@ -435,6 +498,7 @@ void main() {
           needsInstall: needsInstall,
           onMac: onMac,
           pressedHere: () => here(),
+          mayTurnOff: () => mayTurnOff(),
           makePassword: () async {
             calls.add('make');
             return made;
@@ -524,7 +588,7 @@ void main() {
       expect(find.textContaining('onto Applications'), findsOneWidget);
     });
 
-    testWidgets('a caller cannot switch it on, install or copy, only off', (
+    testWidgets('a caller cannot switch it on, install, copy or turn it off', (
       tester,
     ) async {
       var answer = Completer<bool>();
@@ -557,13 +621,21 @@ void main() {
       await tester.pumpAndSettle();
       expect(calls, isEmpty);
 
-      // Off never asks, so nothing can hold it up.
+      // Off has its own question, which lets the person here through in the end.
       here = () => throw 'asked';
+      mayTurnOff = () async => false;
       await tester.pumpWidget(const SizedBox());
       await show(tester, view(state: Permanent.on), padded: true);
-      await tester.tap(find.byKey(const Key('permanent-off')));
-      expect(calls, ['off']);
+      final off = find.byKey(const Key('permanent-off'));
+      await tester.tap(off);
       await tester.pumpAndSettle();
+      expect(calls, isEmpty);
+      expect(find.text(Words.english.permanentIsOn), findsOneWidget);
+      expect(find.text(Words.english.permanentOffFailed), findsNothing);
+      mayTurnOff = () async => true;
+      await tester.tap(off);
+      await tester.pumpAndSettle();
+      expect(calls, ['off']);
       await tester.tap(find.text(Words.english.close));
       expect(calls, ['off', 'close']);
     });

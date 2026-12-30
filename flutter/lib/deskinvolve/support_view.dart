@@ -46,9 +46,7 @@ NoPassword noPasswordReason({
 }) {
   if (sessions > 0) return NoPassword.connected;
   if (oldApp != 'no') {
-    return oldApp.contains('DeskInvolveSupport')
-        ? NoPassword.oldApp
-        : NoPassword.notChecked;
+    return oldAppFound(oldApp) ? NoPassword.oldApp : NoPassword.notChecked;
   }
   if (without < const Duration(seconds: 8)) return NoPassword.notYet;
   if (givesHelp) return NoPassword.helping;
@@ -56,6 +54,9 @@ NoPassword noPasswordReason({
       ? NoPassword.notYet
       : NoPassword.slow;
 }
+
+/// It really runs. The core's other sentence says that it could not be looked for.
+bool oldAppFound(String answer) => answer.contains('DeskInvolveSupport');
 
 /// Whether permanent access is on. `unknown` without an answer: never shown as off.
 enum Permanent { checking, off, on, unknown }
@@ -563,6 +564,7 @@ class PermanentAccessView extends StatefulWidget {
     required this.onCopy,
     required this.onClose,
     required this.pressedHere,
+    required this.mayTurnOff,
     this.connected = false,
   });
 
@@ -572,6 +574,9 @@ class PermanentAccessView extends StatefulWidget {
 
   /// See [SupportHomeView.pressedHere].
   final Future<bool> Function() pressedHere;
+
+  /// False only when a caller has just clicked. Without an answer the person here can turn it off.
+  final Future<bool> Function() mayTurnOff;
   final Permanent state;
   final bool needsInstall;
 
@@ -607,6 +612,21 @@ class _PermanentAccessViewState extends State<PermanentAccessView> {
       if (mounted) setState(() => _busy = false);
     }
     if (here && mounted) await action();
+  }
+
+  Future<void> _turnOff() async {
+    setState(() => _turningOff = true);
+    try {
+      if (!await widget.mayTurnOff() || !mounted) return;
+      await _run(() async {
+        final ok = await widget.turnOff();
+        if (ok) _on = _unknown = false;
+        return ok;
+      });
+    } finally {
+      _turningOff = false;
+      if (mounted) setState(() {});
+    }
   }
 
   Future<void> _run(Future<bool> Function() work) async {
@@ -686,16 +706,7 @@ class _PermanentAccessViewState extends State<PermanentAccessView> {
             const SizedBox(height: 12),
             OutlinedButton(
               key: const Key('permanent-off'),
-              onPressed: _turningOff
-                  ? null
-                  : () => _run(() async {
-                        _turningOff = true;
-                        final ok = await widget
-                            .turnOff()
-                            .whenComplete(() => _turningOff = false);
-                        if (ok) _on = _unknown = false;
-                        return ok;
-                      }),
+              onPressed: _turningOff ? null : _turnOff,
               child: Text(words.permanentOff),
             ),
           ] else if (widget.connected) ...[

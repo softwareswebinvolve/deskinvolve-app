@@ -135,6 +135,7 @@ void runMainApp(bool startService) async {
   // register uni links
   await initEnv(kAppTypeMain);
   await defaultToEnglish();
+  await updateOldSmooth();
   checkUpdate();
   // trigger connection status updater
   await bind.mainCheckConnectStatus();
