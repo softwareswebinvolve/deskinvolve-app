@@ -19,6 +19,7 @@ import '../../models/shortcut_model.dart';
 import '../../models/state_model.dart';
 import '../common/widgets/keyboard_shortcuts/shortcut_utils.dart';
 import 'input_modifier_utils.dart';
+import 'key_queue.dart';
 import 'local_flutter_shortcuts.dart';
 import 'relative_mouse_model.dart';
 import '../common.dart';
@@ -419,6 +420,8 @@ class InputModel {
 
   final ToReleaseRawKeys toReleaseRawKeys = ToReleaseRawKeys();
   final ToReleaseKeys toReleaseKeys = ToReleaseKeys();
+  /// Every key event goes through it, so that they arrive in the order they were typed.
+  final keyQueue = KeyQueue();
   late final _localFlutterShortcuts = LocalFlutterShortcutDispatcher(
     onTriggered: (action) {
       final ffi = parent.target;
@@ -974,7 +977,7 @@ class InputModel {
     if ((!down && !up) || (down && !keyboardPerm)) return;
     _localFlutterShortcuts.recordForwardedKey(physical,
         down: down,
-        release: () => mapMode
+        release: () => keyQueue.add(() => mapMode
             ? bind.sessionHandleFlutterKeyEvent(
                 sessionId: sessionId,
                 character: '',
@@ -993,7 +996,7 @@ class InputModel {
                 ctrl: false,
                 shift: false,
                 command: false,
-              ));
+              )));
   }
 
   bool _tryDispatchFlutterShortcut(KeyEvent e, {bool releaseModifiers = true}) {
@@ -1054,8 +1057,10 @@ class InputModel {
         bind.sessionGetToggleOptionSync(
             sessionId: sessionId, arg: 'allow_swap_key');
     final neutralizeMenu = _needsShortcutMenuGuard(pressed, swapCtrlCmd);
-    if (neutralizeMenu)
-      await _sendShortcutMenuControl(true, pressed, swapCtrlCmd);
+    // All of it joins the queue now, so that no key typed meanwhile gets in between.
+    if (neutralizeMenu) {
+      releases.add(_sendShortcutMenuControl(true, pressed, swapCtrlCmd));
+    }
     for (final entry in {
       LogicalKeyboardKey.controlLeft: PhysicalKeyboardKey.controlLeft,
       LogicalKeyboardKey.controlRight: PhysicalKeyboardKey.controlRight,
@@ -1072,30 +1077,32 @@ class InputModel {
         _localFlutterShortcuts.recordReleasedModifiers([entry.value]);
       }
       if (isWebDesktop && keyboardMode == kKeyMapMode) {
-        releases.add(bind.sessionHandleFlutterKeyEvent(
-          sessionId: sessionId,
-          character: '',
-          usbHid: entry.value.usbHidUsage & 0xFFFF,
-          lockModes: _buildLockModes(false),
-          downOrUp: false,
-        ));
+        final lockModes = _buildLockModes(false);
+        releases.add(keyQueue.add(() => bind.sessionHandleFlutterKeyEvent(
+              sessionId: sessionId,
+              character: '',
+              usbHid: entry.value.usbHidUsage & 0xFFFF,
+              lockModes: lockModes,
+              downOrUp: false,
+            )));
       } else {
         final label = physicalKeyMap[entry.value.usbHidUsage] ?? entry.key.keyLabel;
-        releases.add(bind.sessionInputKey(
-          sessionId: sessionId,
-          name: label,
-          down: false,
-          press: false,
-          alt: false,
-          ctrl: false,
-          shift: false,
-          command: false,
-        ));
+        releases.add(keyQueue.add(() => bind.sessionInputKey(
+              sessionId: sessionId,
+              name: label,
+              down: false,
+              press: false,
+              alt: false,
+              ctrl: false,
+              shift: false,
+              command: false,
+            )));
       }
     }
-    await Future.wait(releases).whenComplete(() => neutralizeMenu
-        ? _sendShortcutMenuControl(false, pressed, swapCtrlCmd)
-        : null);
+    if (neutralizeMenu) {
+      releases.add(_sendShortcutMenuControl(false, pressed, swapCtrlCmd));
+    }
+    await Future.wait(releases);
   }
 
   bool _needsShortcutMenuGuard(
@@ -1130,7 +1137,8 @@ class InputModel {
       bool down, Set<LogicalKeyboardKey> pressed, bool swapCtrlCmd) {
     // Choose the pre-swap key that reaches Windows as Ctrl.
     if (isWebDesktop) {
-      return bind.sessionHandleFlutterKeyEvent(
+      final lockModes = _buildLockModes(false);
+      return keyQueue.add(() => bind.sessionHandleFlutterKeyEvent(
         sessionId: sessionId,
         character: '',
         usbHid: (swapCtrlCmd
@@ -1138,11 +1146,11 @@ class InputModel {
                     : PhysicalKeyboardKey.controlLeft)
                 .usbHidUsage &
             0xFFFF,
-        lockModes: _buildLockModes(false),
+        lockModes: lockModes,
         downOrUp: down,
-      );
+      ));
     }
-    return bind.sessionInputKey(
+    return keyQueue.add(() => bind.sessionInputKey(
       sessionId: sessionId,
       name: swapCtrlCmd ? 'Meta' : 'VK_CONTROL',
       down: down,
@@ -1163,7 +1171,7 @@ class InputModel {
             LogicalKeyboardKey.metaLeft,
             LogicalKeyboardKey.metaRight
           }.contains),
-    );
+    ));
   }
 
   void _syncFlutterShortcutModifiersAfterViewOnly(PhysicalKeyboardKey incoming,
@@ -1241,12 +1249,17 @@ class InputModel {
   void newKeyboardMode(
       String character, int usbHid, bool down, bool iosCapsLock) {
     final lockModes = _buildLockModes(iosCapsLock);
-    bind.sessionHandleFlutterKeyEvent(
-        sessionId: sessionId,
-        character: character,
-        usbHid: usbHid,
-        lockModes: lockModes,
-        downOrUp: down);
+    Future<void> send(String character, bool down) =>
+        bind.sessionHandleFlutterKeyEvent(
+            sessionId: sessionId,
+            character: character,
+            usbHid: usbHid,
+            lockModes: lockModes,
+            downOrUp: down);
+    keyQueue.key(('map', usbHid),
+        down: down,
+        send: () => send(character, down),
+        release: () => send('', false));
   }
 
   void mapKeyboardModeRaw(RawKeyEvent e, bool iosCapsLock) {
@@ -1288,13 +1301,18 @@ class InputModel {
   void inputRawKey(String name, int platformCode, int positionCode, bool down,
       bool iosCapsLock) {
     final lockModes = _buildLockModes(iosCapsLock);
-    bind.sessionHandleFlutterRawKeyEvent(
-        sessionId: sessionId,
-        name: name,
-        platformCode: platformCode,
-        positionCode: positionCode,
-        lockModes: lockModes,
-        downOrUp: down);
+    Future<void> send(String name, bool down) =>
+        bind.sessionHandleFlutterRawKeyEvent(
+            sessionId: sessionId,
+            name: name,
+            platformCode: platformCode,
+            positionCode: positionCode,
+            lockModes: lockModes,
+            downOrUp: down);
+    keyQueue.key(('raw', positionCode),
+        down: down,
+        send: () => send(name, down),
+        release: () => send('', false));
   }
 
   void legacyKeyboardModeRaw(RawKeyEvent e) {
@@ -1342,16 +1360,32 @@ class InputModel {
   void inputKey(String name, {bool? down, bool? press}) {
     if (!keyboardPerm) return;
     if (isViewCamera) return;
-    bind.sessionInputKey(
-        sessionId: sessionId,
-        name: name,
+    // As they are now, not when it is this key's turn.
+    final (alt, ctrl, shift, command) =
+        (this.alt, this.ctrl, this.shift, this.command);
+    keyQueue.key(('name', name),
         down: down ?? false,
-        press: press ?? true,
-        alt: alt,
-        ctrl: ctrl,
-        shift: shift,
-        command: command);
+        send: () => bind.sessionInputKey(
+            sessionId: sessionId,
+            name: name,
+            down: down ?? false,
+            press: press ?? true,
+            alt: alt,
+            ctrl: ctrl,
+            shift: shift,
+            command: command),
+        release: () => _releaseKeyByName(name));
   }
+
+  Future<void> _releaseKeyByName(String name) => bind.sessionInputKey(
+      sessionId: sessionId,
+      name: name,
+      down: false,
+      press: false,
+      alt: false,
+      ctrl: false,
+      shift: false,
+      command: false);
 
   static Map<String, dynamic> getMouseEventMove() => {
         'type': _kMouseEventMove,
@@ -1470,6 +1504,7 @@ class InputModel {
     // Fix status
     if (!enter) {
       resetModifiers();
+      keyQueue.releaseHeld();
     }
     _relativeMouse.onEnterOrLeaveImage(enter);
     _flingTimer?.cancel();
@@ -1562,16 +1597,7 @@ class InputModel {
     ];
 
     for (final key in modifiersToRelease) {
-      bind.sessionInputKey(
-        sessionId: sessionId,
-        name: key,
-        down: false,
-        press: false,
-        alt: false,
-        ctrl: false,
-        shift: false,
-        command: false,
-      );
+      keyQueue.post(() => _releaseKeyByName(key));
     }
 
     // Reset local modifier state
