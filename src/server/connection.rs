@@ -9132,6 +9132,41 @@ mod test {
         listener.abort();
     }
 
+    /// On a slow line. Without the reason their app would connect again, and ask again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_slow_caller_is_told_that_it_was_on_purpose() {
+        crate::click_clock::alone();
+        let file = std::env::temp_dir().join(format!("told-{}", std::process::id()));
+        std::fs::write(&file, bytes(32)).unwrap();
+        crate::trusted_devices::tests::initialize_config();
+        Config::set_option("2fa".into(), "".into());
+        crate::policy::tests::open_help();
+        let server = crate::server::new_for_test();
+        let window = Window::default();
+        window.shown.store(true, Ordering::SeqCst);
+        let listener = window.open().await;
+        let pw = password::temporary_password();
+        let (mut caller, error) = call(&server, 9381, 81, &pw).await;
+        assert_eq!(error, "");
+        caller.send(&send_file(&file)).await.unwrap();
+        // The line is full, so the loop is in a send.
+        sleep(1.).await;
+        let caller = tokio::spawn(async move { told(&mut caller, 0.03).await });
+        sleep(0.2).await;
+        let pressed = Instant::now();
+        window.disconnect(9381);
+        until("it ends", || !is_in(9381)).await;
+        let took = pressed.elapsed();
+        assert!(took < Duration::from_millis(2_500), "{took:?}");
+        let told = caller.await.unwrap();
+        assert_eq!(told, ON_PURPOSE);
+        let again = crate::client::check_if_retry("error", "Connection Error", &told, true);
+        assert!(!again, "their app connects again");
+        std::fs::remove_file(&file).ok();
+        crate::policy::app_window(false);
+        listener.abort();
+    }
+
     /// With a real shell, whatever the caller asks for.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]

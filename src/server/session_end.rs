@@ -6,7 +6,7 @@ use hbb_common::{
     tokio::{self, sync::watch},
     ResultType,
 };
-use std::{collections::HashMap, future::Future, sync::Mutex};
+use std::{collections::HashMap, future::Future, sync::Mutex, time::Duration};
 
 /// How it ends. The same as when the loop finds the message in its queue.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,6 +49,9 @@ pub const TURNED_OFF: End = End {
     lock: false,
     seen: false,
 };
+
+/// For the send that is under way when it ends.
+const FINISH: Duration = Duration::from_secs(1);
 
 lazy_static::lazy_static! {
     static ref CONNS: Mutex<HashMap<i32, watch::Sender<Option<End>>>> = Default::default();
@@ -99,13 +102,18 @@ impl EndSignal {
         }
     }
 
-    /// Sends something to the caller, unless or until the person here ends the connection.
+    /// Sends something to the caller, unless the person here has ended the connection. What is
+    /// under way then gets a moment, so that a slow caller can still be told why it ends.
     pub async fn or<T>(&mut self, send: impl Future<Output = ResultType<T>>) -> ResultType<T> {
         if self.get().is_none() {
+            tokio::pin!(send);
             tokio::select! {
                 biased;
                 _ = self.wait() => {}
-                sent = send => return sent,
+                sent = &mut send => return sent,
+            }
+            if let Ok(sent) = tokio::time::timeout(FINISH, send).await {
+                return sent;
             }
             self.cut_off = true;
         }
