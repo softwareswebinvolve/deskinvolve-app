@@ -406,7 +406,7 @@ void runInstallPage() async {
   await initEnv(kAppTypeMain);
   // The first press on "Install" asks whether a caller can be connected.
   await bind.mainCheckConnectStatus();
-  _runApp('', const InstallPage(), MyTheme.currentThemeMode());
+  _runApp('', const InstallPage(), ThemeMode.light);
   WindowOptions windowOptions =
       getHiddenTitleBarWindowOptions(size: Size(800, 600), center: true);
   windowManager.waitUntilReadyToShow(windowOptions, () async {

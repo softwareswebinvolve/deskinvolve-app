@@ -617,6 +617,25 @@ class Words {
     return null;
   }
 
+  // Installing on Windows
+  String get installTitle =>
+      _('Install DeskInvolve', 'DeskInvolve इंस्टॉल करें');
+  String get installLine => _(
+        'Ready to open next time, without a new download.',
+        'अगली बार बिना नया डाउनलोड किए खुल जाएगा।',
+      );
+  String get runOnce => _('Just run it once', 'बस एक बार चलाएं');
+  String get desktopShortcut => _('Desktop shortcut', 'डेस्कटॉप पर शॉर्टकट');
+  String get options => _('Options', 'विकल्प');
+  String get folder => _('Folder', 'फ़ोल्डर');
+  String get startMenuShortcut =>
+      _('Start menu shortcut', 'स्टार्ट मेन्यू में शॉर्टकट');
+  String get installing => _('Installing…', 'इंस्टॉल हो रहा है…');
+  String get installFailed =>
+      _('It could not be installed.', 'इंस्टॉल नहीं हो पाया।');
+  String get licenceLink => _('Licence', 'लाइसेंस');
+  String get privacyLink => _('Privacy', 'प्राइवेसी');
+
   // Both
   String get update => _('A new version is ready.', 'नया वर्शन तैयार है।');
   String get download => _('Download', 'डाउनलोड करें');
