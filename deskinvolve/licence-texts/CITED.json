@@ -1,0 +1,57 @@
+[
+  {
+    "crate": "scrap",
+    "file": "src/dxgi/mod.rs",
+    "windows_only": true,
+    "project": "aspia",
+    "licence": "GPL-3.0-or-later",
+    "authors": "Dmitry Chapyshev",
+    "address": "https://github.com/dchapyshev/aspia/blob/7a4ca2e700c0aeea6f7b243993b697ffbed40ab7/source/base/desktop/win/dxgi_output_duplicator.cc",
+    "notice": "cited-aspia.txt",
+    "gpl": true
+  },
+  {
+    "crate": "scrap",
+    "file": "src/dxgi/mod.rs",
+    "windows_only": true,
+    "project": "dxgcap-rs",
+    "licence": "AGPL-3.0-or-later, as the licence of the program in LICENCE",
+    "authors": "Johan Johansson",
+    "address": "https://github.com/bryal/dxgcap-rs/blob/208d93368bc64aed783791242410459c878a10fb/src/lib.rs",
+    "notice": "cited-dxgcap-rs.txt",
+    "gpl": false
+  },
+  {
+    "crate": "scrap",
+    "file": "src/dxgi/mag.rs",
+    "windows_only": true,
+    "project": "WebRTC",
+    "licence": "BSD-3-Clause",
+    "authors": "The WebRTC project authors",
+    "address": "https://webrtc.googlesource.com/src/+/1845922d5a1bf9c27deeffb4a8c8daea124434c1/modules/desktop_capture/win/screen_capturer_win_magnifier.cc",
+    "notice": "cited-webrtc-capture.txt",
+    "gpl": false
+  },
+  {
+    "crate": "scrap",
+    "file": "src/common/aom.rs",
+    "windows_only": false,
+    "project": "WebRTC",
+    "licence": "BSD-3-Clause",
+    "authors": "The WebRTC project authors",
+    "address": "https://webrtc.googlesource.com/src/+/5c0bb061f7997cf33ba577030bf5efd4f4ee4d4b/modules/video_coding/codecs/av1/libaom_av1_encoder.cc",
+    "notice": "cited-webrtc-encoder.txt",
+    "gpl": false
+  },
+  {
+    "crate": "enigo",
+    "file": "src/win/keycodes.rs",
+    "windows_only": true,
+    "project": "TigerVNC",
+    "licence": "GPL-2.0-or-later, taken here under GPL-3.0",
+    "authors": "RealVNC Ltd. and Pierre Ossman for Cendio AB",
+    "address": "https://github.com/TigerVNC/tigervnc/blob/1a008c1380305648ab50f1d99e73439747e9d61d/vncviewer/win32.c\nhttps://github.com/TigerVNC/tigervnc/blob/dccb95f345f7a9c5aa785a19d1bfa3fdecd8f8e0/vncviewer/Viewport.cxx",
+    "notice": "cited-tigervnc.txt",
+    "gpl": true
+  }
+]

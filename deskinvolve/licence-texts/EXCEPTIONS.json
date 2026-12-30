@@ -1,0 +1,49 @@
+[
+  {
+    "name": "default_net",
+    "commit": "78f8f70cd85151a3a2c4a3230d80d5272703c02e",
+    "address": "https://github.com/rustdesk-org/default_net",
+    "note": "",
+    "origin": "default_net-origin-mac_address.txt"
+  },
+  {
+    "name": "hwcodec",
+    "commit": "ec38ebaf2454269d4c5668a57e3813c6e5541be7",
+    "address": "https://github.com/rustdesk-org/hwcodec",
+    "note": "",
+    "cited": [
+      {
+        "file": "cpp/common/platform/win/win.cpp",
+        "windows_only": true,
+        "project": "moonlight-qt",
+        "licence": "GPL-3.0",
+        "authors": "Cameron Gutman and the moonlight-qt contributors",
+        "address": "https://github.com/moonlight-stream/moonlight-qt/blob/9117f6565e4b2a6ba5417282de6bf9360b681f1a/app/streaming/video/ffmpeg-renderers/dxutil.h"
+      },
+      {
+        "file": "cpp/common/util.cpp",
+        "windows_only": false,
+        "project": "obs-studio",
+        "licence": "GPL-2.0-or-later, taken here under GPL-3.0",
+        "authors": "Lain Bailey (obs-ffmpeg-mux.c) and the OBS Studio contributors",
+        "address": "https://github.com/obsproject/obs-studio/blob/3cc7dc0e7cf8b01081dc23e432115f7efd0c8877/plugins/obs-ffmpeg/obs-ffmpeg-mux.c"
+      },
+      {
+        "file": "cpp/common/util.cpp",
+        "windows_only": false,
+        "project": "Sunshine",
+        "licence": "GPL-3.0",
+        "authors": "the Sunshine contributors (LizardByte)",
+        "address": "https://github.com/LizardByte/Sunshine/blob/3e47cd3cc8fd37a7a88be82444ff4f3c0022856b/src/video.cpp"
+      }
+    ],
+    "origin": "hwcodec-origin-ffmpeg-examples.txt"
+  },
+  {
+    "name": "impersonate_system",
+    "commit": "2f429010a5a10b1fe5eceb553c6672fd53d20167",
+    "address": "https://github.com/rustdesk-org/impersonate-system",
+    "note": "Its history begins as Auto-Elevate by FULLSHADE (https://github.com/FULLSHADE/Auto-Elevate), for which no licence statement was found either.",
+    "origin": ""
+  }
+]
