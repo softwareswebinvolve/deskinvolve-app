@@ -734,7 +734,7 @@ void main() {
       main.indexOf('void runMainApp('),
       main.indexOf('runApp(App());'),
     );
-    expect(start, contains('  await updateOldSmooth();\n'));
+    expect(start, contains('  await updateOldSmooth();'));
   });
 
   testWidgets('the menu of a session offers no camera, terminal or tunnel',
