@@ -2896,7 +2896,7 @@ pub fn main_set_common(_key: String, _value: String) {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     match _key.as_str() {
         "connection-window-shown" => return crate::ui_cm_interface::window_shown(_value == "Y"),
-        "app-window-open" => return crate::ui_interface::app_window(_value == "Y"),
+        "app-window-open" => return crate::ui_interface::app_window(&_value),
         "help-request-start" => return crate::help_request::start(&_value),
         "help-request-cancel" => {
             return crate::help_request::cancel(std::time::Duration::from_secs(3))

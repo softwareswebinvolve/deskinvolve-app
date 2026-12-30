@@ -336,7 +336,11 @@ pub fn without_session<T>(change: impl FnOnce() -> T) -> Option<T> {
 
 /// The one-time password as the person here may see it: empty while anyone is connected, because
 /// a caller who reads it on the screen could come back without a question.
+/// Empty also while "Get help" is closed, because it does not work then.
 pub fn shown_one_time_password() -> String {
+    if !crate::policy::help_is_open() {
+        return String::new();
+    }
     without_session(password::temporary_password).unwrap_or_default()
 }
 
@@ -500,6 +504,10 @@ pub struct Connection<'a> {
     ended_before: u64,
     /// Let in because of an earlier session.
     came_back: bool,
+    /// Let in by the permanent password, the only thing that works while "Get help" is closed.
+    by_permanent_password: bool,
+    /// The person here sees a question about this connection.
+    question: bool,
     /// Since when the question that `policy::needs_accept` demands is open.
     asked: Option<Instant>,
     file_remove_log_control: FileRemoveLogControl,
@@ -638,6 +646,24 @@ pub fn person_ended_access(window_of: Option<i32>) {
 }
 
 const ACCESS_ENDED: &str = "access ended here";
+
+/// While "Get help" is closed: whoever came in by a question or the one-time password has to go.
+/// The permanent password goes on working, and so do its sessions. Called every second, because it
+/// may have been open for less than that.
+pub fn end_help_sessions(just_closed: bool) {
+    let mut sessions = SESSIONS.lock().unwrap();
+    let mut ended_here = ENDED_HERE.lock().unwrap();
+    let conns = AUTHED_CONNS.lock().unwrap();
+    let mut left = conns.iter().filter(|c| !c.by_permanent_password).peekable();
+    if !just_closed && left.peek().is_none() {
+        return;
+    }
+    sessions.clear();
+    *ended_here += 1;
+    for conn in left {
+        conn.sender.send(Data::CmErr(ACCESS_ENDED.into())).ok();
+    }
+}
 
 impl Connection<'_> {
     pub async fn start(
@@ -791,6 +817,8 @@ impl Connection<'_> {
             accepted: false,
             ended_before: 0,
             came_back: false,
+            by_permanent_password: false,
+            question: false,
             asked: None,
             file_remove_log_control: FileRemoveLogControl::new(id),
             last_supported_encoding: None,
@@ -905,6 +933,7 @@ impl Connection<'_> {
                         ipc::Data::Authorize => {
                             conn.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::Click);
                             conn.accepted = true;
+                            conn.by_permanent_password = false;
                             conn.ended_before = raii::AuthedConnID::ended_here();
                             conn.trusted_device = None;
                             conn.require_2fa.take();
@@ -1347,9 +1376,12 @@ impl Connection<'_> {
                         conn.turn_on_privacy(impl_key).await;
                     }
                     raii::AuthedConnID::check_wake_lock_on_setting_changed();
-                    if !conn.authorized
-                        && conn.asked.map_or(false, |x| x.elapsed() > crate::policy::ACCEPT_LIMIT)
-                    {
+                    let too_late =
+                        conn.asked.map_or(false, |x| x.elapsed() > crate::policy::ACCEPT_LIMIT);
+                    let closed = conn.question
+                        && !conn.by_permanent_password
+                        && !crate::policy::help_is_open();
+                    if !conn.authorized && (too_late || closed) {
                         conn.send_login_error_before_close(crate::policy::NOBODY_ACCEPTED).await;
                         conn.on_close("nobody accepted", true).await;
                         break;
@@ -2137,9 +2169,10 @@ impl Connection<'_> {
             self.lr.clone(),
             self.ended_before,
             self.came_back,
+            self.by_permanent_password,
         );
         if self.authed_conn_id.is_none() {
-            // The person here ended access while this login was under way.
+            // The person here ended access or closed "Get help" while this login was under way.
             self.authorized = false;
             self.send_login_error_before_close(crate::policy::NOBODY_ACCEPTED)
                 .await;
@@ -2618,6 +2651,7 @@ impl Connection<'_> {
     }
 
     fn try_start_cm(&mut self, peer_id: String, name: String, authorized: bool) {
+        self.question = !authorized;
         self.send_to_cm(ipc::Data::Login {
             id: self.inner.id(),
             is_file_transfer: self.file_transfer.is_some(),
@@ -2847,7 +2881,7 @@ impl Connection<'_> {
     }
 
     fn validate_password(&mut self, allow_permanent_password: bool) -> bool {
-        if password::temporary_enabled() {
+        if password::temporary_enabled() && crate::policy::help_is_open() {
             let password = password::temporary_password();
             if self.validate_password_plain(&password) {
                 self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::TemporaryPassword);
@@ -2877,6 +2911,7 @@ impl Connection<'_> {
                 if local_permanent_password_storage_is_usable_for_auth(&local_storage, &local_salt)
                     && self.validate_password_storage(&local_storage)
                 {
+                    self.by_permanent_password = true;
                     self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::PermanentPassword);
                     print_fallback();
                     return true;
@@ -2886,6 +2921,7 @@ impl Connection<'_> {
                 if preset_permanent_password_storage_is_usable_for_auth(&hard, &salt)
                     && self.validate_preset_password_storage(&hard, &salt)
                 {
+                    self.by_permanent_password = true;
                     self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::PermanentPassword);
                     print_fallback();
                     return true;
@@ -2893,6 +2929,45 @@ impl Connection<'_> {
             }
         }
         false
+    }
+
+    /// The person here is not on "Get help", so nothing asks them: only the permanent password
+    /// works. Returns whether this connection is kept.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    async fn log_in_while_help_is_closed(&mut self) -> bool {
+        if crate::policy::needs_accept(&self.lr) {
+            self.send_login_error_before_close(crate::policy::NOBODY_ACCEPTED)
+                .await;
+            return false;
+        }
+        if self.lr.password.is_empty() {
+            self.send_login_error(crate::client::LOGIN_MSG_PASSWORD_EMPTY)
+                .await;
+            return true;
+        }
+        let (failure, res) = self.check_failure(0).await;
+        if !res {
+            return true;
+        }
+        let correct = self.validate_password(false);
+        self.update_failure_with_scope(failure, correct, 0, FailureScope::Default);
+        if !correct {
+            self.send_login_error(crate::client::LOGIN_MSG_PASSWORD_WRONG)
+                .await;
+            return true;
+        }
+        if !self.begin_trusted_device().await {
+            return false;
+        }
+        self.try_start_cm_ipc();
+        if !self.send_logon_response_and_keep_alive().await {
+            return false;
+        }
+        // With a second factor still missing it would be a question.
+        if self.authorized {
+            self.try_start_cm(self.lr.my_id.clone(), self.lr.my_name.clone(), true);
+        }
+        true
     }
 
     fn is_recent_session(&mut self, tfa: bool) -> bool {
@@ -3161,6 +3236,7 @@ impl Connection<'_> {
             self.trusted_device = None;
             self.ended_before = raii::AuthedConnID::ended_here();
             self.came_back = false;
+            self.by_permanent_password = false;
             if !self.authorized {
                 self.require_2fa = crate::auth_2fa::get_2fa(None);
             }
@@ -3253,6 +3329,11 @@ impl Connection<'_> {
                 .await;
                 sleep(1.).await;
                 return false;
+            }
+
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if !crate::policy::help_is_open() {
+                return self.log_in_while_help_is_closed().await;
             }
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -6986,6 +7067,7 @@ pub struct AuthedConn {
     pub printer: bool,
     /// Let in because of an earlier session.
     pub came_back: bool,
+    pub by_permanent_password: bool,
 }
 
 mod raii {
@@ -7034,7 +7116,8 @@ mod raii {
             ended
         }
 
-        /// `None` when the person here has ended access since `ended_before`.
+        /// `None` when the person here has ended access since `ended_before`, or when "Get help" is
+        /// closed and it was not the permanent password that let them in.
         pub fn new(
             conn_id: i32,
             conn_type: AuthConnType,
@@ -7043,6 +7126,7 @@ mod raii {
             lr: LoginRequest,
             ended_before: u64,
             came_back: bool,
+            by_permanent_password: bool,
         ) -> Option<Self> {
             let printer = conn_type == crate::server::AuthConnType::Remote
                 && crate::is_support_remote_print(&lr.version)
@@ -7053,13 +7137,18 @@ mod raii {
                 if *ENDED_HERE.lock().unwrap() != ended_before {
                     return None;
                 }
-                AUTHED_CONNS.lock().unwrap().push(AuthedConn {
+                let mut conns = AUTHED_CONNS.lock().unwrap();
+                if !by_permanent_password && !crate::policy::help_is_open() {
+                    return None;
+                }
+                conns.push(AuthedConn {
                     conn_id,
                     conn_type,
                     session_key,
                     sender,
                     printer,
                     came_back,
+                    by_permanent_password,
                 });
             }
             // One-time means gone once it has let a peer in. This session's later logins come in
@@ -7221,6 +7310,7 @@ mod raii {
                 let mut conns = AUTHED_CONNS.lock().unwrap();
                 conns.retain(|c| c.conn_id != self.0);
                 if conns.is_empty() {
+                    crate::policy::last_session_ended();
                     // Shown again from now on, so it must be one that nobody could have read.
                     password::update_temporary_password();
                 }
@@ -7527,9 +7617,13 @@ mod test {
                 LoginRequest::new(),
                 raii::AuthedConnID::ended_here(),
                 false,
+                false,
             )
             .unwrap()
         };
+        crate::policy::app_window(false);
+        assert_eq!(shown_one_time_password(), "", "Get help is closed");
+        crate::policy::tests::open_help();
         let before = shown_one_time_password();
         assert!(!before.is_empty());
         let first = session(i32::MAX - 1);
@@ -7633,7 +7727,7 @@ mod test {
         let _alone = crate::click_clock::ONE_AT_A_TIME
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        crate::policy::app_window(true);
+        crate::policy::tests::open_help();
         let server = crate::server::new_for_test();
         let mut controllers = Vec::new();
         let mut handshakes = Vec::new();
@@ -7698,7 +7792,7 @@ mod test {
         let _alone = crate::click_clock::ONE_AT_A_TIME
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        crate::policy::app_window(true);
+        crate::policy::tests::open_help();
         let server = crate::server::new_for_test();
         let listener = hbb_common::tcp::new_listener("127.0.0.1:0", false)
             .await
@@ -7799,8 +7893,10 @@ mod test {
                 LoginRequest::new(),
                 ended_before,
                 false,
+                false,
             )
         };
+        crate::policy::tests::open_help();
         let before = raii::AuthedConnID::ended_here();
         person_ended_access(None);
         let pw = || Some("password".to_owned());
@@ -7896,7 +7992,10 @@ mod test {
                         hasher.update(b.as_bytes());
                         hasher.finalize().to_vec()
                     };
-                    let proof = digest(&digest(pw.as_bytes(), &hash.salt), &hash.challenge);
+                    let mut proof = digest(&digest(pw.as_bytes(), &hash.salt), &hash.challenge);
+                    if pw.is_empty() {
+                        proof.clear();
+                    }
                     let mut lr = LoginRequest {
                         username: Config::get_id(),
                         my_id: "comes-back-test".to_owned(),
@@ -7917,6 +8016,106 @@ mod test {
         }
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rules_2_and_3_with_get_help_closed_only_the_permanent_password_works() {
+        use crate::policy::{app_window, tests::open_help};
+        if !hbb_common::brand::IS_SUPPORT {
+            return;
+        }
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::trusted_devices::tests::initialize_config();
+        Config::set_option("2fa".into(), "".into());
+        assert!(Config::set_permanent_password(""));
+        open_help();
+        let server = crate::server::new_for_test();
+        let window = Window::default();
+        window.shown.store(true, Ordering::SeqCst);
+        let listener = window.open().await;
+        let watch =
+            tokio::spawn(crate::rendezvous_mediator::RendezvousMediator::watch_access());
+        let wrong = crate::client::LOGIN_MSG_PASSWORD_WRONG;
+        let empty = crate::client::LOGIN_MSG_PASSWORD_EMPTY;
+        let asked = |id| window.rows.lock().unwrap().contains_key(&id);
+
+        // Rule 2: closing it ends the session, and nobody else gets in.
+        let one_time = password::temporary_password();
+        let (_first, error) = call(&server, 9101, 1, &one_time).await;
+        assert_eq!(error, "");
+        app_window(false);
+        let closed = Instant::now();
+        assert!(!crate::policy::reachable());
+        until("the session ends", || !is_in(9101)).await;
+        assert!(closed.elapsed() < Duration::from_secs(2), "{:?}", closed.elapsed());
+
+        // The same with permanent access, which stays reachable.
+        let permanent = hbb_common::brand::generate_permanent_password();
+        assert!(Config::set_permanent_password(&permanent));
+        open_help();
+        let one_time = password::temporary_password();
+        let (_helper, error) = call(&server, 9102, 2, &one_time).await;
+        assert_eq!(error, "");
+        let (owner, error) = call(&server, 9103, 3, &permanent).await;
+        assert_eq!(error, "");
+        // This one waits for an answer.
+        let waiting = {
+            let server = server.clone();
+            tokio::spawn(async move { call(&server, 9104, 4, "").await.1 })
+        };
+        until("the question is there", || asked(9104)).await;
+        app_window(false);
+        let closed = Instant::now();
+        until("the helper's session ends", || !is_in(9102)).await;
+        let told = waiting.await.unwrap();
+        assert_eq!(told, crate::policy::NOBODY_ACCEPTED, "the question goes away");
+        assert!(closed.elapsed() < Duration::from_secs(2), "{:?}", closed.elapsed());
+        assert!(crate::policy::reachable() && is_in(9103), "permanent access goes on");
+
+        // Rule 3: no one-time password, no question, no return of an earlier session.
+        let current = password::temporary_password();
+        assert_eq!(shown_one_time_password(), "");
+        assert_eq!(call(&server, 9105, 5, &current).await.1, wrong);
+        assert_eq!(call(&server, 9106, 2, &one_time).await.1, wrong);
+        assert_eq!(call(&server, 9107, 6, "").await.1, empty);
+        for id in 9105..=9107 {
+            assert!(!asked(id), "{id}");
+        }
+        let (again, error) = call(&server, 9108, 7, &permanent).await;
+        assert_eq!(error, "");
+        assert!(is_in(9108));
+
+        // Rule 4: whoever is in cannot open it.
+        app_window(true);
+        assert!(!crate::policy::help_is_open());
+
+        // Closed while a login with the one-time password is under way.
+        open_help();
+        let now = raii::AuthedConnID::ended_here();
+        let let_in = |by_permanent_password| {
+            raii::AuthedConnID::new(
+                9109,
+                AuthConnType::FileTransfer,
+                SessionKey::default(),
+                mpsc::unbounded_channel().0,
+                LoginRequest::new(),
+                now,
+                false,
+                by_permanent_password,
+            )
+        };
+        assert!(let_in(false).is_some());
+        app_window(false);
+        assert!(let_in(false).is_none());
+        assert!(let_in(true).is_some());
+        // The end of a session counts as a click, so it must not fall into the next test.
+        drop((owner, again));
+        until("all are gone", || AUTHED_CONNS.lock().unwrap().is_empty()).await;
+        watch.abort();
+        listener.abort();
+        assert!(Config::set_permanent_password(""));
+    }
+
     /// Real connections, one after another: what lets a caller back in, and what does not.
     #[tokio::test(flavor = "multi_thread")]
     async fn after_the_person_ended_access_nobody_comes_back() {
@@ -7930,7 +8129,14 @@ mod test {
         crate::trusted_devices::tests::initialize_config();
         // An earlier run may have left it in the settings.
         Config::set_option("2fa".into(), "".into());
-        crate::policy::app_window(true);
+        crate::policy::tests::open_help();
+        // The screen goes on saying it, as in the app.
+        let screen = tokio::spawn(async {
+            loop {
+                crate::policy::app_window(true);
+                sleep(1.).await;
+            }
+        });
         let server = crate::server::new_for_test();
         let window = Window::default();
         window.shown.store(true, Ordering::SeqCst);
@@ -8032,6 +8238,7 @@ mod test {
         window.gone.store(false, Ordering::SeqCst);
         assert_eq!(call(&server, 9013, 1, &pw).await.1, wrong, "after a lost window");
         assert_eq!(call(&server, 9014, 2, &pw).await.1, wrong, "nor with a second key");
+        screen.abort();
         listener.abort();
     }
 
@@ -8572,6 +8779,7 @@ mod test {
             sender: mpsc::unbounded_channel().0,
             printer: false,
             came_back: false,
+            by_permanent_password: false,
         };
         let mine = key(7, "peer");
         let remote = AuthConnType::Remote;

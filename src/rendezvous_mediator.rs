@@ -312,18 +312,36 @@ impl RendezvousMediator {
         log::info!("server restart");
     }
 
+    pub(crate) async fn watch_access() {
+        let mut before = crate::policy::reachable();
+        let mut help_before = crate::policy::help_is_open();
+        loop {
+            sleep(1.).await;
+            let now = crate::policy::reachable();
+            let help = crate::policy::help_is_open();
+            if !help {
+                crate::server::end_help_sessions(help_before);
+            }
+            help_before = help;
+            if now != before {
+                before = now;
+                if !now {
+                    crate::server::person_ended_access(None);
+                }
+                Self::restart();
+            }
+        }
+    }
+
     pub async fn start_all() {
-        crate::test_nat_type();
         if config::is_outgoing_only() {
+            crate::test_nat_type();
             loop {
                 sleep(1.).await;
             }
         }
         check_zombie();
         let server = new_server();
-        if !crate::policy::reachable() {
-            crate::test_rendezvous_server();
-        }
         let server_cloned = server.clone();
         tokio::spawn(async move {
             direct_server(server_cloned).await;
@@ -340,20 +358,8 @@ impl RendezvousMediator {
         scrap::codec::test_av1();
         *LAST_NOT_DEPLOYED_REGISTER.lock().await = None;
         // Closing the app, quitting it and turning permanent access on or off take effect at once.
-        tokio::spawn(async {
-            let mut before = crate::policy::reachable();
-            loop {
-                sleep(1.).await;
-                let now = crate::policy::reachable();
-                if now != before {
-                    before = now;
-                    if !now {
-                        crate::server::person_ended_access(None);
-                    }
-                    Self::restart();
-                }
-            }
-        });
+        tokio::spawn(Self::watch_access());
+        let mut nat_tested = false;
         loop {
             // Before `reachable()`, so that a change after it is not lost.
             SHOULD_EXIT.store(false, Ordering::SeqCst);
@@ -364,6 +370,11 @@ impl RendezvousMediator {
             if crate::policy::reachable()
                 && !crate::platform::installing_service()
             {
+                // Not before anyone may connect: until then our server hears nothing from here.
+                if !nat_tested {
+                    nat_tested = true;
+                    crate::test_nat_type();
+                }
                 let mut futs = Vec::new();
                 let servers = Config::get_rendezvous_servers();
                 for host in servers.clone() {
@@ -706,6 +717,10 @@ impl RendezvousMediator {
     pub async fn start(server: ServerPtr, host: String) -> ResultType<()> {
         crate::policy::require_support("register with the server")?;
         log::info!("start rendezvous mediator of {}", host);
+        #[cfg(test)]
+        if tests::contact("register") {
+            return Ok(());
+        }
         //If the investment agent type is http or https, then tcp forwarding is enabled.
         if (cfg!(debug_assertions) && option_env!("TEST_TCP").is_some())
             || Config::is_proxy()
@@ -1819,7 +1834,7 @@ impl Drop for CheckIfResendPk {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::{
         connection_meta, mpsc, tokio, wait_for_retry, AnswererSlot, Duration, IceRoute,
         Instant, IntoTargetAddr, Ordering, PunchHoleSent, RendezvousMediator, RendezvousMessage,
@@ -1827,6 +1842,69 @@ mod tests {
         SHOULD_EXIT, TCP_PUNCHES, UDP_PUNCHES,
     };
     use hbb_common::protobuf::Message as _;
+
+    lazy_static::lazy_static! {
+        static ref CONTACTS: std::sync::Mutex<Vec<&'static str>> = Default::default();
+    }
+
+    /// Stands in for the first contact with our real server.
+    pub fn contact(what: &'static str) -> bool {
+        CONTACTS.lock().unwrap().push(what);
+        true
+    }
+
+    async fn turned_away() -> bool {
+        let listener = hbb_common::tcp::new_listener("127.0.0.1:0", false)
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let (_caller, served) =
+            tokio::join!(tokio::net::TcpStream::connect(address), listener.accept());
+        let (served, addr) = served.unwrap();
+        let served = hbb_common::Stream::Tcp(hbb_common::tcp::FramedStream::from(served, addr));
+        let server = crate::server::new_for_test();
+        let start =
+            crate::server::create_tcp_connection(server, served, addr, true, Default::default());
+        // Not turned away means that it waits for the caller's first message.
+        matches!(hbb_common::timeout(300, start).await, Ok(Err(_)))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rule_1_after_the_start_our_server_hears_nothing_and_nobody_gets_in() {
+        use hbb_common::config::Config;
+        if !hbb_common::brand::IS_SUPPORT {
+            return;
+        }
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        assert!(Config::set_permanent_password(""));
+        crate::policy::app_window(false);
+        CONTACTS.lock().unwrap().clear();
+        let start = tokio::spawn(RendezvousMediator::start_all());
+        tokio::time::sleep(Duration::from_millis(2_500)).await;
+        assert!(CONTACTS.lock().unwrap().is_empty());
+        assert!(turned_away().await);
+        // The other way round, so that this test would see a contact.
+        crate::policy::tests::open_help();
+        tokio::time::sleep(Duration::from_millis(2_500)).await;
+        assert_eq!(*CONTACTS.lock().unwrap(), ["nat", "register"]);
+        assert!(!turned_away().await);
+        start.abort();
+
+        // Permanent access is the exception.
+        crate::policy::app_window(false);
+        assert!(Config::set_permanent_password(
+            &hbb_common::brand::generate_permanent_password()
+        ));
+        CONTACTS.lock().unwrap().clear();
+        let start = tokio::spawn(RendezvousMediator::start_all());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(*CONTACTS.lock().unwrap(), ["nat", "register"]);
+        assert!(!turned_away().await);
+        start.abort();
+        assert!(Config::set_permanent_password(""));
+    }
 
     #[tokio::test]
     async fn team_app_never_registers_or_listens() {

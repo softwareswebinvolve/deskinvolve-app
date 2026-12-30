@@ -912,17 +912,95 @@ mod click_question_tests {
     }
 }
 
+/// What the "Get help" screen last said about itself. Only the screen may say that it is open: this
+/// program can run on while its screen hangs, and nobody could answer or disconnect then.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-static APP_WINDOW_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[derive(Default)]
+struct HelpScreen {
+    /// The calls from the screen can overtake each other, so each has a higher number.
+    number: u64,
+    /// `None` when it is closed.
+    open: Option<std::time::Instant>,
+}
 
-/// Kept up by the thread that also reads the status, so it ends when this program ends, but not
-/// when the window is only busy or covered.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn app_window(open: bool) {
-    APP_WINDOW_OPEN.store(open, std::sync::atomic::Ordering::SeqCst);
-    #[cfg(target_os = "macos")]
-    crate::platform::macos::stay_responsive(crate::platform::macos::Busy::Window, open);
-    SENDER.lock().unwrap().send(ipc::Data::AppWindow(open)).ok();
+impl HelpScreen {
+    /// Takes "Y 12" or "N 13". False when a later one was here first, or for anything else.
+    fn hear(&mut self, said: &str, now: std::time::Instant) -> bool {
+        let Some((open, number)) = said.split_once(' ') else {
+            return false;
+        };
+        let Ok(number) = number.parse::<u64>() else {
+            return false;
+        };
+        if number <= self.number || !matches!(open, "Y" | "N") {
+            return false;
+        }
+        self.number = number;
+        self.open = (open == "Y").then_some(now);
+        true
+    }
+
+    /// What to tell the server, which may have been away for a while. Nothing when the screen has
+    /// not said for some time that it is open.
+    fn tell(&self, now: std::time::Instant) -> Option<bool> {
+        match self.open {
+            None => Some(false),
+            Some(at) => (now.saturating_duration_since(at).as_secs() < 2).then_some(true),
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+lazy_static::lazy_static! {
+    static ref HELP_SCREEN: Mutex<HelpScreen> = Default::default();
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn app_window(said: &str) {
+    {
+        let mut screen = HELP_SCREEN.lock().unwrap();
+        let was_open = screen.open.is_some();
+        if !screen.hear(said, std::time::Instant::now()) {
+            return;
+        }
+        let open = screen.open.is_some();
+        #[cfg(target_os = "macos")]
+        if open != was_open {
+            crate::platform::macos::stay_responsive(crate::platform::macos::Busy::Window, open);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (open, was_open);
+    }
+    SENDER.lock().unwrap().send(ipc::Data::AppWindow(true)).ok();
+}
+
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod help_screen_tests {
+    use super::HelpScreen;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn rule_2_only_the_screen_says_that_it_is_open() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut screen = HelpScreen::default();
+        assert_eq!(screen.tell(at(0)), Some(false));
+        assert!(screen.hear("Y 1", at(0)));
+        assert_eq!(screen.tell(at(100)), Some(true));
+        // It hangs, and this program runs on: what was waiting for the server is not sent.
+        assert_eq!(screen.tell(at(2_000)), None);
+        // Closed, and an "open" from before arrives late.
+        assert!(screen.hear("N 3", at(2_100)));
+        assert!(!screen.hear("Y 2", at(2_200)));
+        assert!(!screen.hear("Y 3", at(2_200)));
+        assert_eq!(screen.tell(at(2_200)), Some(false));
+        for nonsense in ["", "Y", "Y ", "Y x", "y 9", "9", "Y -9"] {
+            assert!(!screen.hear(nonsense, at(2_300)), "{nonsense:?}");
+        }
+        assert!(screen.hear("Y 4", at(2_400)));
+        assert_eq!(screen.tell(at(2_400)), Some(true));
+    }
 }
 
 #[inline]
@@ -1845,12 +1923,19 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
                         }
                     }
                     Some(data) = rx.recv() => {
+                        let data = match data {
+                            ipc::Data::AppWindow(_) => {
+                                let now = std::time::Instant::now();
+                                let Some(open) = HELP_SCREEN.lock().unwrap().tell(now) else {
+                                    continue;
+                                };
+                                ipc::Data::AppWindow(open)
+                            }
+                            data => data,
+                        };
                         allow_err!(c.send(&data).await);
                     }
                     _ = timer.tick() => {
-                        if APP_WINDOW_OPEN.load(std::sync::atomic::Ordering::SeqCst) {
-                            c.send(&ipc::Data::AppWindow(true)).await.ok();
-                        }
                         c.send(&ipc::Data::OnlineStatus(None)).await.ok();
                         c.send(&ipc::Data::Options(None)).await.ok();
                         c.send(&ipc::Data::Config(("id".to_owned(), None))).await.ok();

@@ -712,6 +712,10 @@ impl Drop for CheckTestNatType {
 }
 
 pub fn test_nat_type() {
+    #[cfg(all(test, not(target_os = "ios")))]
+    if crate::rendezvous_mediator::tests::contact("nat") {
+        return;
+    }
     test_ipv6_sync();
     use std::sync::atomic::{AtomicBool, Ordering};
     std::thread::spawn(move || {

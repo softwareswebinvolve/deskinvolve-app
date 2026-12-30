@@ -2616,6 +2616,7 @@ mod test {
             sender,
             printer: false,
             came_back: false,
+            by_permanent_password: false,
         });
         let new = hbb_common::brand::generate_permanent_password();
         let during = (

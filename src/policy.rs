@@ -29,19 +29,49 @@ pub const NOBODY_ACCEPTED: &str = "Nobody at the other computer accepted.";
 /// How long the question for the camera, a terminal or a tunnel stays open.
 pub const ACCEPT_LIMIT: Duration = Duration::from_secs(60);
 
-/// How long the window counts as open after it last said so. It says so every second, so this
-/// covers a busy computer; and a program that was quit or killed is noticed without its help.
-const OPEN_LEASE: Duration = Duration::from_secs(10);
+/// How long "Get help" counts as open after its screen last said so. It says so every second, so
+/// this covers a busy computer; and a program that was quit, killed or hangs is noticed without its
+/// help, with its sessions over within ten seconds.
+const OPEN_LEASE: Duration = Duration::from_secs(8);
+/// How long "Get help" stays closed after a session: clicks and keys of the caller may still be on
+/// their way.
+const QUIET_AFTER_SESSION: Duration = Duration::from_secs(5);
 
 lazy_static::lazy_static! {
     /// When the Support window last said that it is open. In memory only: after a restart of the
     /// service or the computer it counts as closed.
     static ref LAST_OPEN: Mutex<Option<Instant>> = Default::default();
+    /// When the last session on this computer ended.
+    static ref LAST_SESSION_END: Mutex<Option<Instant>> = Default::default();
 }
 
-/// The Support window says every second whether it is open.
+/// The "Get help" screen says every second whether it is open. During a session and shortly after
+/// it cannot open: a caller must not be able to open the door for the next one. Decided under the
+/// lock that also lets callers in, so no session can start in between.
+#[cfg(not(target_os = "ios"))]
 pub fn app_window(open: bool) {
-    *LAST_OPEN.lock().unwrap() = open.then(Instant::now);
+    let conns = crate::server::AUTHED_CONNS.lock().unwrap();
+    app_window_at(open, !conns.is_empty(), Instant::now());
+}
+
+fn app_window_at(open: bool, in_session: bool, now: Instant) {
+    let quiet = LAST_SESSION_END.lock().unwrap().map_or(true, |end| {
+        now.saturating_duration_since(end) >= QUIET_AFTER_SESSION
+    });
+    // One that is open stays open during its own session.
+    let may_open = window_is_open(now) || (!in_session && quiet);
+    *LAST_OPEN.lock().unwrap() = (open && may_open).then_some(now);
+}
+
+/// Called under the lock of `AUTHED_CONNS` when the last session has gone from it.
+pub fn last_session_ended() {
+    *LAST_SESSION_END.lock().unwrap() = Some(Instant::now());
+}
+
+/// Whether the person here is on "Get help". Without it only the permanent password lets anyone
+/// in: no question is shown and the one-time password does not work.
+pub fn help_is_open() -> bool {
+    window_is_open(Instant::now())
 }
 
 fn window_is_open(now: Instant) -> bool {
@@ -426,6 +456,52 @@ pub mod tests {
     pub static PERMANENT_ACCESS_WORKS_HERE: AtomicBool = AtomicBool::new(true);
     pub static INSTALLED: AtomicBool = AtomicBool::new(false);
 
+    /// Opens "Get help" whatever happened in the test before.
+    pub fn open_help() {
+        *LAST_SESSION_END.lock().unwrap() = None;
+        *LAST_OPEN.lock().unwrap() = Some(Instant::now());
+    }
+
+    #[test]
+    fn rule_4_get_help_cannot_open_during_a_session_or_shortly_after() {
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let closed = || {
+            *LAST_OPEN.lock().unwrap() = None;
+            *LAST_SESSION_END.lock().unwrap() = None;
+        };
+        closed();
+        app_window_at(true, true, at(0));
+        assert!(!window_is_open(at(0)), "during a session");
+        *LAST_SESSION_END.lock().unwrap() = Some(at(1_000));
+        for ms in [1_000, 3_000, 5_999] {
+            app_window_at(true, false, at(ms));
+            assert!(!window_is_open(at(ms)), "{ms} ms");
+        }
+        app_window_at(true, false, at(6_000));
+        assert!(window_is_open(at(6_000)));
+        // Open before the session: it stays open during it and after it.
+        for s in 7..30 {
+            app_window_at(true, s < 20, at(s * 1_000));
+            assert!(window_is_open(at(s * 1_000)));
+            if s == 20 {
+                *LAST_SESSION_END.lock().unwrap() = Some(at(20_000));
+            }
+        }
+        // Closed during a session, or silent for too long: it does not come back.
+        app_window_at(false, true, at(30_000));
+        app_window_at(true, true, at(30_001));
+        assert!(!window_is_open(at(30_001)));
+        closed();
+        app_window_at(true, false, at(40_000));
+        app_window_at(true, true, at(48_000));
+        assert!(!window_is_open(at(48_000)));
+        closed();
+    }
+
     #[test]
     fn only_the_service_knows_about_its_permanent_access() {
         let find = |works_here, installed| PermanentAccessIn::find(works_here, || installed);
@@ -451,13 +527,16 @@ pub mod tests {
 
     #[test]
     fn waking_up_gives_the_window_its_time_again() {
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let start = Instant::now();
         let at = |s| start + Duration::from_secs(s);
         app_window(false);
         *LAST_OPEN.lock().unwrap() = Some(start);
         fresh_time_after_sleep(at(1), at(3600));
-        assert!(window_is_open(at(3609)));
-        assert!(!window_is_open(at(3611)), "it has to speak again");
+        assert!(window_is_open(at(3607)));
+        assert!(!window_is_open(at(3608)), "it has to speak again");
         // Checked every second as usual: no extra time.
         *LAST_OPEN.lock().unwrap() = Some(start);
         for s in 1..12 {
@@ -616,6 +695,7 @@ pub mod tests {
         // Started, but no window yet.
         app_window(false);
         assert!(!reachable());
+        *LAST_SESSION_END.lock().unwrap() = None;
         app_window(true);
         assert!(reachable());
         // Closed by the person.
@@ -624,8 +704,8 @@ pub mod tests {
         // Quit or killed: nothing is said any more.
         app_window(true);
         let now = Instant::now();
-        assert!(reachable_at(now + Duration::from_secs(8)));
-        assert!(!reachable_at(now + Duration::from_secs(11)));
+        assert!(reachable_at(now + Duration::from_secs(7)));
+        assert!(!reachable_at(now + Duration::from_secs(8)));
         app_window(false);
         if IS_SUPPORT {
             assert!(Config::set_permanent_password(

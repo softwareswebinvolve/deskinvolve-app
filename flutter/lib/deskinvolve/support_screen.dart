@@ -12,6 +12,7 @@ import 'package:window_manager/window_manager.dart';
 
 import 'app.dart';
 import 'look.dart';
+import 'open_lease.dart';
 import 'support_view.dart';
 
 /// Connects [SupportHomeView] to the core.
@@ -24,6 +25,9 @@ class SupportScreen extends StatefulWidget {
 
 class _SupportScreenState extends State<SupportScreen> with WindowListener {
   late final Timer _timer;
+  final _lease = OpenLease(
+    (said) => bind.mainSetCommon(key: 'app-window-open', value: said),
+  );
   var _help = Help.idle;
   var _reach = Reach.starting;
   var _permanent = Permanent.checking;
@@ -38,12 +42,14 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
     windowManager.addListener(this);
     watchHoldUps();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) => _read());
-    _sayOpen(true);
+    _lease.open();
     _read();
   }
 
   @override
   void dispose() {
+    // First, as in [onWindowClose].
+    _lease.close();
     windowManager.removeListener(this);
     _timer.cancel();
     super.dispose();
@@ -55,7 +61,7 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
   @override
   void onWindowClose() {
     // First, so that nothing that goes wrong below leaves the door open.
-    _sayOpen(false);
+    _lease.close();
     _cancelHelp();
     closeDialogs(context);
   }
@@ -64,11 +70,8 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
   @override
   void onWindowFocus() async {
     // A late event of a window that has just been closed does not open it again.
-    if (await windowManager.isVisible()) _sayOpen(true);
+    if (await windowManager.isVisible() && mounted) _lease.open();
   }
-
-  void _sayOpen(bool open) =>
-      bind.mainSetCommon(key: 'app-window-open', value: open ? 'Y' : 'N');
 
   Future<void> _cancelHelp() async {
     await bind.mainSetCommon(key: 'help-request-cancel', value: '');
