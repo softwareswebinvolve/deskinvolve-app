@@ -2090,12 +2090,12 @@ mod role_tests {
         sync::atomic::Ordering,
         time::{Duration, Instant},
     };
-    type TestSession = super::Session<crate::flutter::FlutterHandler>;
+    use crate::flutter::FlutterHandler;
 
     /// With an ID that is refused only after the role was asked for, so nothing leaves this
     /// computer.
-    fn session(conn_type: ConnType) -> TestSession {
-        let session = TestSession::default();
+    fn session(conn_type: ConnType) -> Session<FlutterHandler> {
+        let session = Session::<FlutterHandler>::default();
         session.lc.write().unwrap().initialize(
             "abcdef".to_owned(),
             conn_type,
@@ -2110,7 +2110,7 @@ mod role_tests {
     }
 
     /// How often it went on to connect.
-    async fn connects(session: &TestSession, round: u32) -> usize {
+    async fn connects(session: &Session<FlutterHandler>, round: u32) -> usize {
         let before = STARTED.load(Ordering::SeqCst);
         let session = session.clone();
         tokio::task::spawn_blocking(move || io_loop(session, round))
