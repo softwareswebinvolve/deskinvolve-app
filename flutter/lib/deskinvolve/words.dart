@@ -634,6 +634,8 @@ class Words {
   String get leaveFullScreen =>
       _('Leave full screen', 'पूरी स्क्रीन से बाहर आएं');
   String get watchOnly => _('Watch only', 'सिर्फ़ देखें');
+  String get muteSound => _('Mute sound', 'आवाज़ बंद करें');
+  String get swapKeys => _('Swap Ctrl and Cmd', 'Ctrl और Cmd बदलें');
   String get ctrlAltDel => _('Ctrl+Alt+Del', 'Ctrl+Alt+Del');
   String get askAdmin =>
       _('Ask for administrator rights', 'एडमिन की अनुमति मांगें');

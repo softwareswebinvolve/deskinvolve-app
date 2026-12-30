@@ -125,14 +125,98 @@ const _iconSize = 18.0;
 const _iconButton = 36.0;
 const _panelWidth = 250.0;
 
-/// A press with an unsteady mouse is still a press: dragging starts a little later than usual.
-class _BarDrag extends HorizontalDragGestureRecognizer {
+/// A press with an unsteady mouse is still a press: the bar moves only after [_slop] to a side.
+/// Its own recognizer, because Flutter's drag takes a mouse after one pixel. It also never gets a
+/// trackpad's two-finger swipe, so that does not move the bar.
+class _BarDrag extends OneSequenceGestureRecognizer {
+  _BarDrag()
+      : super(allowedButtonsFilter: (buttons) => buttons == kPrimaryButton);
+
+  static const _slop = 6.0;
+
+  VoidCallback? onStart;
+
+  /// How far to the side since the last time; the first time, since the button went down.
+  ValueChanged<double>? onUpdate;
+  VoidCallback? onEnd;
+
+  int? _pointer;
+  var _from = 0.0;
+  var _last = 0.0;
+  var _moving = false;
+
   @override
-  bool hasSufficientGlobalDistanceToAccept(
-    PointerDeviceKind pointerDeviceKind,
-    double? deviceTouchSlop,
-  ) =>
-      globalDistanceMoved.abs() > 6;
+  void addAllowedPointer(PointerDownEvent event) {
+    if (_pointer != null) return;
+    super.addAllowedPointer(event);
+    _pointer = event.pointer;
+    _from = _last = event.position.dx;
+  }
+
+  @override
+  void handleEvent(PointerEvent event) {
+    if (event is PointerMoveEvent) {
+      final at = event.position.dx;
+      if (!_moving && (at - _from).abs() > _slop) {
+        _moving = true;
+        // Takes the press away from the button under the pointer.
+        resolve(GestureDisposition.accepted);
+        onStart?.call();
+      }
+      if (_moving) {
+        onUpdate?.call(at - _last);
+        _last = at;
+      }
+    } else if (!_moving &&
+        (event is PointerUpEvent || event is PointerCancelEvent)) {
+      resolve(GestureDisposition.rejected);
+    }
+    stopTrackingIfPointerNoLongerDown(event);
+  }
+
+  @override
+  void rejectGesture(int pointer) => stopTrackingPointer(pointer);
+
+  @override
+  void didStopTrackingLastPointer(int pointer) {
+    _pointer = null;
+    if (!_moving) return;
+    _moving = false;
+    onEnd?.call();
+  }
+
+  @override
+  String get debugDescription => 'bar drag';
+}
+
+/// A list centred under [below], and inside the window.
+class _Under extends SingleChildLayoutDelegate {
+  const _Under(this.below, {required this.width, required this.fitted});
+
+  final Offset below;
+  final double width;
+
+  /// As wide as its content, up to [width].
+  final bool fitted;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) =>
+      BoxConstraints(
+        minWidth: fitted ? 0 : width,
+        maxWidth: width,
+        maxHeight: max(80, constraints.maxHeight - below.dy - 8),
+      );
+
+  @override
+  Offset getPositionForChild(Size size, Size childSize) => Offset(
+        (below.dx - childSize.width / 2)
+            .clamp(0.0, size.width - childSize.width),
+        below.dy,
+      );
+
+  @override
+  bool shouldRelayout(_Under old) =>
+      below != old.below || width != old.width || fitted != old.fitted;
 }
 
 /// An entry that is null is not shown.
@@ -144,6 +228,7 @@ class SessionBarView extends StatefulWidget {
     required this.memory,
     required this.onEnd,
     this.startShrunk = false,
+    this.tabOnly = false,
     this.place = 0.5,
     this.onPlaced,
     this.screens,
@@ -158,6 +243,9 @@ class SessionBarView extends StatefulWidget {
   final ValueListenable<PeerStatus> status;
   final SessionBarMemory memory;
   final bool startShrunk;
+
+  /// Only the tab with End, whatever the bar was: relative mouse mode.
+  final bool tabOnly;
 
   /// Where it was left the last time, and told after each drag.
   final double place;
@@ -223,10 +311,11 @@ class _SessionBarViewState extends State<SessionBarView> {
 
   /// An open bar stays open while it is in use. A tab opens only when it is pressed.
   bool get _shrinks =>
+      widget.tabOnly ||
       widget.memory.shrunk.value &&
-      (_tab ||
-          widget.memory.now ||
-          !(_panel != null || _hover || _dragging || _scope.hasFocus));
+          (_tab ||
+              widget.memory.now ||
+              !(_panel != null || _hover || _dragging || _scope.hasFocus));
 
   double get _place => widget.memory.place ?? widget.place;
 
@@ -326,7 +415,9 @@ class _SessionBarViewState extends State<SessionBarView> {
   Widget build(BuildContext context) {
     final words = Words.of(context);
     // Chosen: whatever is open closes with it.
-    if (widget.memory.now && widget.memory.shrunk.value) _panel = null;
+    if (widget.tabOnly || widget.memory.now && widget.memory.shrunk.value) {
+      _panel = null;
+    }
     _tab = _shrinks;
     return Padding(
       padding: const EdgeInsets.fromLTRB(8, 6, 8, 0),
@@ -377,15 +468,12 @@ class _SessionBarViewState extends State<SessionBarView> {
           _BarDrag: GestureRecognizerFactoryWithHandlers<_BarDrag>(
             _BarDrag.new,
             (drag) => drag
-              // From where the button went down, so the bar stays under the pointer.
-              ..dragStartBehavior = DragStartBehavior.down
-              ..onStart = (_) {
+              ..onStart = () {
                 _close();
                 setState(() => _dragging = true);
               }
-              ..onUpdate = ((update) => _drag(update.delta.dx))
-              ..onEnd = ((_) => _dragEnd())
-              ..onCancel = _dragEnd,
+              ..onUpdate = _drag
+              ..onEnd = _dragEnd,
           ),
         },
         child: card,
@@ -436,9 +524,10 @@ class _SessionBarViewState extends State<SessionBarView> {
               status.state == PeerState.good ? Look.green : Look.amberText;
           final block = Padding(
             padding: const EdgeInsets.symmetric(horizontal: 6),
-            // Centred, so the name stays put when the word under it changes.
+            // From the left, so the name stays put when the word under it changes.
             child: Column(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   widget.name,
@@ -700,19 +789,18 @@ class _SessionBarViewState extends State<SessionBarView> {
       _Panel.more => widget.more == null ? null : _moreRows(words),
     };
     if (content == null) return const [];
-    // With the padding and border of the card.
+    // With the padding and border of the card. The screens take only what they need.
     final width = min(_panelWidth + 12, area.width);
     return [
-      Positioned(
-        left: (_below.dx - width / 2).clamp(0.0, area.width - width),
-        top: _below.dy,
-        width: width,
-        child: TapRegion(
-          groupId: this,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: max(80, area.height - _below.dy - 8),
-            ),
+      Positioned.fill(
+        child: CustomSingleChildLayout(
+          delegate: _Under(
+            _below,
+            width: width,
+            fitted: _panel == _Panel.screens,
+          ),
+          child: TapRegion(
+            groupId: this,
             child: _card(
               key: const Key('session-panel'),
               child: SingleChildScrollView(child: content),

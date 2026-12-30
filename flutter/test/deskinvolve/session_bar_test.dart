@@ -3,7 +3,10 @@ import 'dart:typed_data';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common.dart' as app
+    show OverlayDialogManager, isMacOS;
 import 'package:flutter_hbb/common/shared_state.dart';
+import 'package:flutter_hbb/common/widgets/overlay.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart'
     show ToolbarState;
@@ -14,6 +17,7 @@ import 'package:flutter_hbb/deskinvolve/session_bar_view.dart';
 import 'package:flutter_hbb/deskinvolve/words.dart';
 import 'package:flutter_hbb/generated_bridge.dart' show RustdeskImpl;
 import 'package:flutter_hbb/models/chat_model.dart';
+import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/shortcut_model.dart';
@@ -84,6 +88,30 @@ class _Core extends Fake implements RustdeskImpl {
 
   @override
   String mainGetLocalOption({required String key, dynamic hint}) => '';
+  @override
+  bool sessionGetToggleOptionSync({
+    required UuidValue sessionId,
+    required String arg,
+    dynamic hint,
+  }) =>
+      toggles.contains(arg);
+  @override
+  String? sessionGetReverseMouseWheelSync({
+    required UuidValue sessionId,
+    dynamic hint,
+  }) =>
+      '';
+  @override
+  String mainGetUserDefaultOption({required String key, dynamic hint}) => '';
+  @override
+  bool mainCurrentIsWayland({dynamic hint}) => false;
+  @override
+  Future<void> sessionReconnect({
+    required UuidValue sessionId,
+    required bool forceRelay,
+    dynamic hint,
+  }) async =>
+      calls.add('reconnect');
   @override
   String mainGetPeerOptionSync({
     required String id,
@@ -208,6 +236,34 @@ class _Model extends Fake with ChangeNotifier implements FfiModel {
   void changed() => notifyListeners();
 }
 
+class _Input extends Fake implements InputModel {
+  @override
+  final relativeMouseMode = false.obs;
+  @override
+  bool get isRelativeMouseModeSupported => false;
+  @override
+  bool setRelativeMouseMode(bool enabled) {
+    relativeMouseMode.value = enabled;
+    return true;
+  }
+}
+
+/// With the app's own model of the other computer, for what that model does itself.
+class _Reconnecting extends Fake implements FFI {
+  @override
+  var closed = false;
+  @override
+  var id = _id;
+  @override
+  final sessionId = UuidValue(Uuid.NAMESPACE_URL);
+  @override
+  late final FfiModel ffiModel = FfiModel(WeakReference(this));
+  @override
+  final inputModel = _Input();
+  @override
+  void forgetPicture() {}
+}
+
 class _Canvas extends Fake implements CanvasModel {
   @override
   updateViewStyle({refreshMousePos = true, notify = true}) async {}
@@ -243,6 +299,8 @@ class _Session extends Fake implements FFI {
   final _Canvas canvasModel = _Canvas();
   @override
   final _Chat chatModel = _Chat();
+  @override
+  final _Input inputModel = _Input();
 
   void peer({
     String platform = kPeerPlatformWindows,
@@ -316,6 +374,8 @@ class _Bar extends StatelessWidget {
       more: () => [
         choice('fullscreen', words.fullScreen),
         choice('watch-only', words.watchOnly, chosen: true),
+        choice('mute', words.muteSound, chosen: false),
+        choice('swap-keys', words.swapKeys, chosen: false),
         choice('ctrl-alt-del', words.ctrlAltDel),
         choice('elevate', words.askAdmin),
         choice('paste', words.pasteTyping),
@@ -772,6 +832,68 @@ void main() {
     expect(tester.getRect(_byKey('session-bar')).left, 8);
   });
 
+  barTest('the name block stands at the left, whatever the word',
+      (tester) async {
+    final status = ValueNotifier(const PeerStatus(PeerState.good));
+    await bar(tester, status: status);
+    for (final state in PeerState.values) {
+      status.value = PeerStatus(state);
+      await tester.pump();
+      final card = tester.getRect(_byKey('session-bar'));
+      expect(tester.getRect(_byKey('peer-name')).left - card.left,
+          lessThanOrEqualTo(13));
+    }
+  });
+
+  barTest('the list of screens is as wide as its content', (tester) async {
+    await bar(tester);
+    await tester.tap(_byKey('bar-screens'));
+    await tester.pump();
+    final panel = tester.getRect(_byKey('session-panel'));
+    final first = tester.getRect(_byKey('screen-0'));
+    final last = tester.getRect(_byKey('screen-1'));
+    expect(panel.width, closeTo(last.right - first.left + 12, 1));
+    await tester.tap(_byKey('bar-more'));
+    await tester.pump();
+    expect(tester.getSize(_byKey('session-panel')).width, 262);
+  });
+
+  barTest('a two-finger swipe over the bar does not move it', (tester) async {
+    final saved = <double>[];
+    await bar(tester, onPlaced: saved.add);
+    final start = tester.getRect(_byKey('session-bar'));
+    for (final on in ['bar-files', 'peer-name', 'bar-end']) {
+      final at = tester.getCenter(_byKey(on));
+      final pad = await tester.createGesture(kind: PointerDeviceKind.trackpad);
+      await pad.panZoomStart(at);
+      for (var i = 1; i <= 10; i++) {
+        await pad.panZoomUpdate(at, pan: Offset(20.0 * i, 0));
+        await tester.pump();
+      }
+      await pad.panZoomEnd();
+      await tester.pump();
+    }
+    expect(tester.getRect(_byKey('session-bar')), start);
+    expect(saved, isEmpty);
+    expect(calls, isEmpty);
+  });
+
+  barTest('End: a 4 px wobble presses it, 8 px moves the bar', (tester) async {
+    final saved = <double>[];
+    await bar(tester, onPlaced: saved.add);
+    final start = tester.getRect(_byKey('session-bar'));
+    for (final by in [4.0, -4.0]) {
+      await drag(tester, _byKey('bar-end'), by);
+    }
+    expect(calls, ['end', 'end']);
+    expect(tester.getRect(_byKey('session-bar')), start);
+    await drag(tester, _byKey('bar-end'), 8);
+    expect(calls, ['end', 'end']);
+    expect(
+        tester.getRect(_byKey('session-bar')).left, closeTo(start.left + 8, 1));
+    expect(saved, hasLength(1));
+  });
+
   // Pictures, when DESKINVOLVE_SHOTS names a folder.
   for (final hindi in [false, true]) {
     final language = hindi ? 'hi' : 'en';
@@ -817,7 +939,7 @@ void main() {
         await picture('6-picture$at',
             width: width, height: 320, taps: ['bar-picture']);
         await picture('7-more$at',
-            width: width, height: 420, taps: ['bar-more']);
+            width: width, height: 500, taps: ['bar-more']);
         await picture('8-restart$at',
             width: width, height: 320, taps: ['bar-more', 'restart']);
       }
@@ -866,6 +988,8 @@ void main() {
         for (final key in [
           'fullscreen',
           'watch-only',
+          'mute',
+          'swap-keys',
           'ctrl-alt-del',
           'elevate',
           'paste',
@@ -879,68 +1003,74 @@ void main() {
       return shown;
     }
 
-    const all = [
-      'fullscreen',
-      'watch-only',
-      'ctrl-alt-del',
-      'paste',
-      'refresh',
-      'restart',
-    ];
+    /// The app offers the swap between a Mac and any other computer, whichever this is.
+    List<String> swap([String theirs = kPeerPlatformWindows]) =>
+        app.isMacOS != (theirs == kPeerPlatformMacOS) ? ['swap-keys'] : [];
+
+    List<String> all([String theirs = kPeerPlatformWindows]) => [
+          'fullscreen',
+          'watch-only',
+          'mute',
+          ...swap(theirs),
+          'ctrl-alt-del',
+          'paste',
+          'refresh',
+          'restart',
+        ];
 
     barTest('what More offers, by platform and permission', (tester) async {
+      const start = ['fullscreen', 'watch-only', 'mute'];
       await open(tester);
-      expect(await more(tester), all);
+      expect(await more(tester), all());
 
       session.peer(sas: false);
       await open(tester);
+      expect(await more(tester),
+          [...start, ...swap(), 'elevate', 'paste', 'refresh', 'restart']);
+
+      session.peer(platform: kPeerPlatformMacOS, sas: false);
+      await open(tester);
       expect(await more(tester), [
-        'fullscreen',
-        'watch-only',
-        'elevate',
+        ...start,
+        ...swap(kPeerPlatformMacOS),
         'paste',
         'refresh',
         'restart'
       ]);
 
-      session.peer(platform: kPeerPlatformMacOS, sas: false);
-      await open(tester);
-      expect(await more(tester),
-          ['fullscreen', 'watch-only', 'paste', 'refresh', 'restart']);
-
       session.peer(platform: kPeerPlatformLinux, sas: false);
       await open(tester);
-      expect(await more(tester), all);
+      expect(await more(tester), all(kPeerPlatformLinux));
 
       session.peer(platform: kPeerPlatformAndroid, sas: false);
       await open(tester);
-      expect(await more(tester), ['fullscreen', 'watch-only', 'refresh']);
+      expect(await more(tester),
+          [...start, ...swap(kPeerPlatformAndroid), 'refresh']);
 
       session.peer();
       session.ffiModel.permissions['restart'] = false;
       await open(tester);
       expect(await more(tester),
-          ['fullscreen', 'watch-only', 'ctrl-alt-del', 'paste', 'refresh']);
+          [...start, ...swap(), 'ctrl-alt-del', 'paste', 'refresh']);
 
       session.ffiModel.permissions
         ..clear()
         ..['keyboard'] = false;
       session.peer(sas: false);
       await open(tester);
-      expect(await more(tester), ['fullscreen', 'refresh', 'restart']);
+      expect(await more(tester), ['fullscreen', 'mute', 'refresh', 'restart']);
 
       session.ffiModel.permissions.clear();
       session.ffiModel.viewOnly = true;
       session.peer();
       await open(tester);
-      expect(await more(tester),
-          ['fullscreen', 'watch-only', 'refresh', 'restart']);
+      expect(await more(tester), [...start, 'refresh', 'restart']);
 
       session.ffiModel.viewOnly = false;
       core.builtIn[kOptionHideToolbarSendClipboardKeystrokes] = 'Y';
       await open(tester);
       expect(await more(tester),
-          ['fullscreen', 'watch-only', 'ctrl-alt-del', 'refresh', 'restart']);
+          [...start, ...swap(), 'ctrl-alt-del', 'refresh', 'restart']);
     });
 
     barTest('a permission taken back in the middle goes at once',
@@ -1040,18 +1170,27 @@ void main() {
       stateGlobal.fullscreen.value = false;
     });
 
-    barTest('the other computer gets every press beside the bar',
+    barTest('the other computer gets all the mouse does beside the bar',
         (tester) async {
-      var presses = 0;
+      final got = <String>[];
       await show(
         tester,
         Stack(
           fit: StackFit.expand,
           children: [
             // In place of the other computer's picture.
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () => presses++,
+            MouseRegion(
+              onHover: (_) => got.add('hover'),
+              child: Listener(
+                behavior: HitTestBehavior.opaque,
+                onPointerDown: (event) => got
+                    .add(event.buttons == kSecondaryButton ? 'right' : 'down'),
+                onPointerMove: (_) => got.add('move'),
+                onPointerUp: (_) => got.add('up'),
+                onPointerSignal: (event) {
+                  if (event is PointerScrollEvent) got.add('wheel');
+                },
+              ),
             ),
             SessionBar(
               id: _id,
@@ -1066,18 +1205,177 @@ void main() {
       );
       await tester.pump();
       expect(_byKey('session-bar'), findsOneWidget);
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: const Offset(5, 650));
+      addTearDown(mouse.removePointer);
+      final wheel = TestPointer(9, PointerDeviceKind.mouse);
       for (final place in [
         const Offset(30, 600),
         const Offset(640, 350),
         const Offset(20, 20),
         const Offset(1260, 20),
       ]) {
-        await tester.tapAt(place);
+        got.clear();
+        await mouse.moveTo(place);
+        await tester.tapAt(place, kind: PointerDeviceKind.mouse);
+        await tester.tapAt(place,
+            kind: PointerDeviceKind.mouse, buttons: kSecondaryButton);
+        await tester.sendEventToBinding(wheel.hover(place));
+        await tester.sendEventToBinding(wheel.scroll(const Offset(0, 40)));
+        final held =
+            await tester.startGesture(place, kind: PointerDeviceKind.mouse);
+        await held.moveBy(const Offset(40, 30));
+        await held.up();
+        await tester.pump();
+        expect(
+          got.toSet(),
+          {'hover', 'down', 'right', 'up', 'wheel', 'move'},
+          reason: '$place',
+        );
       }
-      expect(presses, 4);
+
+      // With a list open, a press outside closes it and still arrives.
       await tester.tap(_byKey('bar-more'));
       await tester.pump();
-      expect(presses, 4);
+      got.clear();
+      await tester.tapAt(const Offset(100, 600));
+      await tester.pump();
+      expect(_byKey('session-panel'), findsNothing);
+      expect(got, containsAll(['down', 'up']));
+    });
+
+    barTest('relative mouse mode leaves the tab, and End', (tester) async {
+      final tabs = DesktopTabController(tabType: DesktopTabType.remoteScreen);
+      Get.put<DesktopTabController>(tabs);
+      addTearDown(() => Get.delete<DesktopTabController>());
+      final closed = <String>[];
+      tabs.onRemoved = (_, key) => closed.add(key);
+      tabs.state.update((state) => state!.tabs
+          .add(TabInfo(key: _id, label: _id, page: const SizedBox())));
+      await open(tester);
+      await tester.tap(_byKey('bar-more'));
+      await tester.pump();
+      session.inputModel.relativeMouseMode.value = true;
+      await tester.pump();
+      expect(_byKey('session-tab'), findsOneWidget);
+      expect(_byKey('session-panel'), findsNothing);
+      expect(_byKey('bar-end').hitTestable(), findsOneWidget);
+
+      session.inputModel.relativeMouseMode.value = false;
+      await tester.pump();
+      expect(_byKey('session-bar'), findsOneWidget);
+      expect(_byKey('session-panel'), findsNothing);
+
+      session.inputModel.relativeMouseMode.value = true;
+      await tester.pump();
+      await tester.tap(_byKey('bar-end'));
+      await tester.pump(const Duration(seconds: 1));
+      expect(closed, [_id]);
+    });
+
+    barTest('"Connecting…" has its own Cancel, which ends the session',
+        (tester) async {
+      final tabs = DesktopTabController(tabType: DesktopTabType.remoteScreen);
+      Get.put<DesktopTabController>(tabs);
+      addTearDown(() => Get.delete<DesktopTabController>());
+      final closed = <String>[];
+      tabs.onRemoved = (_, key) => closed.add(key);
+      tabs.state.update((state) => state!.tabs
+          .add(TabInfo(key: _id, label: _id, page: const SizedBox())));
+      final lost = _Reconnecting();
+      final over = BlockableOverlayState();
+      final dialogs = app.OverlayDialogManager()..setOverlayState(over);
+      // As the remote page stacks them: dialogs cover the page and its bar.
+      await show(
+        tester,
+        BlockableOverlay(
+          state: over,
+          underlying: SessionBar(
+            id: _id,
+            ffi: session,
+            state: ToolbarState(),
+            memory: memory,
+            words: Words.english,
+          ),
+        ),
+        size: const Size(1280, 700),
+      );
+      await tester.pump();
+      lost.ffiModel.reconnect(dialogs, lost.sessionId, false);
+      await tester.pump(const Duration(seconds: 1));
+      expect(core.calls, ['reconnect']);
+      expect(_byKey('bar-end').hitTestable(), findsNothing);
+      await tester.tap(find.text('Cancel'));
+      await tester.pump(const Duration(seconds: 1));
+      expect(closed, [_id]);
+    });
+
+    barTest('"Mute sound": the app\'s option, where there is sound',
+        (tester) async {
+      await open(tester);
+      Future<void> tap(String key) async {
+        await tester.tap(_byKey(key));
+        await tester.pump();
+      }
+
+      await tap('bar-more');
+      expect(_byKey('mute-chosen'), findsNothing);
+      await tap('mute');
+      expect(core.calls, ['toggle disable-audio']);
+      await tap('bar-more');
+      expect(_byKey('mute-chosen'), findsOneWidget);
+      await tap('bar-more');
+
+      for (final block in <void Function()>[
+        () => session.ffiModel.permissions['audio'] = false,
+        () => core.builtIn[kOptionHideToolbarDisplaySettings] = 'Y',
+      ]) {
+        session.ffiModel.permissions.clear();
+        core.builtIn.clear();
+        block();
+        await open(tester);
+        await tap('bar-more');
+        expect(_byKey('mute'), findsNothing);
+        await tap('bar-more');
+      }
+    });
+
+    barTest('"Swap Ctrl and Cmd": only between a Mac and another computer',
+        (tester) async {
+      final other = app.isMacOS ? kPeerPlatformWindows : kPeerPlatformMacOS;
+      final same = app.isMacOS ? kPeerPlatformMacOS : kPeerPlatformWindows;
+      Future<void> tap(String key) async {
+        await tester.tap(_byKey(key));
+        await tester.pump();
+      }
+
+      session.peer(platform: other);
+      await open(tester);
+      await tap('bar-more');
+      expect(_byKey('swap-keys'), findsOneWidget);
+      expect(_byKey('swap-keys-chosen'), findsNothing);
+      await tap('swap-keys');
+      expect(core.calls, ['toggle allow_swap_key']);
+      await tap('bar-more');
+      expect(_byKey('swap-keys-chosen'), findsOneWidget);
+      await tap('bar-more');
+
+      for (final block in <void Function()>[
+        () => session.peer(platform: same),
+        () => session.ffiModel.viewOnly = true,
+        () => session.ffiModel.permissions['keyboard'] = false,
+        () => core.builtIn[kOptionHideToolbarKeyboardSettings] = 'Y',
+      ]) {
+        session.peer(platform: other);
+        session.ffiModel.viewOnly = false;
+        session.ffiModel.permissions.clear();
+        core.builtIn.clear();
+        block();
+        await open(tester);
+        await tap('bar-more');
+        expect(_byKey('swap-keys'), findsNothing);
+        await tap('bar-more');
+      }
     });
 
     barTest('End closes this session', (tester) async {

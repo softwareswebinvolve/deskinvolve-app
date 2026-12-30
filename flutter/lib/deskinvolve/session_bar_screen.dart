@@ -159,6 +159,8 @@ class _SessionBarState extends State<SessionBar> {
       status: _status,
       memory: widget.memory,
       startShrunk: widget.state.hide.value || widget.state.collapse.value,
+      // The mouse is the other computer's then, but End stays in sight.
+      tabOnly: ffi.inputModel.relativeMouseMode.value,
       place: _place ?? 0.5,
       onPlaced: (place) =>
           bind.setLocalFlutterOption(k: _placeOption, v: '$place'),
@@ -295,6 +297,46 @@ class _SessionBarState extends State<SessionBar> {
     );
   }
 
+  /// "Mute" of the display menu, where there is sound.
+  BarChoice? _mute(Words words) {
+    if (ffi.connType != ConnType.defaultConn ||
+        ffi.ffiModel.permissions['audio'] == false ||
+        bind.mainGetBuildinOption(key: kOptionHideToolbarDisplaySettings) ==
+            'Y') {
+      return null;
+    }
+    const option = 'disable-audio';
+    return BarChoice(
+      key: 'mute',
+      label: words.muteSound,
+      selected: bind.sessionGetToggleOptionSync(
+          sessionId: ffi.sessionId, arg: option),
+      onTap: () =>
+          bind.sessionToggleOption(sessionId: ffi.sessionId, value: option),
+    );
+  }
+
+  /// "Swap control-command key" of the keyboard menu: between a Mac and another computer.
+  BarChoice? _swap(Words words) {
+    if (ffi.connType != ConnType.defaultConn ||
+        bind.mainGetBuildinOption(key: kOptionHideToolbarKeyboardSettings) ==
+            'Y') {
+      return null;
+    }
+    final entry = toolbarKeyboardToggles(ffi)
+        .where((item) => item.actionId == kShortcutActionToggleSwapCtrlCmd)
+        .firstOrNull;
+    final onChanged = entry?.onChanged;
+    return entry == null || onChanged == null
+        ? null
+        : BarChoice(
+            key: 'swap-keys',
+            label: words.swapKeys,
+            selected: entry.value,
+            onTap: () => onChanged(!entry.value),
+          );
+  }
+
   List<BarChoice> _more(BuildContext context, Words words) {
     final menu = toolbarControls(context, id, ffi);
     final full = stateGlobal.fullscreen.value;
@@ -319,6 +361,8 @@ class _SessionBarState extends State<SessionBar> {
       ),
       if (_watch(words) case final watch?) watch,
       ...[
+        _mute(words),
+        _swap(words),
         of(kShortcutActionSendCtrlAltDel, 'ctrl-alt-del', words.ctrlAltDel),
         of('elevate', 'elevate', words.askAdmin),
         // Nothing can be typed while only watching.
