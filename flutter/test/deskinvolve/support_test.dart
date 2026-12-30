@@ -284,6 +284,35 @@ void main() {
     expect(find.text('Ready'), findsOneWidget, reason: 'there is one again');
   });
 
+  testWidgets('the old app is named instead of the ID, until it is gone',
+      (tester) async {
+    for (final hindi in [false, true]) {
+      final words = Words(hindi);
+      for (final (why, said) in [
+        (NoPassword.oldApp, words.oldApp(mac: Platform.isMacOS, here: true)),
+        (NoPassword.notChecked, words.cannotCheck),
+      ]) {
+        // Without permanent access the server is not reached meanwhile.
+        for (final reach in [Reach.ready, Reach.starting, Reach.noServer]) {
+          await show(
+            tester,
+            home(password: '', noPassword: why, reach: reach),
+            hindi: hindi,
+            size: supportSize,
+          );
+          expect(find.text(said), findsOneWidget);
+          for (final key in ['id', 'password', 'copy', 'get-help', 'reach']) {
+            expect(find.byKey(Key(key)), findsNothing, reason: key);
+          }
+          expect(find.byKey(const Key('permanent-allow')), findsOneWidget);
+        }
+        await show(tester, home(noPassword: why), hindi: hindi);
+        expect(find.byKey(const Key('blocked')), findsNothing);
+        expect(find.text('k7m2qp'), findsOneWidget);
+      }
+    }
+  });
+
   test('a missing password has a reason only when there is one', () {
     NoPassword why(int seconds, {int sessions = 0, bool gives = false}) =>
         noPasswordReason(
@@ -302,6 +331,22 @@ void main() {
     expect(why(60, gives: true), NoPassword.helping);
     expect(why(19), NoPassword.notYet);
     expect(why(20), NoPassword.slow);
+    for (final (answer, reason) in [
+      ('The old DeskInvolveSupport app is still running.', NoPassword.oldApp),
+      ('DeskInvolve cannot check this computer.', NoPassword.notChecked),
+      ('', NoPassword.notChecked),
+    ]) {
+      for (final seconds in [0, 60]) {
+        NoPassword beside(int sessions) => noPasswordReason(
+              sessions: sessions,
+              without: Duration(seconds: seconds),
+              givesHelp: true,
+              oldApp: answer,
+            );
+        expect(beside(0), reason, reason: answer);
+        expect(beside(1), NoPassword.connected);
+      }
+    }
   });
 
   testWidgets('no lecture, and no warning colour when all is well', (

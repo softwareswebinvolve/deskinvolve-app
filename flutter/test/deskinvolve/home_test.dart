@@ -65,6 +65,7 @@ void main() {
   var permanent = 'off';
   var abouts = 0;
   var ended = 0;
+  final told = <String>[];
   final sessions = 0.obs;
   String states() => said.map((s) => s[0]).toSet().join();
 
@@ -75,6 +76,7 @@ void main() {
         permanent: () async => permanent,
         sessions: sessions,
         onEndSessions: () => ended++,
+        onSay: told.add,
         onAbout: () => abouts++,
         onLanguage: (value) {
           hindi = value;
@@ -89,6 +91,7 @@ void main() {
     hindi = false;
     permanent = 'off';
     ended = 0;
+    told.clear();
     sessions.value = 0;
   });
 
@@ -167,14 +170,33 @@ void main() {
       expect(openSide.value, Side.getHelp);
       expect(ended + left.length, 0);
 
-      sessions.value = 1;
+      // It does not end: the screen stays, and says so once.
+      sessions.value = 2;
       await pressBack();
       await tester.tap(find.byKey(const Key('end-yes')));
-      // The end of the session while the question closes takes nothing else away.
-      await tester.pump();
+      await tester.pumpAndSettle();
+      sessions.value = 1;
+      await pressBack();
+      expect(question, findsNothing, reason: 'it is ending already');
+      expect(ended, 1);
+      expect(told, isEmpty);
+      await tester.pump(const Duration(seconds: 6));
+      expect(told, [Words(language).notEnded]);
+      expect(openSide.value, Side.getHelp);
+      expect(left, isEmpty);
+      expect(states(), 'Y');
+
+      ended = 0;
+      told.clear();
+      await pressBack();
+      await tester.tap(find.byKey(const Key('end-yes')));
+      await tester.pumpAndSettle();
+      expect(openSide.value, Side.getHelp, reason: 'still connected');
       sessions.value = 0;
       await tester.pumpAndSettle();
       expect(ended, 1);
+      await tester.pump(const Duration(seconds: 6));
+      expect(told, isEmpty);
       expect(left, [Side.getHelp]);
       expect(openSide.value, Side.choice);
       expect(said.last[0], 'N');

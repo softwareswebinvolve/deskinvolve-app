@@ -109,6 +109,10 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
       final none =
           reach == Reach.ready && sessions == 0 && _shownPassword.isEmpty;
       none ? _without.start() : (_without..stop()).reset();
+      // Without "Get help" the server may not be reached either, so this does not wait for it.
+      final oldApp = sessions == 0 && _shownPassword.isEmpty
+          ? await bind.mainGetCommon(key: 'old-app')
+          : 'no';
       final givesHelp =
           none && await bind.mainGetCommon(key: 'gives-help') == 'true';
       if (!mounted) return;
@@ -117,6 +121,7 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
           sessions: sessions,
           without: _without.elapsed,
           givesHelp: givesHelp,
+          oldApp: oldApp,
         );
         _help = Help.values.firstWhere(
           (h) => h.name == help,

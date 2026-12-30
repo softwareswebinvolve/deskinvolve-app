@@ -138,6 +138,12 @@ void main() {
       'off',
       ['known-note'],
     ),
+    '2-get-help-old-app': (
+      Side.getHelp,
+      (_) => getHelp(without: NoPassword.oldApp),
+      'on',
+      ['blocked', 'permanent-line'],
+    ),
     '2-get-help-no-internet': (
       Side.getHelp,
       (_) => getHelp(reach: Reach.noServer),
@@ -237,6 +243,7 @@ void main() {
               permanent: () async => permanent,
               sessions: 0.obs,
               onEndSessions: () {},
+              onSay: (_) {},
               onLanguage: (_) {},
               onAbout: () {},
             ),

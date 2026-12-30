@@ -25,6 +25,7 @@ class HomeSides extends StatefulWidget {
     required this.permanent,
     required this.sessions,
     required this.onEndSessions,
+    required this.onSay,
     required this.onLanguage,
     required this.onAbout,
     this.onBack,
@@ -42,6 +43,9 @@ class HomeSides extends StatefulWidget {
 
   /// Ends them all. Leaving "Get help" alone does not end one with the permanent password.
   final VoidCallback onEndSessions;
+
+  /// Shows a short sentence.
+  final ValueChanged<String> onSay;
   final ValueChanged<bool> onLanguage;
   final VoidCallback onAbout;
 
@@ -79,12 +83,41 @@ class _HomeSidesState extends State<HomeSides> {
   }
 
   Future<void> _back() async {
+    if (_ending) return;
     if (openSide.value == Side.getHelp && widget.sessions.value > 0) {
       if (!await _end() || !mounted) return;
       widget.onEndSessions();
+      _ending = true;
+      final ended = await _ended();
+      _ending = false;
+      if (!mounted) return;
+      // Going back would look as if nobody were connected any more.
+      if (!ended) return widget.onSay(widget.words().notEnded);
     }
     widget.onBack?.call(openSide.value);
     openSide.value = Side.choice;
+  }
+
+  var _ending = false;
+
+  /// Whether they are all gone within five seconds. The count is read every second.
+  Future<bool> _ended() async {
+    final result = Completer<bool>();
+    void end(bool ended) {
+      if (!result.isCompleted) result.complete(ended);
+    }
+
+    final late = Timer(const Duration(seconds: 5), () => end(false));
+    final left = widget.sessions.listen((count) {
+      if (count == 0) end(true);
+    });
+    if (widget.sessions.value == 0) end(true);
+    try {
+      return await result.future;
+    } finally {
+      late.cancel();
+      left.cancel();
+    }
   }
 
   /// Asks before "Back" sends somebody away. The question goes when they leave by themselves.

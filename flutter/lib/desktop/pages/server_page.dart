@@ -628,7 +628,8 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
           onTap: canModify
               ? () => enabled
                   ? onTap?.call(false) // Switching off is never held up.
-                  : checkClickTime(widget.client.id, () => onTap?.call(true))
+                  : checkClickTime(widget.client.id, () => onTap?.call(true),
+                      accept: true)
               : null,
           child: Column(
             mainAxisAlignment: MainAxisAlignment.spaceAround,
@@ -926,33 +927,11 @@ class _CmControlPanel extends StatelessWidget {
   }
 
   buildUnAuthorized(BuildContext context) {
-    final bool canElevate = bind.cmCanElevate();
     final model = Provider.of<ServerModel>(context);
-    final showElevation = canElevate &&
-        model.showElevation &&
-        client.type_() == ClientType.remote &&
-        bind.mainGetBuildinOption(
-                key: kOptionHideElevateButtonInAcceptWindow) !=
-            'Y';
     final showAccept = model.approveMode != 'password';
     return Column(
       mainAxisAlignment: MainAxisAlignment.end,
       children: [
-        Offstage(
-          offstage: !showElevation || !showAccept,
-          child: buildButton(context, color: Colors.green[700], onClick: () {
-            handleAccept(context);
-            handleElevate(context);
-          },
-              text: 'Accept and Elevate',
-              icon: Icon(
-                Icons.security_rounded,
-                color: Colors.white,
-                size: 14,
-              ),
-              textColor: Colors.white,
-              tooltip: 'accept_and_elevate_btn_tooltip'),
-        ),
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [

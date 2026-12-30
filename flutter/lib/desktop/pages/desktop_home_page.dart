@@ -48,6 +48,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           sessions: stateGlobal.videoConnCount,
           onEndSessions: () =>
               bind.mainSetCommon(key: 'end-sessions', value: ''),
+          onSay: showToast,
           onLanguage: chooseLanguage,
           onAbout: () => showAbout(context),
           // The settings belong to "Give help", so nobody who is let in finds them open.
