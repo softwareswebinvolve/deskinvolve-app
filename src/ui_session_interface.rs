@@ -2083,7 +2083,7 @@ mod role_tests {
     use super::*;
     use crate::client::MediaData;
     use crate::give_help::{
-        tests::{self as role, Server, DECODERS, STARTED},
+        tests::{self as role, Server, BROUGHT_BACK, DECODERS, STARTED},
         Giving,
     };
     use std::{
@@ -2162,7 +2162,10 @@ mod role_tests {
         crate::server::reset_role_lock();
         for round in 8..10 {
             for session in &sessions {
-                assert_eq!(connects(session, round).await, 1);
+                let late = BROUGHT_BACK.load(Ordering::SeqCst);
+                let connected = connects(session, round).await;
+                let late = BROUGHT_BACK.load(Ordering::SeqCst) - late;
+                assert_eq!(connected, 1, "the server did not answer in time: {late}");
             }
         }
         let run = tokio::spawn(tunnel(port));

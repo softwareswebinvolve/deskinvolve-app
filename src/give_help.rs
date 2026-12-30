@@ -400,7 +400,9 @@ pub mod tests {
         }
 
         async fn listens(self) -> Self {
-            for _ in 0..100 {
+            // Long, for a computer that is busy with other things.
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(20) {
                 if crate::ipc::connect(200, "").await.is_ok() {
                     return self;
                 }

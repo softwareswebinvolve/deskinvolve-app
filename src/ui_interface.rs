@@ -892,12 +892,49 @@ mod click_question_tests {
         assert_eq!(ipc::permanent_password_answer(), None);
     }
 
+    /// As the button does it, with a real server.
+    #[tokio::test(flavor = "multi_thread")]
+    #[cfg(feature = "flutter")]
+    async fn a_caller_cannot_turn_permanent_access_off_and_the_person_can() {
+        use crate::click_clock::{alone, clicked, forget_clicks};
+        use hbb_common::config::Config;
+        alone();
+        crate::trusted_devices::tests::initialize_config();
+        forget_clicks();
+        let password = hbb_common::brand::generate_permanent_password();
+        assert!(Config::set_permanent_password(&password));
+        let incoming = ipc::new_listener("").await.unwrap();
+        let server = tokio::spawn(ipc::start_with_listener("", incoming));
+        let press = || async {
+            tokio::task::spawn_blocking(|| {
+                crate::flutter_ffi::main_set_permanent_password_with_result("".to_owned())
+            })
+            .await
+            .unwrap()
+        };
+        clicked();
+        assert!(!press().await);
+        assert!(Config::has_local_permanent_password(), "still on");
+        forget_clicks();
+        assert!(press().await);
+        assert!(!Config::has_local_permanent_password());
+        server.abort();
+    }
+
     /// The first press on "Install", with the real thread that looks for a server.
     #[test]
     fn on_a_fresh_computer_the_first_press_counts_at_once() {
         crate::click_clock::alone();
         crate::click_clock::forget_clicks();
         use crate::other_servers::{tests::old_app_is, OldApp};
+        // The server of another test may have ended just now.
+        ask_click_time();
+        let start = std::time::Instant::now();
+        while !SERVER_SEEN.lock().unwrap().missing {
+            assert!(start.elapsed().as_secs() < 5, "no server listens");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        SERVER_SEEN.lock().unwrap().lost = None;
         for (is, counts) in [
             (OldApp::Runs, false),
             (OldApp::Unknown, false),
