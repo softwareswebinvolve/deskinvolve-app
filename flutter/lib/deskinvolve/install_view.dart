@@ -49,24 +49,51 @@ class InstallView extends StatefulWidget {
 class _InstallViewState extends State<InstallView> {
   var _options = false;
 
+  /// The boxes and the arrow of "Options" stand in one column, and their words in another.
+  static const _indent = 8.0;
+  static const _iconSize = 22.0;
+  static const _gap = 8.0;
+
+  Widget _line(
+    String key,
+    IconData icon,
+    String label,
+    VoidCallback? onPressed, {
+    Color color = Look.text,
+  }) =>
+      TextButton(
+        key: Key(key),
+        style: TextButton.styleFrom(
+          foregroundColor: color,
+          alignment: Alignment.centerLeft,
+          padding: const EdgeInsets.symmetric(horizontal: _indent, vertical: 9),
+          visualDensity: VisualDensity.standard,
+        ).copyWith(side: Look.theme.textButtonTheme.style!.side),
+        onPressed: onPressed,
+        child: Row(
+          children: [
+            Icon(icon, size: _iconSize, color: Look.blue),
+            const SizedBox(width: _gap),
+            Expanded(child: Text(label)),
+          ],
+        ),
+      );
+
   Widget _check(
     String key,
     String label,
     bool value,
     ValueChanged<bool> onChanged,
   ) =>
-      // Its own surface, or the card's white hides the highlight.
-      Material(
-        type: MaterialType.transparency,
-        child: CheckboxListTile(
-          key: Key(key),
-          value: value,
-          onChanged: widget.busy ? null : (v) => onChanged(v == true),
-          title: Text(label, style: Look.body),
-          controlAffinity: ListTileControlAffinity.leading,
-          contentPadding: EdgeInsets.zero,
-          dense: true,
-          activeColor: Look.blue,
+      MergeSemantics(
+        child: Semantics(
+          checked: value,
+          child: _line(
+            key,
+            value ? Icons.check_box : Icons.check_box_outline_blank,
+            label,
+            widget.busy ? null : () => onChanged(!value),
+          ),
         ),
       );
 
@@ -128,19 +155,30 @@ class _InstallViewState extends State<InstallView> {
           widget.desktopShortcut,
           widget.onDesktopShortcut,
         ),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: TextButton.icon(
-            key: const Key('options'),
-            onPressed: () => setState(() => _options = !_options),
-            icon: Icon(_options ? Icons.expand_less : Icons.expand_more),
-            label: Text(words.options),
-          ),
+        _line(
+          'options',
+          _options ? Icons.expand_less : Icons.expand_more,
+          words.options,
+          () => setState(() => _options = !_options),
         ),
         if (_options) ...[
-          Text(words.folder, style: Look.small),
-          SelectableText(widget.folder, style: Look.body),
-          if (widget.folderWarning != null) widget.folderWarning!,
+          // Fixed on purpose, so it is only told.
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              _indent + _iconSize + _gap,
+              4,
+              _indent,
+              4,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(words.folder, style: Look.small),
+                Text(widget.folder, key: const Key('folder'), style: Look.body),
+                if (widget.folderWarning != null) widget.folderWarning!,
+              ],
+            ),
+          ),
           _check(
             'start-menu',
             words.startMenuShortcut,

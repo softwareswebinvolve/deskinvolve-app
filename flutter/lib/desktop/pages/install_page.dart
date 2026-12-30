@@ -169,6 +169,8 @@ class _InstallPageBodyState extends State<_InstallPageBody>
       if (startmenu.value) args += ' startmenu';
       if (desktopicon.value) args += ' desktopicon';
       if (printer.value) args += ' printer';
+      // Today `install_me` returns at once, shows its own box on failure and ends the program.
+      // "Try again" appears only once this call ends with an error instead.
       try {
         await bind.installInstallMe(options: args, path: installPath);
       } catch (e) {

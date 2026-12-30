@@ -65,8 +65,10 @@ void main() {
     expect(byKey('start-menu'), findsNothing);
     expect(find.textContaining('Program Files'), findsNothing);
     expect(
-      tester.widget<CheckboxListTile>(byKey('desktop-shortcut')).value,
-      isTrue,
+      find.descendant(
+          of: byKey('desktop-shortcut'),
+          matching: find.byIcon(Icons.check_box)),
+      findsOneWidget,
     );
     await tap(tester, 'install');
     await tap(tester, 'run-once');
@@ -89,6 +91,33 @@ void main() {
     expect(calls, ['startmenu false']);
     await tap(tester, 'options');
     expect(byKey('start-menu'), findsNothing);
+  });
+
+  testWidgets('boxes, arrow and words stand in line', (tester) async {
+    for (final hindi in [false, true]) {
+      await tester.pumpWidget(const SizedBox());
+      await page(tester, view(), hindi: hindi);
+      final words = Words(hindi);
+      await tap(tester, 'options');
+      final rows = {
+        'desktop-shortcut': words.desktopShortcut,
+        'options': words.options,
+        'start-menu': words.startMenuShortcut,
+      };
+      final icons = <double>{};
+      final texts = <double>{tester.getRect(find.text(words.folder)).left};
+      for (final entry in rows.entries) {
+        final icon = tester.getRect(
+            find.descendant(of: byKey(entry.key), matching: find.byType(Icon)));
+        final text = tester.getRect(find.text(entry.value));
+        icons.add(icon.left);
+        texts.add(text.left);
+        expect(text.left - icon.right, 8, reason: entry.key);
+      }
+      expect(icons, hasLength(1));
+      expect(texts, hasLength(1));
+      expect(find.byType(SelectableText), findsNothing);
+    }
   });
 
   testWidgets('installing: the same card with a progress line', (tester) async {
