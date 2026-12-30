@@ -4112,7 +4112,8 @@ BOOL is_set_by_instance(wfClipboard *clipboard)
 	IDataObject *data_obj = NULL;
 	BOOL is_current;
 
-	if (!clipboard)
+	/* Without a window nothing here is ours. A clipboard without an owner has none either. */
+	if (!clipboard || !clipboard->hwnd)
 		return FALSE;
 	if (GetClipboardOwner() == clipboard->hwnd)
 		return TRUE;
@@ -4220,6 +4221,9 @@ BOOL wf_cliprdr_uninit(wfClipboard *clipboard, CliprdrClientContext *cliprdr)
 {
 	if (!clipboard || !cliprdr)
 		return FALSE;
+	/* The thread cannot wait for its own end. */
+	if (clipboard->thread && GetThreadId(clipboard->thread) == GetCurrentThreadId())
+		return FALSE;
 
 	clipboard->copied = FALSE;
 	cliprdr->Custom = NULL;
@@ -4266,17 +4270,21 @@ BOOL wf_cliprdr_uninit(wfClipboard *clipboard, CliprdrClientContext *cliprdr)
 
 	if (clipboard->formatDataRespEvent)
 		CloseHandle(clipboard->formatDataRespEvent);
+	clipboard->formatDataRespEvent = NULL;
 
 	if (clipboard->data_obj_mutex)
 		CloseHandle(clipboard->data_obj_mutex);
+	clipboard->data_obj_mutex = NULL;
 
 	if (clipboard->req_fevent)
 		CloseHandle(clipboard->req_fevent);
+	clipboard->req_fevent = NULL;
 
 	clear_file_array(clipboard);
 	wf_cliprdr_forget_served_file_lists(clipboard);
 	clear_format_map(clipboard);
 	free(clipboard->format_mappings);
+	clipboard->format_mappings = NULL;
 	return TRUE;
 }
 
