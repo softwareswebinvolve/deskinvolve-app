@@ -138,7 +138,9 @@ void main() {
 
     for (final language in [false, true]) {
       hindi = language;
+      permanent = 'on';
       await show(tester, home(), size: const Size(400, 500));
+      await tester.pump();
       await tester.tap(find.byKey(const Key('getHelp')));
       await tester.pump();
       sessions.value = 1;
@@ -199,6 +201,7 @@ void main() {
       expect(openSide.value, Side.getHelp, reason: 'still connected');
       expect(said.last[0], 'N', reason: 'the door is closed before they go');
       expect(find.byKey(const Key('ending')), findsOneWidget);
+      expect(find.byType(PermanentLine), findsOneWidget);
       expect(find.text('ID and password'), findsNothing);
       sessions.value = 0;
       await tester.pumpAndSettle();
