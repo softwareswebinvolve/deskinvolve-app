@@ -26,6 +26,9 @@ const MAX_MARKS: usize = 4;
 
 /// Shown to a caller who wanted something that needs an answer here.
 pub const NOBODY_ACCEPTED: &str = "Nobody at the other computer accepted.";
+/// Shown to a caller while the other computer itself is connected to one.
+pub const NOT_NOW: &str =
+    "The other computer cannot be reached right now. Please try again in a few seconds.";
 /// How long the question for the camera, a terminal or a tunnel stays open.
 pub const ACCEPT_LIMIT: Duration = Duration::from_secs(60);
 
@@ -44,6 +47,8 @@ struct Lease {
     /// When the Support window last said that it is open. `None` after it said that it is not.
     said: Option<Instant>,
     asked: Option<Instant>,
+    /// It got new time without saying anything. Only once, until it speaks again.
+    renewed: bool,
 }
 
 impl Lease {
@@ -56,8 +61,9 @@ impl Lease {
         };
         if let Some(before) = self.asked.replace(now) {
             let held_up = now.saturating_duration_since(before) > OPEN_LEASE / 2;
-            if held_up && open_at(self.said, before) {
+            if held_up && !self.renewed && open_at(self.said, before) {
                 self.said = Some(now);
+                self.renewed = true;
             }
         }
         open_at(self.said, now)
@@ -89,6 +95,7 @@ fn app_window_at(open: bool, in_session: bool, now: Instant) {
     // One that is open stays open during its own session.
     let may_open = lease.is_open(now) || (!in_session && quiet);
     lease.said = (open && may_open).then_some(now);
+    lease.renewed = false;
 }
 
 /// A connection to this server, perhaps from a window with "Get help". When it ends, the window was
@@ -502,7 +509,7 @@ pub mod tests {
         *LAST_SESSION_END.lock().unwrap() = None;
         *LEASE.lock().unwrap() = Lease {
             said: Some(Instant::now()),
-            asked: None,
+            ..Default::default()
         };
     }
 
@@ -635,6 +642,7 @@ pub mod tests {
             *LEASE.lock().unwrap() = Lease {
                 said: Some(at(s)),
                 asked: Some(at(s)),
+                renewed: false,
             }
         };
         let silent = |from, to| (from..to).for_each(|s| assert!(window_is_open(at(s)), "{s}"));
@@ -655,8 +663,18 @@ pub mod tests {
         open_since(0);
         silent(1, 8);
         assert!(!window_is_open(at(8)));
-        // Closed before the sleep, by the person or by silence: stays closed.
         assert!(!window_is_open(at(3600)));
+        // A busy computer asks only every five seconds: a silent window still closes.
+        open_since(0);
+        assert!(window_is_open(at(5)) && window_is_open(at(10)));
+        assert!(!window_is_open(at(15)));
+        // It spoke again, so the next sleep counts as before.
+        open_since(0);
+        assert!(window_is_open(at(3600)));
+        app_window_at(true, false, at(3601));
+        assert!(window_is_open(at(7200)));
+        assert!(!window_is_open(at(7208)));
+        // Closed before the sleep, by the person or by silence: stays closed.
         open_since(0);
         app_window_at(false, false, at(1));
         assert!(!window_is_open(at(3600)));

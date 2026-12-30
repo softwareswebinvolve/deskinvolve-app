@@ -733,9 +733,12 @@ pub fn test_nat_type() {
             return;
         }
 
+        fn may() -> bool {
+            config::is_outgoing_only() || crate::policy::reachable()
+        }
         test_nat_while(
-            || config::is_outgoing_only() || crate::policy::reachable(),
-            || match test_nat_type_() {
+            may,
+            || match test_nat_type_(may) {
                 Ok(true) => true,
                 Err(err) => {
                     log::error!("test nat: {}", err);
@@ -794,7 +797,7 @@ mod nat_test_tests {
 }
 
 #[tokio::main(flavor = "current_thread")]
-async fn test_nat_type_() -> ResultType<bool> {
+async fn test_nat_type_(may: fn() -> bool) -> ResultType<bool> {
     log::info!("Testing nat ...");
     let start = std::time::Instant::now();
     let server1 = Config::get_rendezvous_server();
@@ -810,6 +813,10 @@ async fn test_nat_type_() -> ResultType<bool> {
     let mut local_addr = None;
     for i in 0..2 {
         let server = if i == 0 { &*server1 } else { &*server2 };
+        // "Get help" can close while the first answer is on its way.
+        if !may() {
+            return Ok(false);
+        }
         let mut socket =
             socket_client::connect_tcp_local(server, local_addr, CONNECT_TIMEOUT).await?;
         if i == 0 {

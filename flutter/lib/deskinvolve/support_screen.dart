@@ -50,8 +50,8 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
   @override
   void dispose() {
     if (onMainWindowHidden == _lease.hidden) onMainWindowHidden = null;
-    // First, as in [onWindowClose], and for good.
-    _lease.closing();
+    // First, as in [onWindowClose].
+    _lease.dispose();
     windowManager.removeListener(this);
     _timer.cancel();
     super.dispose();
