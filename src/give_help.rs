@@ -586,7 +586,7 @@ pub mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn not_beside_the_old_app_and_the_button_hears_why() {
-        use crate::other_servers::OldApp;
+        use crate::other_servers::{tests::old_app_is, OldApp};
         let _alone = crate::click_clock::ONE_AT_A_TIME
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -594,22 +594,20 @@ pub mod tests {
         crate::server::reset_role_lock();
         let server = Server::real().await;
         let ask = || async { tokio::task::spawn_blocking(why_not).await.unwrap() };
-        let old_app = |is| *crate::other_servers::tests::OLD_APP_IS.lock().unwrap() = is;
         for is in [OldApp::Runs, OldApp::Unknown] {
-            old_app(Some(is));
+            old_app_is(is);
             let why = is.refusal().unwrap();
             assert_eq!(begin().await.err().unwrap().to_string(), why);
             assert_eq!(ask().await, why);
             assert!(refused(why) && !crate::server::gives_help());
         }
-        old_app(Some(OldApp::Gone));
+        old_app_is(OldApp::Gone);
         assert_eq!(ask().await, "");
         // The question itself keeps nothing: a connection that follows, or none.
         let giving = begin().await.unwrap();
         assert!(giving.holds() && gives());
         drop(giving);
         assert!(!gives());
-        old_app(None);
         drop(server);
     }
 }

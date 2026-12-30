@@ -161,4 +161,12 @@ void main() {
     expect(page, contains('bool allowRemoteCMModification() => false;'));
     expect(page, isNot(contains('kOptionAllowRemoteCmModification')));
   });
+
+  test('switches and Accept also ask for the old app, and nothing accepts more',
+      () {
+    final page = File('lib/desktop/pages/server_page.dart').readAsStringSync();
+    expect(page, isNot(contains('Accept and Elevate')));
+    final icon = page.substring(page.indexOf('? () => enabled'));
+    expect(icon.substring(0, icon.indexOf(': null')), contains('accept: true'));
+  });
 }

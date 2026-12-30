@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
 
 import 'home.dart' show PermanentLine;
@@ -23,17 +25,31 @@ enum NoPassword {
 
   /// It takes longer than it ever should.
   slow,
+
+  /// The old app for getting help runs, so "Get help" does not open (`src/policy.rs`).
+  oldApp,
+
+  /// Whether it runs cannot be found out.
+  notChecked,
 }
 
 /// After a session, or after giving help, the core gives no password for five seconds and a little
 /// more (`QUIET` in `src/role_lock.rs`, `QUIET_AFTER_SESSION` in `src/policy.rs`). Before that time
 /// is over there is nothing to say.
+///
+/// [oldApp] is the core's answer to `old-app`.
 NoPassword noPasswordReason({
   required int sessions,
   required Duration without,
   required bool givesHelp,
+  String oldApp = 'no',
 }) {
   if (sessions > 0) return NoPassword.connected;
+  if (oldApp != 'no') {
+    return oldApp.contains('DeskInvolveSupport')
+        ? NoPassword.oldApp
+        : NoPassword.notChecked;
+  }
   if (without < const Duration(seconds: 8)) return NoPassword.notYet;
   if (givesHelp) return NoPassword.helping;
   return without < const Duration(seconds: 20)
@@ -148,6 +164,15 @@ class _SupportHomeViewState extends State<SupportHomeView> {
   bool get _connected =>
       _password.isEmpty && widget.noPassword == NoPassword.connected;
 
+  /// Why nobody can get in, instead of the ID and the password. Goes by itself.
+  String? _blocked(Words words) => !_real || _password.isNotEmpty
+      ? null
+      : switch (widget.noPassword) {
+          NoPassword.oldApp => words.oldApp(mac: Platform.isMacOS, here: true),
+          NoPassword.notChecked => words.cannotCheck,
+          _ => null,
+        };
+
   /// Never without a password, unless it is hidden from somebody who is connected.
   bool get _ready =>
       widget.reach == Reach.ready &&
@@ -157,6 +182,7 @@ class _SupportHomeViewState extends State<SupportHomeView> {
   @override
   Widget build(BuildContext context) {
     final words = Words.of(context);
+    final blocked = _blocked(words);
     // The way to help must be in view on small screens too.
     final small = MediaQuery.sizeOf(context).height < 540;
     final gap = small ? 8.0 : 14.0;
@@ -173,10 +199,19 @@ class _SupportHomeViewState extends State<SupportHomeView> {
                 _macFirst(words),
                 SizedBox(height: gap),
               ],
-              _known(words, small),
+              if (blocked != null)
+                Sheet(
+                  child: Text(
+                    blocked,
+                    key: const Key('blocked'),
+                    style: Look.body.copyWith(color: Look.heading),
+                  ),
+                )
+              else
+                _known(words, small),
               SizedBox(height: gap),
               // It cannot work yet, and one thing at a time is enough.
-              if (widget.reach != Reach.needsPermission) ...[
+              if (widget.reach != Reach.needsPermission && blocked == null) ...[
                 _webinvolve(words, small),
                 SizedBox(height: gap / 2),
               ],

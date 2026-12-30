@@ -105,17 +105,50 @@ fn app_window_at(open: bool, in_session: bool, now: Instant) {
 #[derive(Default)]
 pub struct WindowConnection {
     open: bool,
+    /// When the old Support app was looked for and not found.
+    without_old_app: Option<Instant>,
 }
 
 #[cfg(not(target_os = "ios"))]
 impl WindowConnection {
     pub fn said(&mut self, open: bool) {
+        let open = open && !self.beside_old_app(Instant::now());
         // Held until the end, so that the end of an old window cannot overtake this.
         let mut windows = OPEN_WINDOWS.lock().unwrap();
         *windows = *windows + open as usize - self.open as usize;
         self.open = open;
         app_window(open);
     }
+
+    /// "Get help" does not open beside the old Support app: Accept would be refused, and the person
+    /// should learn that before somebody waits. It opens by itself once the old app is gone,
+    /// because the window says every second that it is open. The screen says why (`old-app`).
+    ///
+    /// Known limit: an old app that is started during a session does not end that session.
+    fn beside_old_app(&mut self, now: Instant) -> bool {
+        if !crate::server::AUTHED_CONNS.lock().unwrap().is_empty() {
+            return false;
+        }
+        let known = |at: Instant| now.saturating_duration_since(at) < LOOK_FOR_OLD_APP;
+        if self.without_old_app.map_or(false, known) {
+            return false;
+        }
+        let runs = old_app_runs();
+        self.without_old_app = (!runs).then_some(now);
+        runs
+    }
+}
+
+/// How often it is looked for while "Get help" is open. A login looks as well.
+#[cfg(not(target_os = "ios"))]
+const LOOK_FOR_OLD_APP: Duration = Duration::from_secs(3);
+
+/// Also when that cannot be found out.
+fn old_app_runs() -> bool {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    return crate::other_servers::old_app().refusal().is_some();
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    false
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -141,6 +174,12 @@ pub fn last_session_ended() {
 /// in: no question is shown and the one-time password does not work.
 pub fn help_is_open() -> bool {
     window_is_open(Instant::now())
+}
+
+/// Whether somebody may come in by a question or the one-time password at this moment. Looks for the
+/// old Support app, so only for a login.
+pub fn help_takes_callers() -> bool {
+    help_is_open() && !old_app_runs()
 }
 
 fn window_is_open(now: Instant) -> bool {
@@ -532,6 +571,38 @@ pub mod tests {
     }
 
     /// With the real server side, as after Quit of the window beside an installed service.
+    #[test]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn get_help_opens_by_itself_once_the_old_app_is_gone() {
+        use crate::other_servers::{tests::old_app_is, OldApp};
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *LEASE.lock().unwrap() = Default::default();
+        *LAST_SESSION_END.lock().unwrap() = None;
+        let mut window = WindowConnection::default();
+        for is in [OldApp::Runs, OldApp::Unknown] {
+            old_app_is(is);
+            window.said(true);
+            assert!(!help_is_open() && !help_takes_callers(), "{is:?}");
+        }
+        old_app_is(OldApp::Gone);
+        window.said(true);
+        assert!(help_is_open() && help_takes_callers());
+        // It starts while nobody is connected. A login sees it at once, the window soon.
+        old_app_is(OldApp::Runs);
+        assert!(!help_takes_callers());
+        window.said(true);
+        assert!(help_is_open(), "not looked for every second");
+        let now = Instant::now();
+        assert!(!window.beside_old_app(now + LOOK_FOR_OLD_APP / 2));
+        assert!(window.beside_old_app(now + LOOK_FOR_OLD_APP));
+        window.said(true);
+        assert!(!help_is_open());
+        old_app_is(OldApp::Gone);
+        drop(window);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     async fn rule_2_a_window_that_was_quit_is_closed_at_once() {

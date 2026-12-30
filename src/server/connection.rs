@@ -1615,7 +1615,10 @@ impl Connection<'_> {
             }
         }
         video_service::notify_video_frame_fetched_by_conn_id(id, None);
-        if let Err(err) = conn.try_port_forward_loop(&mut rx_from_cm).await {
+        if let Err(err) = conn
+            .try_port_forward_loop(&mut rx_from_cm, &mut rx_from_authed)
+            .await
+        {
             conn.on_close(&err.to_string(), false).await;
             raii::AuthedConnID::check_remove_session(conn.inner.id(), conn.session_key());
         }
@@ -1728,6 +1731,7 @@ impl Connection<'_> {
     async fn try_port_forward_loop(
         &mut self,
         rx_from_cm: &mut mpsc::UnboundedReceiver<Data>,
+        rx_from_authed: &mut mpsc::UnboundedReceiver<Data>,
     ) -> ResultType<()> {
         let mut last_recv_time = Instant::now();
         if let Some(mut forward) = self.port_forward_socket.take() {
@@ -1752,6 +1756,14 @@ impl Connection<'_> {
                                 log::error!("Connection manager error: {e}");
                                 bail!("{e}");
                             }
+                            _ => {}
+                        }
+                    }
+                    // The person here ended access (`end_sessions`, `end_help_sessions`).
+                    Some(data) = rx_from_authed.recv() => {
+                        match data {
+                            ipc::Data::CmErr(e) => bail!("{e}"),
+                            ipc::Data::Close => bail!("Closed for another connection"),
                             _ => {}
                         }
                     }
@@ -3053,7 +3065,8 @@ impl Connection<'_> {
     fn validate_password(&mut self, allow_permanent_password: bool) -> bool {
         if password::temporary_enabled() && crate::policy::help_is_open() {
             let password = password::temporary_password();
-            if self.validate_password_plain(&password) {
+            // Not beside the old Support app either, which is only looked for with the right one.
+            if self.validate_password_plain(&password) && crate::policy::help_takes_callers() {
                 self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::TemporaryPassword);
                 raii::AuthedConnID::update_or_insert_session(
                     self.session_key(),
@@ -3525,7 +3538,7 @@ impl Connection<'_> {
             }
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            if !crate::policy::help_is_open() {
+            if !crate::policy::help_takes_callers() {
                 return self.log_in_while_help_is_closed().await;
             }
             if !self.get_help().await {
@@ -8286,6 +8299,104 @@ mod test {
                 _ => {}
             }
         }
+    }
+
+    /// A tunnel for one connection only runs in a loop of its own.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_tunnel_without_channels_ends_with_the_others() {
+        use crate::policy::{app_window, tests::open_help};
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::trusted_devices::tests::initialize_config();
+        Config::set_option("2fa".into(), "".into());
+        assert!(Config::set_permanent_password(""));
+        let server = crate::server::new_for_test();
+        let window = Window::default();
+        window.shown.store(true, Ordering::SeqCst);
+        let listener = window.open().await;
+        // What the tunnel leads to. It stays open.
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = target.local_addr().unwrap().port() as i32;
+        let ends: [(i32, fn()); 2] = [(9311, end_sessions), (9312, || end_help_sessions(true))];
+        for (id, end) in ends {
+            open_help();
+            let caller = {
+                let server = server.clone();
+                tokio::spawn(async move {
+                    let tunnel = |lr: &mut LoginRequest| {
+                        lr.set_port_forward(PortForward {
+                            host: "127.0.0.1".to_owned(),
+                            port,
+                            multiplex: false,
+                            ..Default::default()
+                        })
+                    };
+                    call_for(tunnel, &server, id, id as u64, "").await
+                })
+            };
+            until("the question is there", || {
+                window.rows.lock().unwrap().contains_key(&id)
+            })
+            .await;
+            window.rows.lock().unwrap()[&id].send(Data::Authorize).unwrap();
+            let (_caller, error) = caller.await.unwrap();
+            assert_eq!(error, "");
+            let (_target, _) = target.accept().await.unwrap();
+            until("the tunnel runs", || is_in(id)).await;
+            // It has left the ordinary loop.
+            sleep(0.3).await;
+            assert!(is_in(id));
+            end();
+            let start = Instant::now();
+            until("the tunnel ends", || !is_in(id)).await;
+            assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+        }
+        app_window(false);
+        until("all are gone", || AUTHED_CONNS.lock().unwrap().is_empty()).await;
+        listener.abort();
+    }
+
+    /// "Get help" is still open, for the few seconds until its window looks again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn beside_the_old_app_only_the_permanent_password_works() {
+        use crate::other_servers::{tests::old_app_is, OldApp};
+        use crate::policy::{app_window, tests::open_help};
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::trusted_devices::tests::initialize_config();
+        Config::set_option("2fa".into(), "".into());
+        let permanent = hbb_common::brand::generate_permanent_password();
+        assert!(Config::set_permanent_password(&permanent));
+        let server = crate::server::new_for_test();
+        let window = Window::default();
+        window.shown.store(true, Ordering::SeqCst);
+        let listener = window.open().await;
+        open_help();
+        let one_time = password::temporary_password();
+        old_app_is(OldApp::Runs);
+        let (_guest, error) = call(&server, 9321, 21, &one_time).await;
+        assert_eq!(error, crate::client::LOGIN_MSG_PASSWORD_WRONG);
+        let (_asks, error) = call(&server, 9322, 22, "").await;
+        assert_eq!(error, crate::client::LOGIN_MSG_PASSWORD_EMPTY);
+        assert!(!window.rows.lock().unwrap().contains_key(&9322), "no question");
+        assert!(!is_in(9321) && !is_in(9322));
+        let (_owner, error) = call(&server, 9323, 23, &permanent).await;
+        assert_eq!(error, "");
+        assert!(is_in(9323));
+        old_app_is(OldApp::Gone);
+        end_sessions();
+        until("all are gone", || AUTHED_CONNS.lock().unwrap().is_empty()).await;
+        open_help();
+        let one_time = password::temporary_password();
+        let (_guest, error) = call(&server, 9324, 24, &one_time).await;
+        assert_eq!(error, "", "and as before without it");
+        end_sessions();
+        until("all are gone", || AUTHED_CONNS.lock().unwrap().is_empty()).await;
+        app_window(false);
+        listener.abort();
+        assert!(Config::set_permanent_password(""));
     }
 
     #[tokio::test(flavor = "multi_thread")]

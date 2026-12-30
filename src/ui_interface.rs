@@ -763,6 +763,12 @@ const AFTER_CALLER: i64 = 5_000;
 /// ask as well, and tell the person to press again. Waits, so never on the window's own thread.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn person_pressed(what: &str) -> bool {
+    // Clicks of somebody who came in through the old app are in no clock of ours. Looked for before
+    // and after the question, because it can end or start meanwhile.
+    if let Some(why) = crate::other_servers::old_app().refusal() {
+        log::warn!("Refused: {what}. {why}");
+        return false;
+    }
     let number = ask_click_time();
     let answer = (0..150).find_map(|_| {
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -772,7 +778,6 @@ pub fn person_pressed(what: &str) -> bool {
         log::warn!("Refused, a caller may have pressed it: {what}");
         return false;
     }
-    // Clicks of somebody who came in through the old app are in no clock of ours.
     if let Some(why) = crate::other_servers::old_app().refusal() {
         log::warn!("Refused: {what}. {why}");
         return false;
@@ -880,16 +885,15 @@ mod click_question_tests {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         crate::click_clock::forget_clicks();
-        use crate::other_servers::{tests::OLD_APP_IS, OldApp};
+        use crate::other_servers::{tests::old_app_is, OldApp};
         for (is, counts) in [
             (OldApp::Runs, false),
             (OldApp::Unknown, false),
             (OldApp::Gone, true),
         ] {
-            *OLD_APP_IS.lock().unwrap() = Some(is);
+            old_app_is(is);
             assert_eq!(person_pressed("test"), counts, "{is:?}");
         }
-        *OLD_APP_IS.lock().unwrap() = None;
         let start = std::time::Instant::now();
         assert!(person_pressed("test"));
         assert!(start.elapsed().as_millis() < 2_000, "{:?}", start.elapsed());

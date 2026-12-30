@@ -77,11 +77,15 @@ Future<bool> acceptedHere(
   int connection, {
   Future<bool> Function(int connection) clicked = clickedHere,
 }) async {
-  _oldApp = 'no';
-  if (!await clicked(connection)) return false;
-  _oldApp = await bind.mainGetCommon(key: 'old-app');
-  return _oldApp == 'no';
+  _restartNeeded = false;
+  if (await _askOldApp() != 'no') return false;
+  return await clicked(connection) && await _askOldApp() == 'no';
 }
+
+/// Before and after the question who clicked, because the old app can end or start meanwhile. The
+/// core says yes for five more seconds after it was last seen.
+Future<String> _askOldApp() async =>
+    _oldApp = await bind.mainGetCommon(key: 'old-app');
 
 /// The core's answer at the latest [acceptedHere].
 var _oldApp = 'no';
@@ -109,13 +113,16 @@ String? oldAppProblem(Words words, String answer) =>
 
 /// The same for a button in the main window. Says so when the press did not count.
 Future<bool> pressedHere() async {
-  // As long as in the core (`AFTER_CALLER`), also after a session has ended.
-  if (!await _madeHere(const Duration(seconds: 5), null)) {
-    showToast(pressRefused(currentWords()));
-    return false;
+  var answer = await _askOldApp();
+  if (answer == 'no') {
+    // As long as in the core (`AFTER_CALLER`), also after a session has ended.
+    if (!await _madeHere(const Duration(seconds: 5), null)) {
+      showToast(pressRefused(currentWords()));
+      return false;
+    }
+    answer = await _askOldApp();
   }
-  final oldApp =
-      oldAppProblem(currentWords(), await bind.mainGetCommon(key: 'old-app'));
+  final oldApp = oldAppProblem(currentWords(), answer);
   if (oldApp == null) return true;
   // Long enough to read and to follow.
   showToast(oldApp, timeout: const Duration(seconds: 12));

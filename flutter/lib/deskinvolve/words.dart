@@ -67,6 +67,10 @@ class Words {
       );
   String get endYes => _('End and go back', 'बंद करके वापस जाएं');
   String get endNo => _('Stay connected', 'जुड़े रहने दें');
+  String get notEnded => _(
+        'The session is still open. Press Disconnect, or close DeskInvolve.',
+        'कनेक्शन अभी बंद नहीं हुआ है। “डिस्कनेक्ट करें” दबाइए, या DeskInvolve बंद कर दीजिए।',
+      );
 
   /// What the Copy button puts on the clipboard.
   String copyText(String id, String password) =>
@@ -392,15 +396,30 @@ class Words {
 
   /// Version 1.0.0 had a second app for getting help. Closing its window is enough only while it is
   /// not installed; the names of its menu are those the person sees there.
-  String oldApp({required bool mac}) => mac
-      ? _(
-          'The old DeskInvolveSupport app is still running. Quit it. If its icon is at the top of the screen, click that and choose “Stop service”. Then try again.',
-          'पुराना DeskInvolveSupport ऐप अब भी चल रहा है। उसे Quit कीजिए। अगर उसका आइकन स्क्रीन के ऊपर दिखे, तो उस पर क्लिक करके “सेवा रोकें” (Stop service) चुनिए। फिर दोबारा कोशिश कीजिए।',
-        )
-      : _(
-          'The old DeskInvolveSupport app is still running. Close it. If it is installed, uninstall it in Windows Settings, under Apps. Then try again.',
-          'पुराना DeskInvolveSupport ऐप अब भी चल रहा है। उसे बंद कीजिए। अगर वह इंस्टॉल है, तो Windows की सेटिंग्स में “ऐप्स” (Apps) से उसे अनइंस्टॉल कीजिए। फिर दोबारा कोशिश कीजिए।',
-        );
+  /// [here] on "Get help", which goes on by itself.
+  String oldApp({required bool mac, bool here = false}) {
+    final quit = mac
+        ? _(
+            'The old DeskInvolveSupport app is still running. Quit it. If its icon is at the top of the screen, click that and choose “Stop service”.',
+            'पुराना DeskInvolveSupport ऐप अब भी चल रहा है। उसे Quit कीजिए। अगर उसका आइकन स्क्रीन के ऊपर दिखे, तो उस पर क्लिक करके “सेवा रोकें” (Stop service) चुनिए।',
+          )
+        : _(
+            'The old DeskInvolveSupport app is still running. Close it. If it is installed, uninstall it in Windows Settings, under Apps.',
+            'पुराना DeskInvolveSupport ऐप अब भी चल रहा है। उसे बंद कीजिए। अगर वह इंस्टॉल है, तो Windows की सेटिंग्स में “ऐप्स” (Apps) से उसे अनइंस्टॉल कीजिए।',
+          );
+    final then = here
+        ? _(
+            'Your ID and password then show here a few seconds later.',
+            'इसके कुछ सेकंड बाद आपकी ID और पासवर्ड यहीं दिख जाएंगे।',
+          )
+        : _('Then try again.', 'फिर दोबारा कोशिश कीजिए।');
+    return '$quit $then';
+  }
+
+  String get cannotCheck => _(
+        "DeskInvolve can't check this computer right now. Restart it, then try again.",
+        'DeskInvolve अभी इस कंप्यूटर की जांच नहीं कर पा रहा है। कंप्यूटर रीस्टार्ट करके फिर कोशिश कीजिए।',
+      );
 
   /// Upstream's messages about a connection, in plain words. Null: show it as it is.
   String? session(String text, {bool? mac}) {
@@ -430,12 +449,7 @@ class Words {
         'इस कंप्यूटर पर DeskInvolve दो बार खुला है। दूसरी विंडो बंद कीजिए, फिर “जुड़ें” दबाइए।',
       );
     }
-    if (has('cannot check this computer right now')) {
-      return _(
-        "DeskInvolve can't check this computer right now. Restart it, then try again.",
-        'DeskInvolve अभी इस कंप्यूटर की जांच नहीं कर पा रहा है। कंप्यूटर रीस्टार्ट करके फिर कोशिश कीजिए।',
-      );
-    }
+    if (has('cannot check this computer right now')) return cannotCheck;
     if (has('old DeskInvolveSupport app'))
       return oldApp(mac: mac ?? Platform.isMacOS);
     if (has('DeskInvolve on this computer stopped')) {

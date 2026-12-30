@@ -3,23 +3,48 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter_hbb/common.dart' show isTest;
 import 'package:flutter_hbb/deskinvolve/app.dart';
 import 'package:flutter_hbb/deskinvolve/window.dart';
 import 'package:flutter_hbb/deskinvolve/connection_view.dart';
 import 'package:flutter_hbb/deskinvolve/look.dart';
 import 'package:flutter_hbb/deskinvolve/words.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
+import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/models/server_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'screens.dart';
 
 class _Core extends Fake implements RustdeskImpl {
   var oldApp = 'no';
+  final accepted = <int>[];
+
+  @override
+  String translate({
+    required String name,
+    required String locale,
+    dynamic hint,
+  }) =>
+      name;
 
   @override
   Future<String> mainGetCommon({required String key, dynamic hint}) async =>
       key == 'old-app' ? oldApp : '';
+
+  @override
+  Future<void> cmLoginRes({
+    required int connId,
+    required bool res,
+    dynamic hint,
+  }) async =>
+      accepted.add(connId);
+}
+
+class _Session extends Fake implements FFI {
+  @override
+  Future<bool> invokeMethod(String method, [dynamic arguments]) async => true;
 }
 
 void main() {
@@ -137,9 +162,35 @@ void main() {
     // An old answer does not explain a later press that a caller made.
     core.oldApp = old;
     expect(await acceptedHere(7, clicked: (_) async => true), isFalse);
+    // It ends or starts while the core finds out who clicked.
+    for (final (before, after) in [(old, 'no'), ('no', old)]) {
+      core.oldApp = before;
+      final here = await acceptedHere(7, clicked: (_) async {
+        core.oldApp = after;
+        return true;
+      });
+      expect(here, isFalse, reason: '$before, then $after');
+      expect(pressRefused(Words.english, accept: true),
+          Words.english.oldApp(mac: Platform.isMacOS));
+    }
+    core.oldApp = 'no';
     expect(await acceptedHere(7, clicked: (_) async => false), isFalse);
     expect(
         pressRefused(Words.english, accept: true), Words.english.acceptAgain);
+  });
+
+  test('a caller counts as connected only when the core says so', () {
+    isTest = true; // no timers in the model
+    addTearDown(() => isTest = false);
+    final core = _Core();
+    platformFFI.setBindingForTesting(core);
+    final session = _Session();
+    final model = ServerModel(WeakReference(session));
+    final client =
+        Client(7, false, true, false, 'Asha', '987654321', false, false, false);
+    model.sendLoginResponse(client, true);
+    expect(core.accepted, [7]);
+    expect(client.authorized, isFalse);
   });
 
   const question = Size(300, 490);
