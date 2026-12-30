@@ -1150,11 +1150,6 @@ impl Connection<'_> {
                     conn.chat_unanswered = false;
                     conn.file_transferred = false;
                 }
-                // A shell that outlives the connection is the caller's choice, not the person's.
-                #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                if conn.terminal {
-                    conn.update_terminal_persistence(false).await;
-                }
                 manual_disconnect = end.tell;
                 if end.tell {
                     conn.send_close_reason_no_retry("").await;
@@ -1178,6 +1173,9 @@ impl Connection<'_> {
                     break;
                 }
                 Some(data) = rx_from_cm.recv() => {
+                    if conn.ended.get().is_some() {
+                        continue;
+                    }
                     match data {
                         ipc::Data::Authorize => {
                             conn.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::Click);
@@ -1606,6 +1604,9 @@ impl Connection<'_> {
                     }
                 },
                 Some(data) = rx_from_authed.recv() => {
+                    if conn.ended.get().is_some() {
+                        continue;
+                    }
                     match data {
                         ipc::Data::CmErr(reason) => {
                             manual_disconnect = true;
@@ -3580,10 +3581,7 @@ impl Connection<'_> {
                         return false;
                     }
                     self.terminal = true;
-                    if let Some(o) = self.options_in_login.as_ref() {
-                        self.terminal_persistent =
-                            o.terminal_persistent.enum_value() == Ok(BoolOption::Yes);
-                    }
+                    // `terminal_persistent` stays off: a shell must not outlive its session.
                     self.terminal_service_id = terminal.service_id;
                 }
                 Some(login_request::Union::PortForward(mut pf)) => {
@@ -5534,12 +5532,6 @@ impl Connection<'_> {
             }
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        if let Ok(q) = o.terminal_persistent.enum_value() {
-            if q != BoolOption::NotSet {
-                self.update_terminal_persistence(q == BoolOption::Yes).await;
-            }
-        }
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if let Ok(q) = o.show_my_cursor.enum_value() {
             if q != BoolOption::NotSet {
                 use crate::whiteboard;
@@ -6814,12 +6806,6 @@ impl Connection<'_> {
         };
         msg_out.set_message_box(res);
         self.send(msg_out).await;
-    }
-
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    async fn update_terminal_persistence(&mut self, persistent: bool) {
-        self.terminal_persistent = persistent;
-        terminal_service::set_persistent(&self.terminal_service_id, persistent).ok();
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -9143,6 +9129,59 @@ mod test {
         assert!(Config::set_permanent_password(""));
         until("it ends", || !is_in(9371)).await;
         watch.abort();
+        listener.abort();
+    }
+
+    /// With a real shell, whatever the caller asks for.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_shell_ends_with_its_session() {
+        crate::click_clock::alone();
+        crate::trusted_devices::tests::initialize_config();
+        Config::set_option("2fa".into(), "".into());
+        crate::policy::tests::open_help();
+        let server = crate::server::new_for_test();
+        let window = Window::default();
+        window.shown.store(true, Ordering::SeqCst);
+        let listener = window.open().await;
+        let mut lasting = OptionMessage::new();
+        lasting.terminal_persistent = BoolOption::Yes.into();
+        let caller = {
+            let lasting = lasting.clone();
+            tokio::spawn(async move {
+                let terminal = |lr: &mut LoginRequest| {
+                    lr.set_terminal(Default::default());
+                    lr.option = Some(lasting.clone()).into();
+                };
+                call_for(terminal, &server, 9391, 91, "").await
+            })
+        };
+        window.accept(9391).await;
+        let (mut caller, error) = caller.await.unwrap();
+        assert_eq!(error, "");
+        let mut misc = Misc::new();
+        misc.set_option(lasting);
+        caller.send(&msg(|m| m.set_misc(misc))).await.unwrap();
+        let mut action = TerminalAction::new();
+        action.set_open(OpenTerminal {
+            rows: 24,
+            cols: 80,
+            ..Default::default()
+        });
+        caller.send(&msg(|m| m.set_terminal_action(action))).await.unwrap();
+        let pid = loop {
+            let frame = caller.next_timeout(5_000).await.expect("it opens").unwrap();
+            let message = Message::parse_from_bytes(&frame).unwrap();
+            if message.terminal_response().has_opened() {
+                break message.terminal_response().opened().pid;
+            }
+        };
+        let runs = || unsafe { hbb_common::libc::kill(pid as _, 0) } == 0;
+        assert!(pid > 0 && runs());
+        window.disconnect(9391);
+        until("they are gone", || !is_in(9391)).await;
+        until("the shell ends", || !runs()).await;
+        crate::policy::app_window(false);
         listener.abort();
     }
 
