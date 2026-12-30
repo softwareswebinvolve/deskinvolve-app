@@ -149,10 +149,15 @@ Future<bool> pressedHere() async {
 /// Before permanent access is turned off: a caller must not lock the owner out. As long after a
 /// caller's click as in [pressedHere], but the person here can always do it in the end, also beside
 /// the old app or when nothing answers. The core asks as well (`caller_pressed`).
-Future<bool> mayTurnOff() async {
+Future<bool> mayTurnOff({
+  required bool connected,
+  void Function(String text) say = showToast,
+}) async {
   final click = _ownClick(const Duration(seconds: 5));
   if (!await click.madeByCaller(null)) return true;
-  showToast(currentWords().pressAgain);
+  // While they click on, the next press would not count either.
+  final words = currentWords();
+  say(connected ? words.disconnectFirst : words.pressAgain);
   return false;
 }
 

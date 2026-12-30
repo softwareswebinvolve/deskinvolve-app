@@ -218,6 +218,7 @@ class ConnectedBar extends StatelessWidget {
     super.key,
     required this.names,
     required this.connected,
+    this.ending = false,
     required this.open,
     required this.onDisconnect,
     required this.onDetails,
@@ -230,6 +231,9 @@ class ConnectedBar extends StatelessWidget {
 
   /// False once they have left; the button then closes the window.
   final bool connected;
+
+  /// Disconnect was pressed, and they are still there. It can be pressed again.
+  final bool ending;
 
   /// Whether the details below the bar are shown.
   final bool open;
@@ -262,7 +266,11 @@ class ConnectedBar extends StatelessWidget {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      connected ? words.connected : words.hasLeft,
+                      !connected
+                          ? words.hasLeft
+                          : ending
+                              ? words.endingNow
+                              : words.connected,
                       key: const Key('connected'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,

@@ -166,7 +166,7 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
         needsInstall: !installed ||
             (isMacOS && !bind.mainIsInstalledDaemon(prompt: false)),
         pressedHere: pressedHere,
-        mayTurnOff: mayTurnOff,
+        mayTurnOff: () => mayTurnOff(connected: _sessions > 0),
         makePassword: () => bind.mainGetCommon(key: 'new-permanent-password'),
         turnOff: () => bind.mainSetPermanentPasswordWithResult(password: ''),
         onInstall: () {

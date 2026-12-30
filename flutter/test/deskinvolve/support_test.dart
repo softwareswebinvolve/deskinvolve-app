@@ -39,6 +39,9 @@ class _Core extends Fake implements RustdeskImpl {
   @override
   Future<String> mainGetOption({required String key, dynamic hint}) async => '';
 
+  @override
+  String mainGetLocalOption({required String key, dynamic hint}) => '';
+
   /// Answers to `mainGetCommon`, and what was done.
   final answers = <String, String>{};
   final did = <String>[];
@@ -376,7 +379,25 @@ void main() {
     ]) {
       core.answers['click-ask'] = number;
       core.answers['click-answer'] = answer;
-      expect(await app.mayTurnOff(), isTrue, reason: '$number $answer');
+      expect(
+        await app.mayTurnOff(connected: true, say: (_) => throw 'said'),
+        isTrue,
+        reason: '$number $answer',
+      );
+    }
+    // Not when a caller has just clicked. It says what helps.
+    core.answers['click-ask'] = '1';
+    core.answers['click-answer'] = '100';
+    for (final (connected, text) in [
+      (true, Words.english.disconnectFirst),
+      (false, Words.english.pressAgain),
+    ]) {
+      final said = <String>[];
+      expect(
+        await app.mayTurnOff(connected: connected, say: said.add),
+        isFalse,
+      );
+      expect(said, [text]);
     }
   });
 

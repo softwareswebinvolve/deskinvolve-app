@@ -728,6 +728,15 @@ void main() {
     }
   });
 
+  test('the app looks at the old Smooth when it starts', () {
+    final main = File('lib/main.dart').readAsStringSync();
+    final start = main.substring(
+      main.indexOf('void runMainApp('),
+      main.indexOf('runApp(App());'),
+    );
+    expect(start, contains('  await updateOldSmooth();\n'));
+  });
+
   testWidgets('the menu of a session offers no camera, terminal or tunnel',
       (tester) async {
     final core = _Core();

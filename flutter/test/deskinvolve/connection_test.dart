@@ -86,8 +86,13 @@ void main() {
         onReject: () => calls.add('reject'),
       );
 
-  Widget bar({bool connected = true, String names = 'Ravi Kumar'}) =>
+  Widget bar({
+    bool connected = true,
+    bool ending = false,
+    String names = 'Ravi Kumar',
+  }) =>
       ConnectedBar(
+        ending: ending,
         names: names,
         connected: connected,
         open: false,
@@ -409,6 +414,27 @@ void main() {
     await shot(tester, 'support-connected-bar-hindi');
     await show(tester, bar(connected: false), size: barSize);
     expect(find.text('They have left'), findsOneWidget);
+  });
+
+  testWidgets('after the press the bar says so, and Disconnect stays',
+      (tester) async {
+    for (final hindi in [false, true]) {
+      final words = Words(hindi);
+      await show(tester, bar(ending: true), size: barSize, hindi: hindi);
+      await shot(tester, 'support-ending-bar${hindi ? '-hindi' : ''}');
+      expect(find.text(words.endingNow), findsOneWidget);
+      expect(find.text('Ravi Kumar'), findsOneWidget);
+      calls.clear();
+      await tester.tap(find.text(words.disconnect));
+      expect(calls, ['disconnect']);
+      await show(
+        tester,
+        bar(ending: true, connected: false),
+        size: barSize,
+        hindi: hindi,
+      );
+      expect(find.text(words.hasLeft), findsOneWidget);
+    }
   });
 
   testWidgets('the name is never presented as proven', (tester) async {

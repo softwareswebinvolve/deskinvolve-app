@@ -70,6 +70,9 @@ class ConnectionScreen extends StatefulWidget {
 class _ConnectionScreenState extends State<ConnectionScreen>
     with WindowListener {
   Size? _size;
+
+  /// Whom Disconnect was pressed for.
+  final _ending = <int>{};
   late final Timer _screens;
   late final Timer _signs;
 
@@ -171,11 +174,14 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                 ConnectedBar(
                   names: state.names,
                   connected: state.connected.isNotEmpty,
+                  ending: state.connected.every((c) => _ending.contains(c.id)),
                   open: open,
                   onDisconnect: () {
                     if (state.connected.isEmpty) {
                       _closeLeft(state.left);
                     } else {
+                      setState(() =>
+                          _ending.addAll(state.connected.map((c) => c.id)));
                       for (final client in state.connected) {
                         bind.cmCloseConnection(connId: client.id);
                       }
