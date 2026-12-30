@@ -2608,6 +2608,9 @@ mod test {
 
     #[tokio::test]
     async fn permanent_password_never_changes_during_a_session() {
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         use crate::server::{AuthConnType, AuthedConn, AUTHED_CONNS};
         let (sender, _keep) = hbb_common::tokio::sync::mpsc::unbounded_channel();
         AUTHED_CONNS.lock().unwrap().push(AuthedConn {

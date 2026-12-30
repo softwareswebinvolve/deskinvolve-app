@@ -865,6 +865,9 @@ mod click_question_tests {
     /// Nothing listens in the tests.
     #[test]
     fn no_server_gives_no_answer_about_permanent_access() {
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         assert_eq!(ipc::permanent_password_answer(), None);
     }
 

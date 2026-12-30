@@ -533,6 +533,9 @@ mod tests {
 
     #[test]
     fn only_an_open_window_or_permanent_access_lets_anyone_in() {
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         use hbb_common::config::Config;
         Config::set_permanent_password("");
         // Started, but no window yet.

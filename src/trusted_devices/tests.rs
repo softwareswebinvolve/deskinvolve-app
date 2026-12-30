@@ -78,6 +78,9 @@ fn legacy_proof(hwid: &[u8], info: &DeviceInfo, supports_v2: bool) -> host::Logi
 
 #[hbb_common::tokio::test]
 async fn password_and_configuration_revocation_gate_real_persisted_grants() {
+    let _alone = crate::click_clock::ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if hbb_common::brand::IS_TEAM {
         return; // the Team app is never controlled and stores no password for that
     }
@@ -118,6 +121,9 @@ async fn password_and_configuration_revocation_gate_real_persisted_grants() {
     recovery::service_sync_preserves_grants_and_revocations().await;
     unavailable_grants_keep_password_totp_available().await;
     password_write_failure_is_reported().await;
+    // Other tests in the same process log in too.
+    config::set_password("").unwrap();
+    config::set_options(Default::default()).unwrap();
 }
 
 async fn password_write_failure_is_reported() {

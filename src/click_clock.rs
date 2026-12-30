@@ -90,8 +90,9 @@ pub fn forget_clicks() {
     LAST_CLICK.store(0, Ordering::SeqCst);
 }
 
-/// For every test that looks at the last click or starts a copy of the program: the whole process
-/// shares the click, and a copy can look like another server.
+/// For every test that looks at the last click, starts a copy of the program, listens like the
+/// server, or uses the passwords, the main settings or the list of connections: the whole process
+/// shares them, and a copy can look like another server.
 #[cfg(test)]
 pub static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 

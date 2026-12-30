@@ -995,8 +995,15 @@ mod deskinvolve_tests {
 
     #[test]
     fn service_files_carry_our_names_only() {
-        // Some upstream tests leave another name behind.
-        *hbb_common::config::APP_NAME.write().unwrap() = hbb_common::brand::APP_NAME.to_owned();
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // Some upstream tests leave another name behind. They get it back below, because under
+        // our own name they would use the settings and the sockets of the real app.
+        let name = std::mem::replace(
+            &mut *hbb_common::config::APP_NAME.write().unwrap(),
+            hbb_common::brand::APP_NAME.to_owned(),
+        );
         for name in ["agent.plist", "daemon.plist", "install.scpt", "uninstall.scpt"] {
             let text = PRIVILEGES_SCRIPTS_DIR.get_file(name).unwrap();
             let text = correct_app_name(text.contents_utf8().unwrap());
@@ -1004,6 +1011,7 @@ mod deskinvolve_tests {
             assert!(!lower.contains("rustdesk") && !lower.contains("carriez"), "{name}");
             assert!(text.contains(&crate::get_full_name()), "{name}");
         }
+        *hbb_common::config::APP_NAME.write().unwrap() = name;
         assert!(PRIVILEGES_SCRIPTS_DIR.get_file("update.scpt").is_none());
     }
 

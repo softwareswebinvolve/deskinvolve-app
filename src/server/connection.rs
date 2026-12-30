@@ -7392,10 +7392,6 @@ mod test {
     }
 
 
-    // The registry is process-global and the harness runs tests in parallel threads, so every
-    // test that admits connections holds this first; a poisoned lock is still a lock.
-    static UNAUTHORIZED_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     fn unauthorized_count() -> usize {
         UNAUTHORIZED_CONNS.lock().unwrap().len()
     }
@@ -7518,6 +7514,9 @@ mod test {
 
     #[test]
     fn the_one_time_password_is_hidden_during_a_session_and_new_after_it() {
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let session = |id| {
             let (sender, _) = mpsc::unbounded_channel();
             raii::AuthedConnID::new(
@@ -7548,6 +7547,9 @@ mod test {
 
     #[test]
     fn nothing_can_switch_on_what_support_never_allows() {
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         use base::config::keys;
         // Everything enabled by the server between us, and "full access" in the settings.
         let all = Some(ControlPermissions {
@@ -7589,7 +7591,9 @@ mod test {
 
     #[test]
     fn test_unauthorized_admission_is_per_address() {
-        let _serial = UNAUTHORIZED_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let a: IpAddr = "203.0.113.1".parse().unwrap();
         let b: IpAddr = "203.0.113.2".parse().unwrap();
         let held: Vec<_> = (0..MAX_UNAUTHORIZED_CONNS_PER_ADDR as i32)
@@ -7626,8 +7630,10 @@ mod test {
     // a timer tick, so the live count never exceeds the limit and a place opens only then.
     #[tokio::test]
     async fn test_unauthorized_limit_bounds_live_handshakes() {
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         crate::policy::app_window(true);
-        let _serial = UNAUTHORIZED_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let server = crate::server::new_for_test();
         let mut controllers = Vec::new();
         let mut handshakes = Vec::new();
@@ -7688,9 +7694,11 @@ mod test {
     // the payload is neither waited for nor read - and releases the place the connection held.
     #[tokio::test]
     async fn test_unauthorized_frame_is_refused_on_its_header() {
-        crate::policy::app_window(true);
         use hbb_common::tokio::io::AsyncWriteExt;
-        let _serial = UNAUTHORIZED_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::policy::app_window(true);
         let server = crate::server::new_for_test();
         let listener = hbb_common::tcp::new_listener("127.0.0.1:0", false)
             .await
@@ -7737,6 +7745,9 @@ mod test {
 
     #[test]
     fn only_a_lost_network_lets_a_caller_come_back_without_a_new_question() {
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let key = |id: &str| SessionKey {
             peer_id: id.to_owned(),
             name: String::new(),
@@ -7772,6 +7783,9 @@ mod test {
 
     #[test]
     fn a_login_under_way_when_access_ends_is_not_let_in() {
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let key = SessionKey {
             peer_id: "race-test".to_owned(),
             ..Default::default()
@@ -7909,7 +7923,13 @@ mod test {
         if !hbb_common::brand::IS_SUPPORT {
             return;
         }
-        let _serial = UNAUTHORIZED_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // The name decides where the window listens, so it must not change on the way.
+        crate::trusted_devices::tests::initialize_config();
+        // An earlier run may have left it in the settings.
+        Config::set_option("2fa".into(), "".into());
         crate::policy::app_window(true);
         let server = crate::server::new_for_test();
         let window = Window::default();
