@@ -45,6 +45,8 @@
 	<string>Capture video from the camera for the purpose of remote camera viewing.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+    <key>NSRequiresAquaSystemAppearance</key>
+    <true/>
     <key>LSUIElement</key>
     <string>1</string>
 </dict>

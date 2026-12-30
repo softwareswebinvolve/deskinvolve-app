@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart' show globalKey;
 import 'package:flutter_hbb/deskinvolve/about.dart';
+import 'package:flutter_hbb/deskinvolve/app.dart';
 import 'package:flutter_hbb/deskinvolve/home.dart' show Side, openSide;
 import 'package:flutter_hbb/deskinvolve/links.dart';
 import 'package:flutter_hbb/deskinvolve/look.dart';
@@ -283,6 +284,18 @@ void main() {
     expect(calls, ['connect:123456789', 'failed', 'connect:123456789']);
   });
 
+  test('only a clear "no" about the old app lets a press through', () {
+    for (final hindi in [false, true]) {
+      final words = Words(hindi);
+      expect(oldAppProblem(words, 'no'), isNull);
+      expect(oldAppProblem(words, ''), words.failed, reason: 'no answer');
+      expect(
+        oldAppProblem(words, 'The old DeskInvolveSupport app is running.'),
+        words.oldApp(mac: Platform.isMacOS),
+      );
+    }
+  });
+
   test('links are ignored while somebody can come in or is in', () {
     expect(linksWelcome(Side.choice, 0), isTrue);
     expect(linksWelcome(Side.giveHelp, 0), isTrue);
@@ -375,9 +388,8 @@ void main() {
       ).allMatches(source))
         // Not the name of a program.
         if (match[1]!.contains(' ')) match[1]!,
-      'The old DeskInvolveSupport app is still running on this computer. Quit or uninstall it, then try again.',
     ].toSet();
-    expect(texts.length, greaterThanOrEqualTo(7));
+    expect(texts.length, greaterThanOrEqualTo(8));
     for (final hindi in [false, true]) {
       final ours = texts.map(Words(hindi).session).toSet();
       expect(ours, isNot(contains(null)));

@@ -16,11 +16,14 @@ const STARTING: &str =
     "DeskInvolve is still starting. Please wait a few seconds, then press Connect again.";
 const SECOND_APP: &str =
     "DeskInvolve is open twice on this computer. Close the other window first, then connect.";
+pub const OLD_APP_RUNS: &str =
+    "The old DeskInvolveSupport app is still running on this computer. Quit or uninstall it, then try again.";
+pub const NOT_CHECKED: &str =
+    "DeskInvolve cannot check this computer right now. Restart it, then try again.";
 pub const LOST: &str =
     "A part of DeskInvolve on this computer stopped for a moment. Please connect again.";
 
-const AWAY: &str =
-    "Another person is using this computer now. Connect again when you are back.";
+const AWAY: &str = "Another person is using this computer now. Connect again when you are back.";
 
 const RENEW_EVERY: Duration = Duration::from_secs(1);
 /// In milliseconds, for each half of a question. Several fit into [`GIVE_UP`], so one slow answer
@@ -30,7 +33,17 @@ const RENEW_LIMIT: u64 = GIVE_UP.as_millis() as u64 / 5;
 /// Whether an error is one of ours. Then nothing tries again by itself: the press on Connect could
 /// have come from somebody who controlled this computer, and must not work after they have gone.
 pub fn refused(err: &str) -> bool {
-    [GETTING_HELP, WAIT, STARTING, SECOND_APP, LOST, AWAY].contains(&err)
+    [
+        GETTING_HELP,
+        WAIT,
+        STARTING,
+        SECOND_APP,
+        OLD_APP_RUNS,
+        NOT_CHECKED,
+        LOST,
+        AWAY,
+    ]
+    .contains(&err)
 }
 
 #[derive(Default)]
@@ -68,6 +81,23 @@ fn person_is_here() -> bool {
         == Some(crate::platform::get_current_session_id(true));
     #[cfg(all(not(test), not(any(windows, target_os = "macos"))))]
     true
+}
+
+/// Whether this window is connected to another computer now.
+pub fn gives() -> bool {
+    let helper = HELPER.lock().unwrap();
+    helper.sessions > 0 && helper.lease.holds(Instant::now())
+}
+
+/// Why nobody can connect to another computer now, or empty. For the button in our window; every
+/// connection asks for itself with [`begin`].
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[tokio::main(flavor = "current_thread")]
+pub async fn why_not() -> String {
+    match begin().await {
+        Ok(_) => String::new(),
+        Err(err) => err.to_string(),
+    }
 }
 
 /// For the person whose session ended.
@@ -138,6 +168,14 @@ pub async fn begin() -> ResultType<Giving> {
     let _talk = TALK.lock().await;
     if !person_is_here() {
         bail!(AWAY);
+    }
+    // It could let somebody in while this computer gives help.
+    //
+    // Known limit: only looked for here. An old app that is started while a session runs is not
+    // noticed before the next connection.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if let Some(why) = crate::other_servers::old_app().refusal() {
+        bail!(why);
     }
     let number = {
         let mut helper = HELPER.lock().unwrap();
@@ -527,7 +565,11 @@ pub mod tests {
         PERSON_IS_HERE.store(false, Ordering::SeqCst);
         let start = Instant::now();
         ends(&giving).await;
-        assert!(start.elapsed() < Duration::from_millis(2_500), "{:?}", start.elapsed());
+        assert!(
+            start.elapsed() < Duration::from_millis(2_500),
+            "{:?}",
+            start.elapsed()
+        );
         assert_eq!(why_lost(), AWAY);
         // Not by coming back, only by a new press.
         PERSON_IS_HERE.store(true, Ordering::SeqCst);
@@ -540,5 +582,34 @@ pub mod tests {
         assert!(next.holds() && !giving.holds());
         assert_eq!(why_lost(), LOST);
         drop((giving, next, server));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn not_beside_the_old_app_and_the_button_hears_why() {
+        use crate::other_servers::OldApp;
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::trusted_devices::tests::initialize_config();
+        crate::server::reset_role_lock();
+        let server = Server::real().await;
+        let ask = || async { tokio::task::spawn_blocking(why_not).await.unwrap() };
+        let old_app = |is| *crate::other_servers::tests::OLD_APP_IS.lock().unwrap() = is;
+        for is in [OldApp::Runs, OldApp::Unknown] {
+            old_app(Some(is));
+            let why = is.refusal().unwrap();
+            assert_eq!(begin().await.err().unwrap().to_string(), why);
+            assert_eq!(ask().await, why);
+            assert!(refused(why) && !crate::server::gives_help());
+        }
+        old_app(Some(OldApp::Gone));
+        assert_eq!(ask().await, "");
+        // The question itself keeps nothing: a connection that follows, or none.
+        let giving = begin().await.unwrap();
+        assert!(giving.holds() && gives());
+        drop(giving);
+        assert!(!gives());
+        old_app(None);
+        drop(server);
     }
 }

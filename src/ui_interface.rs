@@ -768,11 +768,16 @@ pub fn person_pressed(what: &str) -> bool {
         std::thread::sleep(std::time::Duration::from_millis(20));
         click_answer(number)
     });
-    let ok = long_after_caller(answer);
-    if !ok {
+    if !long_after_caller(answer) {
         log::warn!("Refused, a caller may have pressed it: {what}");
+        return false;
     }
-    ok
+    // Clicks of somebody who came in through the old app are in no clock of ours.
+    if let Some(why) = crate::other_servers::old_app().refusal() {
+        log::warn!("Refused: {what}. {why}");
+        return false;
+    }
+    true
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -875,6 +880,16 @@ mod click_question_tests {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         crate::click_clock::forget_clicks();
+        use crate::other_servers::{tests::OLD_APP_IS, OldApp};
+        for (is, counts) in [
+            (OldApp::Runs, false),
+            (OldApp::Unknown, false),
+            (OldApp::Gone, true),
+        ] {
+            *OLD_APP_IS.lock().unwrap() = Some(is);
+            assert_eq!(person_pressed("test"), counts, "{is:?}");
+        }
+        *OLD_APP_IS.lock().unwrap() = None;
         let start = std::time::Instant::now();
         assert!(person_pressed("test"));
         assert!(start.elapsed().as_millis() < 2_000, "{:?}", start.elapsed());
@@ -951,6 +966,12 @@ impl HelpScreen {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 lazy_static::lazy_static! {
     static ref HELP_SCREEN: Mutex<HelpScreen> = Default::default();
+}
+
+/// "End and go back" on the "Get help" screen.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn end_sessions() {
+    SENDER.lock().unwrap().send(ipc::Data::EndSessions).ok();
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

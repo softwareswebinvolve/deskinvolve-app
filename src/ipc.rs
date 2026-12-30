@@ -426,6 +426,8 @@ pub enum Data {
     ConnectionWindowShown(bool),
     /// The Support window says every second whether it is open.
     AppWindow(bool),
+    /// The person here goes "Back" and ends every session.
+    EndSessions,
     /// A window with this number wants to connect to another computer, or still does; and the
     /// answer.
     GiveHelp(u64, Option<Result<(), crate::role_lock::No>>),
@@ -994,6 +996,7 @@ async fn handle(data: Data, stream: &mut Connection) {
             allow_err!(stream.send(&Data::GiveHelp(number, Some(answer))).await);
         }
         Data::GaveHelp(number) => crate::server::gave_help(number),
+        Data::EndSessions => crate::server::end_sessions(),
         // Every kind of session counts: our screens show and end them all.
         #[cfg(feature = "flutter")]
         Data::VideoConnCount(None) => {

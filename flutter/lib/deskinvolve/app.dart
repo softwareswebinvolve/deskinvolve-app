@@ -86,11 +86,23 @@ String pressRefused(Words words, {bool accept = false}) => _restartNeeded
         ? words.acceptAgain
         : words.pressAgain;
 
+/// Our own guard cannot see somebody who came in through the old app for getting help. [answer] is
+/// that of the core: only its "no" lets a press through.
+String? oldAppProblem(Words words, String answer) =>
+    answer == 'no' ? null : words.session(answer) ?? words.failed;
+
 /// The same for a button in the main window. Says so when the press did not count.
 Future<bool> pressedHere() async {
   // As long as in the core (`AFTER_CALLER`), also after a session has ended.
-  if (await _madeHere(const Duration(seconds: 5), null)) return true;
-  showToast(pressRefused(currentWords()));
+  if (!await _madeHere(const Duration(seconds: 5), null)) {
+    showToast(pressRefused(currentWords()));
+    return false;
+  }
+  final oldApp =
+      oldAppProblem(currentWords(), await bind.mainGetCommon(key: 'old-app'));
+  if (oldApp == null) return true;
+  // Long enough to read and to follow.
+  showToast(oldApp, timeout: const Duration(seconds: 12));
   return false;
 }
 

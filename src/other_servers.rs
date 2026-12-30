@@ -2,6 +2,7 @@
 //! server starts, and then its start says nothing about callers. But a second one can start while
 //! the first still has a caller, for example when the first one's socket was deleted.
 
+use crate::give_help::{NOT_CHECKED, OLD_APP_RUNS};
 use hbb_common::sysinfo::{ProcessStatus, System};
 use std::{
     path::{Path, PathBuf},
@@ -30,6 +31,83 @@ pub fn remember_own_path() {
 
 /// What runs beside this process, or `None` when that cannot be found out.
 pub fn find() -> Option<Vec<u32>> {
+    // A server of the installed service does not count windows: they talk to it.
+    let windows_serve = !crate::is_server();
+    beside(|own_paths, path, process| {
+        may_serve(
+            own_paths,
+            path,
+            process.name(),
+            process.cmd(),
+            windows_serve,
+        )
+    })
+}
+
+/// The separate app for getting help, version 1.0.0. It lets callers in and knows nothing of our
+/// role lock and our question who made a click.
+const OLD_APP: &str = "deskinvolvesupport";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OldApp {
+    Gone,
+    Runs,
+    /// The search failed. Treated like [`OldApp::Runs`]: this decides about guards.
+    Unknown,
+}
+
+impl OldApp {
+    fn after(found: Option<Vec<u32>>) -> Self {
+        match found {
+            Some(found) if found.is_empty() => Self::Gone,
+            Some(_) => Self::Runs,
+            None => Self::Unknown,
+        }
+    }
+
+    /// For the person here. Our screens know these sentences (`words.dart`).
+    pub fn refusal(self) -> Option<&'static str> {
+        match self {
+            Self::Gone => None,
+            Self::Runs => Some(OLD_APP_RUNS),
+            Self::Unknown => Some(NOT_CHECKED),
+        }
+    }
+}
+
+/// Looks anew every time, because what is refused or allowed hangs on it.
+///
+/// Only what belongs to this person or this screen counts, as in [`beside`]. The old app of
+/// somebody else who is signed in at the same time shows and controls their screen, not this one,
+/// and the person here could not even quit it. A Mac also hides who runs the old service, which
+/// lets nobody in by itself: the part that does runs as the person at the screen.
+pub fn old_app() -> OldApp {
+    #[cfg(test)]
+    if let Some(told) = *tests::OLD_APP_IS.lock().unwrap() {
+        return told;
+    }
+    OldApp::after(beside(|_, path, process| is_old_app(path, process.name())))
+}
+
+/// By its program, because the system can hide the arguments. A downloaded file may have a version
+/// or "(1)" in its name, and a Mac may cut the name at 16 letters when it hides the path.
+fn is_old_app(path: &Path, name: &str) -> bool {
+    match path.file_name() {
+        Some(file) => file
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .starts_with(OLD_APP),
+        None => {
+            let name = name.to_ascii_lowercase();
+            name.starts_with(OLD_APP) || (name.len() >= 15 && OLD_APP.starts_with(&name))
+        }
+    }
+}
+
+/// The processes of this person and this screen that `wanted` picks, without this one.
+fn beside(
+    wanted: impl Fn(&[PathBuf], &Path, &hbb_common::sysinfo::Process) -> bool,
+) -> Option<Vec<u32>> {
     let mut sys = System::new();
     sys.refresh_processes();
     let me = std::process::id();
@@ -44,8 +122,6 @@ pub fn find() -> Option<Vec<u32>> {
     let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
     // The system tells the new place of an app that was moved.
     let own_paths = [OWN_PATH.clone(), real(own.exe())];
-    // A server of the installed service does not count windows: they talk to it.
-    let windows_serve = !crate::is_server();
     let found = sys.processes().values().filter(|process| {
         if process.pid().as_u32() == me || process.status() == ProcessStatus::Zombie {
             return false;
@@ -59,14 +135,7 @@ pub fn find() -> Option<Vec<u32>> {
         if cfg!(windows) && elsewhere(own.session_id(), process.session_id(), false) {
             return false;
         }
-        let path = real(process.exe());
-        may_serve(
-            &own_paths,
-            &path,
-            process.name(),
-            process.cmd(),
-            windows_serve,
-        )
+        wanted(&own_paths, &real(process.exe()), process)
     });
     Some(found.map(|process| process.pid().as_u32()).collect())
 }
@@ -103,7 +172,7 @@ fn may_serve(
     let same = own.iter().any(|own| own == path) || path.as_os_str().is_empty();
     match cmd.get(1).map(|arg| arg.as_str()) {
         Some("--server") => true,
-        Some("--elevate" | "--run-as-system" | "--quick_support" | "--noinstall") => {
+        Some("--elevate" | "--run-as-system" | "--noinstall") => {
             same && windows_serve
         }
         Some(arg) if arg.starts_with("--") => false,
@@ -243,7 +312,7 @@ impl Blocking {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     fn started() -> Others {
@@ -372,6 +441,78 @@ mod tests {
                 "the installed service"
             );
         }
+    }
+
+    /// What [`old_app`] says without looking.
+    pub static OLD_APP_IS: Mutex<Option<OldApp>> = Mutex::new(None);
+
+    #[test]
+    fn the_old_app_is_known_by_its_program() {
+        for old in [
+            "/Applications/DeskInvolveSupport.app/Contents/MacOS/DeskInvolveSupport",
+            "/x/deskinvolvesupport.exe",
+            "/x/DeskInvolveSupport-1.0.0 (1).exe",
+        ] {
+            assert!(is_old_app(Path::new(old), "?"), "{old}");
+        }
+        for hidden in ["DeskInvolveSupport.exe", "DeskInvolveSuppo"] {
+            assert!(is_old_app(Path::new(""), hidden), "{hidden}");
+        }
+        for other in [
+            "/Applications/DeskInvolve.app/Contents/MacOS/DeskInvolve",
+            "/x/DeskInvolveSupport/readme.exe",
+            "/x/DeskInvolve.exe",
+        ] {
+            assert!(!is_old_app(Path::new(other), "DeskInvolveSupport"), "{other}");
+        }
+        assert!(!is_old_app(Path::new(""), "DeskInvolve"));
+        assert!(!is_old_app(Path::new(""), ""));
+    }
+
+    #[test]
+    fn a_search_that_fails_is_not_a_no() {
+        assert_eq!(OldApp::after(Some(vec![])), OldApp::Gone);
+        assert_eq!(OldApp::after(Some(vec![7])), OldApp::Runs);
+        assert_eq!(OldApp::after(None), OldApp::Unknown);
+        assert_eq!(OldApp::Gone.refusal(), None);
+        assert!(OldApp::Runs.refusal() != OldApp::Unknown.refusal());
+        assert!(OldApp::Unknown.refusal().is_some());
+    }
+
+    /// With a real process of that name.
+    #[test]
+    fn a_running_old_app_is_found_until_it_has_ended() {
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        assert_eq!(old_app(), OldApp::Gone, "quit DeskInvolveSupport for this test");
+        let folder = std::env::temp_dir().join(format!("old-app-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let program = folder.join(if cfg!(windows) {
+            "DeskInvolveSupport.exe"
+        } else {
+            "DeskInvolveSupport"
+        });
+        // The same file under another name.
+        std::fs::hard_link(std::env::current_exe().unwrap(), &program).unwrap();
+        let mut child = std::process::Command::new(&program)
+            .arg("stays_when_started_by_the_next_test")
+            .env(STAY, "1")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let start = std::time::Instant::now();
+        let found = old_app();
+        println!("the search took {:?}", start.elapsed());
+        crate::click_clock::forget_clicks();
+        let pressed = crate::ui_interface::person_pressed("test");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        std::fs::remove_dir_all(&folder).ok();
+        assert_eq!(found, OldApp::Runs);
+        assert!(!pressed);
+        assert_eq!(old_app(), OldApp::Gone);
     }
 
     const STAY: &str = "DESKINVOLVE_TEST_STAY";

@@ -268,6 +268,42 @@ fn refused_elevation(request: &ElevationRequest) -> Option<&'static str> {
     }
 }
 
+/// What decides whether the helper with SYSTEM rights of the portable Windows app may start
+/// (`portable_service`). It serves the session of one caller and ends with it.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy)]
+struct HelperAsk {
+    /// The caller has been let in.
+    accepted: bool,
+    /// Sees and controls the screen: not files, the camera, a terminal or a tunnel.
+    controls_screen: bool,
+    keyboard: bool,
+    gives_help: bool,
+    /// Then the service has these rights already.
+    installed: bool,
+    running: bool,
+    /// Whether this app runs as administrator. `None` when Windows does not say.
+    administrator: Option<bool>,
+}
+
+#[cfg(any(windows, test))]
+impl HelperAsk {
+    /// Why it does not start, or `None`. Otherwise Windows asks the person here, on a screen that
+    /// no caller can reach. An app that runs as administrator would get SYSTEM without that
+    /// question, so there a caller gets nothing.
+    fn refused(&self) -> Option<&'static str> {
+        if !self.accepted || !self.controls_screen || !self.keyboard || self.gives_help {
+            Some("No permission")
+        } else if self.installed || self.running {
+            Some("No need to elevate")
+        } else if self.administrator != Some(false) {
+            Some("DeskInvolve runs as administrator on the other computer, so it gives no further rights.")
+        } else {
+            None
+        }
+    }
+}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub static MOUSE_MOVE_TIME: AtomicI64 = AtomicI64::new(0);
 
@@ -764,6 +800,19 @@ pub fn person_ended_access(window_of: Option<i32>) {
 }
 
 const ACCESS_ENDED: &str = "access ended here";
+
+/// "End and go back": every session, also with the permanent password. That goes on working for a
+/// new one.
+pub fn end_sessions() {
+    let mut sessions = SESSIONS.lock().unwrap();
+    let mut ended_here = ENDED_HERE.lock().unwrap();
+    let conns = AUTHED_CONNS.lock().unwrap();
+    sessions.clear();
+    *ended_here += 1;
+    for conn in conns.iter() {
+        conn.sender.send(Data::CmErr(ACCESS_ENDED.into())).ok();
+    }
+}
 
 /// While "Get help" is closed: whoever came in by a question or the one-time password has to go.
 /// The permanent password goes on working, and so do its sessions. Called every second, because it
@@ -1282,8 +1331,9 @@ impl Connection<'_> {
                         }
                         #[cfg(windows)]
                         ipc::Data::DataPortableService(ipc::DataPortableService::RequestStart) => {
-                            if let Err(e) = portable_client::start_portable_service() {
-                                log::error!("Failed to start portable service from cm: {:?}", e);
+                            let refused = conn.start_helper();
+                            if !refused.is_empty() {
+                                log::error!("The helper did not start: {refused}");
                             }
                         }
                         ipc::Data::VoiceCallResponse(_) | ipc::Data::CloseVoiceCall(_) => {
@@ -4958,21 +5008,32 @@ impl Connection<'_> {
         true
     }
 
+    /// The only way to start it. Returns why it did not, or nothing.
+    #[cfg(windows)]
+    fn start_helper(&self) -> String {
+        let ask = HelperAsk {
+            accepted: self.authorized,
+            controls_screen: self.is_remote(),
+            keyboard: self.keyboard,
+            gives_help: gives_help(),
+            installed: crate::platform::is_installed(),
+            running: portable_client::running(),
+            administrator: crate::platform::is_elevated(None).ok(),
+        };
+        if let Some(refused) = ask.refused() {
+            return refused.to_owned();
+        }
+        portable_client::start_portable_service()
+            .err()
+            .map_or_else(String::new, |err| err.to_string())
+    }
+
     #[cfg(windows)]
     async fn handle_elevation_request(&mut self, request: &ElevationRequest) {
-        let mut err;
-        if let Some(refused) = refused_elevation(request) {
-            err = refused.to_string();
-        } else if !self.keyboard {
-            err = "No permission".to_string();
-        } else {
-            err = "No need to elevate".to_string();
-            if !crate::platform::is_installed() && !portable_client::running() {
-                err = portable_client::start_portable_service()
-                    .err()
-                    .map_or("".to_string(), |e| e.to_string());
-            }
-        }
+        let err = match refused_elevation(request) {
+            Some(refused) => refused.to_owned(),
+            None => self.start_helper(),
+        };
 
         let mut misc = Misc::new();
         misc.set_elevation_response(err);
@@ -7609,6 +7670,57 @@ mod test {
     use super::*;
 
     #[test]
+    fn the_system_helper_starts_only_for_a_caller_who_controls_the_screen() {
+        let ask = HelperAsk {
+            accepted: true,
+            controls_screen: true,
+            keyboard: true,
+            gives_help: false,
+            installed: false,
+            running: false,
+            administrator: Some(false),
+        };
+        assert_eq!(ask.refused(), None);
+        for (why, no) in [
+            ("a question is open", HelperAsk { accepted: false, ..ask }),
+            ("files, camera", HelperAsk { controls_screen: false, ..ask }),
+            ("only looks", HelperAsk { keyboard: false, ..ask }),
+            ("gives help", HelperAsk { gives_help: true, ..ask }),
+            ("the service", HelperAsk { installed: true, ..ask }),
+            ("twice", HelperAsk { running: true, ..ask }),
+            ("no question of Windows", HelperAsk { administrator: Some(true), ..ask }),
+            ("not known", HelperAsk { administrator: None, ..ask }),
+        ] {
+            assert!(no.refused().is_some(), "{why}");
+        }
+    }
+
+    /// Never at the start of the app, whoever starts it and whatever its file is called.
+    #[test]
+    fn nothing_else_starts_the_system_helper() {
+        let start = concat!("start_portable", "_service(");
+        let own = include_str!("connection.rs");
+        assert_eq!(own.matches(start).count(), 1);
+        let client = include_str!("portable_service.rs");
+        assert_eq!(client.matches(start).count(), 1, "where it is written");
+        for source in [
+            include_str!("../core_main.rs"),
+            include_str!("../flutter_ffi.rs"),
+            include_str!("../ui_cm_interface.rs"),
+            include_str!("../ui_interface.rs"),
+            include_str!("../server.rs"),
+            include_str!("../platform/windows.rs"),
+            include_str!("../../libs/portable/src/main.rs"),
+            client,
+        ] {
+            assert!(source == client || !source.contains(start));
+            for old in ["quick_support", "pre-elevate-service"] {
+                assert!(!source.contains(old), "{old}");
+            }
+        }
+    }
+
+    #[test]
     #[cfg(windows)]
     fn an_administrator_name_and_password_is_refused() {
         let mut request = ElevationRequest::new();
@@ -8300,6 +8412,11 @@ mod test {
         app_window(false);
         assert!(let_in(false).is_none());
         assert!(let_in(true).is_some());
+        // "End and go back" ends those with the permanent password too, which itself stays.
+        assert!(is_in(9103));
+        end_sessions();
+        until("every session ends", || !is_in(9103)).await;
+        assert!(crate::policy::reachable());
         // The end of a session counts as a click, so it must not fall into the next test.
         drop((owner, again));
         until("all are gone", || AUTHED_CONNS.lock().unwrap().is_empty()).await;

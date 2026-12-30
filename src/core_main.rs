@@ -65,7 +65,6 @@ pub fn core_main() -> Option<CoreMainAction> {
     let mut i = 0;
     let mut _is_elevate = false;
     let mut _is_run_as_system = false;
-    let mut _is_quick_support = false;
     let mut _is_flutter_invoke_new_connection = false;
     let mut no_server = false;
     let mut arg_exe = Default::default();
@@ -81,8 +80,6 @@ pub fn core_main() -> Option<CoreMainAction> {
                 _is_elevate = true;
             } else if arg == "--run-as-system" {
                 _is_run_as_system = true;
-            } else if arg == "--quick_support" {
-                _is_quick_support = true;
             } else if arg == "--no-server" {
                 no_server = true;
             } else {
@@ -159,14 +156,6 @@ pub fn core_main() -> Option<CoreMainAction> {
             return None;
         }
     }
-    #[cfg(windows)]
-    {
-        _is_quick_support |= !crate::platform::is_installed()
-            && args.is_empty()
-            && (config::LocalConfig::get_option("pre-elevate-service") == "Y"
-                || (!click_setup && crate::platform::is_elevated(None).unwrap_or(false)));
-        crate::portable_service::client::set_quick_support(_is_quick_support);
-    }
     let mut log_name = "".to_owned();
     // Keep portable-service logs under a stable directory name.
     let has_portable_service_shmem_arg = args
@@ -188,18 +177,6 @@ pub fn core_main() -> Option<CoreMainAction> {
         return try_send_by_dbus(args[0].clone()).map(CoreMainAction::StartUi);
     }
 
-    #[cfg(windows)]
-    if !crate::platform::is_installed()
-        && args.is_empty()
-        && _is_quick_support
-        && !_is_elevate
-        && !_is_run_as_system
-    {
-        use crate::portable_service::client;
-        if let Err(e) = client::start_portable_service() {
-            log::error!("Failed to start portable service: {:?}", e);
-        }
-    }
     #[cfg(windows)]
     if !crate::platform::is_installed() && (_is_elevate || _is_run_as_system) {
         crate::platform::elevate_or_run_as_system(click_setup, _is_elevate, _is_run_as_system);
@@ -559,6 +536,26 @@ mod import_tests {
                 .any(|log| line.contains(log));
             for private in ["theurl", "url)", "{url}", "data_zero", "$args", "initialLink", "links error: $"] {
                 assert!(!(logs && line.contains(private)), "{line}");
+            }
+        }
+    }
+
+    /// What the windows tell each other can hold a password or a token.
+    #[test]
+    fn no_message_between_windows_is_logged_with_its_content() {
+        let sources = [
+            include_str!("../flutter/lib/desktop/pages/desktop_home_page.dart"),
+            include_str!("../flutter/lib/desktop/pages/remote_tab_page.dart"),
+            include_str!("../flutter/lib/desktop/pages/file_manager_tab_page.dart"),
+            include_str!("../flutter/lib/desktop/pages/view_camera_tab_page.dart"),
+            include_str!("../flutter/lib/desktop/pages/terminal_tab_page.dart"),
+            include_str!("../flutter/lib/desktop/pages/port_forward_tab_page.dart"),
+        ];
+        for source in sources {
+            assert!(source.contains("call.arguments"), "still the right file");
+            // Inside a text, so on its way to a log.
+            for private in ["${call.arguments", "$args", "$call\"", "$call "] {
+                assert!(!source.contains(private), "{private}");
             }
         }
     }

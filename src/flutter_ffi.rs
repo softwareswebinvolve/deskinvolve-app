@@ -2843,6 +2843,16 @@ fn deskinvolve_common(key: &str) -> String {
                 String::new()
             }
         }
+        // For the button "Connect". Connections ask for themselves again.
+        "why-not-give-help" => crate::give_help::why_not(),
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        "gives-help" => crate::give_help::gives().to_string(),
+        // Before a guarded button: "no", or the sentence for the person.
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        "old-app" => crate::other_servers::old_app()
+            .refusal()
+            .unwrap_or("no")
+            .to_owned(),
         // See `own_click.dart`.
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         "click-ask:window" => crate::ui_interface::ask_click_time().to_string(),
@@ -2891,6 +2901,7 @@ pub fn main_set_common(_key: String, _value: String) {
     match _key.as_str() {
         "connection-window-shown" => return crate::ui_cm_interface::window_shown(_value == "Y"),
         "app-window-open" => return crate::ui_interface::app_window(&_value),
+        "end-sessions" => return crate::ui_interface::end_sessions(),
         "help-request-start" => return crate::help_request::start(&_value),
         "help-request-cancel" => {
             return crate::help_request::cancel(std::time::Duration::from_secs(3))

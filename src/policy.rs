@@ -448,7 +448,6 @@ const COMMANDS: &[&str] = &[
     "--get-id",
     "--elevate",
     "--run-as-system",
-    "--quick_support",
     "--no-server",
 ];
 
