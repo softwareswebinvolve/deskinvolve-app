@@ -120,6 +120,29 @@ void main() {
     }
   });
 
+  test('what is asked of the core, and when it fails', () async {
+    final asked = <String>[];
+    Future<bool> ask(bool startMenu, bool desktop, bool printer,
+            {bool fails = false}) =>
+        askToInstall(
+          (options) async {
+            asked.add(options);
+            if (fails) throw 'no';
+          },
+          startMenu: startMenu,
+          desktopShortcut: desktop,
+          printer: printer,
+        );
+
+    expect(await ask(true, true, true), isTrue);
+    expect(await ask(false, true, false), isTrue);
+    expect(await ask(true, false, false), isTrue);
+    expect(await ask(false, false, false), isTrue);
+    expect(asked,
+        [' startmenu desktopicon printer', ' desktopicon', ' startmenu', '']);
+    expect(await ask(true, true, false, fails: true), isFalse);
+  });
+
   testWidgets('installing: the same card with a progress line', (tester) async {
     await page(tester, view(stage: InstallStage.installing));
     expect(find.text('Install DeskInvolve'), findsOneWidget);

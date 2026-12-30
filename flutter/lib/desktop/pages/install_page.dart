@@ -165,16 +165,16 @@ class _InstallPageBodyState extends State<_InstallPageBody>
       btnEnabled.value = false;
       failed.value = false;
       showProgress.value = true;
-      String args = '';
-      if (startmenu.value) args += ' startmenu';
-      if (desktopicon.value) args += ' desktopicon';
-      if (printer.value) args += ' printer';
       // Today `install_me` returns at once, shows its own box on failure and ends the program.
       // "Try again" appears only once this call ends with an error instead.
-      try {
-        await bind.installInstallMe(options: args, path: installPath);
-      } catch (e) {
-        debugPrint('Cannot start the installation: $e');
+      final asked = await askToInstall(
+        (options) =>
+            bind.installInstallMe(options: options, path: installPath),
+        startMenu: startmenu.value,
+        desktopShortcut: desktopicon.value,
+        printer: printer.value,
+      );
+      if (!asked) {
         showProgress.value = false;
         btnEnabled.value = true;
         failed.value = true;

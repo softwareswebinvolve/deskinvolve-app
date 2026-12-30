@@ -5,6 +5,26 @@ import 'words.dart';
 
 enum InstallStage { ready, installing, failed }
 
+/// Asks the core to install with what is ticked. False when it could not.
+Future<bool> askToInstall(
+  Future<void> Function(String options) install, {
+  required bool startMenu,
+  required bool desktopShortcut,
+  required bool printer,
+}) async {
+  var options = '';
+  if (startMenu) options += ' startmenu';
+  if (desktopShortcut) options += ' desktopicon';
+  if (printer) options += ' printer';
+  try {
+    await install(options);
+    return true;
+  } catch (e) {
+    debugPrint('Cannot start the installation: $e');
+    return false;
+  }
+}
+
 /// The one card for installing on Windows.
 class InstallView extends StatefulWidget {
   const InstallView({
@@ -68,7 +88,12 @@ class _InstallViewState extends State<InstallView> {
           alignment: Alignment.centerLeft,
           padding: const EdgeInsets.symmetric(horizontal: _indent, vertical: 9),
           visualDensity: VisualDensity.standard,
-        ).copyWith(side: Look.theme.textButtonTheme.style!.side),
+        ).copyWith(
+          side: Look.theme.textButtonTheme.style!.side,
+          // No grey patch behind a row; the keyboard has the ring.
+          overlayColor: WidgetStateProperty.all(Colors.transparent),
+          splashFactory: NoSplash.splashFactory,
+        ),
         onPressed: onPressed,
         child: Row(
           children: [
