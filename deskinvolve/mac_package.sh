@@ -6,6 +6,9 @@
 # The image is named <app>-<version>-<first 12 characters of the commit>-<arm64, x86_64 or
 # universal>.dmg, so an old file cannot be taken for a new one. The version is RELEASE in
 # src/our_update.rs. universal means both chips: every program in the app must then hold both.
+# The licence texts of everything bundled are collected here (licences.py), from the caches the build
+# used (CARGO_HOME, PUB_CACHE, VCPKG_ROOT) and from the flutter folder that holds the built app.
+# DESKINVOLVE_FLUTTER_DIR names that folder if the app was moved away from it.
 # An ad-hoc signature needs no Apple account. macOS therefore warns when the app is first opened.
 set -euo pipefail
 [ $# = 2 ] || { echo "usage: $0 <built .app> <output folder>"; exit 2; }
@@ -58,6 +61,9 @@ mkdir "$stage/image"
 app="$stage/image/$name.app"
 ditto "$built" "$app"
 cp "$root/LICENCE" "$root/deskinvolve/NOTICE.txt" "$app/Contents/Resources/"
+flutter=${DESKINVOLVE_FLUTTER_DIR:-$built/../../../../../..}
+python3 "$root/deskinvolve/licences.py" "$built" --flutter-dir "$flutter" \
+  --out "$app/Contents/Resources/THIRD-PARTY-LICENCES.txt"
 ln -s /Applications "$stage/image/Applications"
 
 # Debug notes name the folders of the computer that built the app. Nothing at run time needs them.
@@ -81,6 +87,6 @@ hdiutil create -quiet -volname "$name" -srcfolder "$stage/image" -format UDZO -f
 mkdir "$mount"
 hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mount" "$image"
 codesign --verify --deep --strict "$mount/$name.app"
-for file in LICENCE NOTICE.txt; do test -s "$mount/$name.app/Contents/Resources/$file"; done
+for file in LICENCE NOTICE.txt THIRD-PARTY-LICENCES.txt; do test -s "$mount/$name.app/Contents/Resources/$file"; done
 echo "architecture: $(lipo -archs "$mount/$name.app/Contents/MacOS/$name")"
 shasum -a 256 "$image"

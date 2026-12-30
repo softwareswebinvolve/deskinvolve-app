@@ -27,7 +27,7 @@ for target in "$@"; do
   done < <(find "$target" -type f -print0)
   # A Mac app may load libraries only from itself or from macOS.
   if [[ "$target" == *.app ]]; then
-    for file in LICENCE NOTICE.txt; do
+    for file in LICENCE NOTICE.txt THIRD-PARTY-LICENCES.txt; do
       [ -s "$target/Contents/Resources/$file" ] || { echo "MISSING $file in $target"; bad=1; }
     done
     # Without this text and right, macOS gives the app no microphone.
