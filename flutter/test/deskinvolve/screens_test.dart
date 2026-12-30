@@ -361,15 +361,25 @@ void main() {
           ),
           '2-end-and-back': EndView(onAnswer: (_) {}),
           '5-remove': RemoveView(name: 'Front desk PC', onAnswer: (_) {}),
-          '2-mac-permissions': MacPermissionsView(
-            allowed: const {
-              MacPermission.screen: true,
-              MacPermission.control: false,
-            },
-            onOpen: (_) {},
-            onClose: () {},
-          ),
+          for (final steps in [false, true])
+            '2-mac-permissions${steps ? '-27.3' : ''}': MacPermissionsView(
+              key: ValueKey(steps),
+              controlHasSteps: steps,
+              allowed: const {
+                MacPermission.screen: true,
+                MacPermission.control: false,
+              },
+              onOpen: (_) {},
+              onClose: () {},
+            ),
+          for (var step = 1; step <= MacOverrideStep.last; step++)
+            '2-mac-permissions-27.3-step-$step': MacOverrideStep(
+              step: step,
+              macHindi: hindi,
+              onStep: (_) {},
+            ),
           '3-mac-permission': MacPermissionsView(
+            controlHasSteps: true,
             allowed: const {MacPermission.keys: false},
             onOpen: (_) {},
             onClose: () {},

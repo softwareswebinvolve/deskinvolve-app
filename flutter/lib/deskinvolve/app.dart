@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
@@ -222,6 +223,8 @@ Future<void> showMacPermissions(
         stream: Stream.periodic(const Duration(seconds: 1)),
         builder: (_, __) => MacPermissionsView(
           allowed: readMacPermissions(support: support),
+          controlHasSteps:
+              MacPermission.controlHasSteps(Platform.operatingSystemVersion),
           onOpen: (permission) async {
             if (!support || await pressedHere()) openMacPermission(permission);
           },

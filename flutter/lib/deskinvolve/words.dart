@@ -283,6 +283,73 @@ class Words {
       _('So they can see your screen', 'ताकि वे आपकी स्क्रीन देख सकें');
   String macControl(bool macHindi) =>
       macHindi ? 'ऐक्सेसिबिलिटी' : 'Accessibility';
+
+  // From macOS 27.3 on. In quotes: exactly as in the settings of 27.3 (26C62).
+  String macOverride(bool macHindi) => macHindi
+      ? 'सिस्टम और ऐप सुरक्षा ओवरराइड'
+      : 'System & App Protection Override';
+  String macOverrideAll(bool macHindi) => macHindi
+      ? 'सिस्टम सुरक्षाएँ ओवरराइड करें'
+      : 'Override System Protections';
+  String macChooseApps(bool macHindi) =>
+      macHindi ? 'ऐप्स चुनें' : 'Choose Apps';
+  String macOk(bool macHindi) => macHindi ? 'ठीक' : 'OK';
+  List<String> macPoints(bool macHindi) => macHindi
+      ? const [
+          'अपने Mac, ऐप्स और सेटिंग को नियंत्रित करें',
+          'सब कुछ रीड कर सकेगा और निगरानी कर सकेगा',
+        ]
+      : const [
+          'Control Your Mac, Apps, and Settings',
+          'Read and Monitor Everything',
+        ];
+  String macAllowOverride(bool macHindi) => macHindi
+      ? 'सिस्टम और ऐप सुरक्षा ओवरराइड की अनुमति दें'
+      : 'Allow System & App Protection Override';
+  String get macIntroSteps => _(
+        'Press Open and follow the steps. You only do this once.',
+        '“खोलें” दबाइए और एक-एक करके बताए गए काम कीजिए। यह बस एक बार करना है।',
+      );
+  String macStep(int step, int last) =>
+      _('Step $step of $last', '$last में से चरण $step');
+  String get macStepAdd => _(
+        'Click + and choose DeskInvolve.',
+        '+ पर क्लिक कीजिए और DeskInvolve चुनिए।',
+      );
+  String get macStepAddMore => _(
+        'If your Mac already asks about DeskInvolve, press Next.',
+        'अगर आपका Mac पहले से DeskInvolve के बारे में पूछ रहा है, तो “आगे” दबाइए।',
+      );
+  String macStepChoose(bool macHindi) {
+    final name = macOverrideAll(macHindi);
+    return _('Choose “$name”.', '“$name” चुनिए।');
+  }
+
+  String macStepChooseMore(bool macHindi) {
+    final name = macChooseApps(macHindi);
+    return _(
+      'With “$name” they could not use the whole computer.',
+      '“$name” से वे पूरा कंप्यूटर नहीं चला पाएंगे।',
+    );
+  }
+
+  String macStepAllow(bool macHindi) {
+    final (ok, allow) = (macOk(macHindi), macAllowOverride(macHindi));
+    return _(
+      'Confirm both points with “$ok”, then click “$allow”.',
+      'दोनों बातों के लिए “$ok” दबाइए, फिर “$allow” पर क्लिक कीजिए।',
+    );
+  }
+
+  String get macStepAllowMore => _(
+        'Your Mac then asks for its password.',
+        'इसके बाद आपका Mac अपना पासवर्ड पूछेगा।',
+      );
+  String get macOverrideNote => _(
+        'This lets the person who helps you use your mouse and keyboard. You can take it back on the same page at any time: choose DeskInvolve and click “−”.',
+        'इससे आपकी मदद करने वाला आपका माउस और कीबोर्ड चला सकता है। आप इसे उसी पेज पर कभी भी हटा सकते हैं: DeskInvolve चुनकर “−” पर क्लिक कीजिए।',
+      );
+  String get next => _('Next', 'आगे');
   String get macControlWhy => _(
         'So they can use the mouse and keyboard',
         'ताकि वे माउस और कीबोर्ड चला सकें',

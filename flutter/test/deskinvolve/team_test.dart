@@ -505,6 +505,7 @@ void main() {
     await show(
       tester,
       MacPermissionsView(
+        controlHasSteps: false,
         allowed: const {
           MacPermission.screen: true,
           MacPermission.control: false,
@@ -522,6 +523,83 @@ void main() {
     expect(opened, [
       'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
     ]);
+  });
+
+  test('from macOS 27.3 on the Mac guide has steps', () {
+    for (final (system, steps) in [
+      ('Version 14.7 (Build 23H124)', false),
+      ('Version 15.7.1 (Build 24G231)', false),
+      ('Version 26.4 (Build 25E1)', false),
+      ('Version 27.0 (Build 26A1)', false),
+      ('Version 27.2.1 (Build 26B1)', false),
+      ('Version 27.3 (Build 26C62)', true),
+      ('Version 27.10 (Build 26F1)', true),
+      ('Version 28.0 (Build 27A1)', true),
+      // What a program that was built with old tools is told.
+      ('Version 16.3 (Build 25D1)', false),
+      ('Version 17.2 (Build 26B1)', false),
+      ('Version 17.3 (Build 26C62)', true),
+      ('', false),
+    ]) {
+      expect(MacPermission.controlHasSteps(system), steps, reason: system);
+    }
+  });
+
+  testWidgets('Mac guide on 27.3: one step at a time, until it is allowed', (
+    tester,
+  ) async {
+    final opened = <MacPermission>[];
+    final allowed = {MacPermission.screen: false, MacPermission.control: false};
+    for (final hindi in [false, true]) {
+      final words = Words(hindi);
+      for (final scale in [1.0, 2.0]) {
+        Future<void> guide() => show(
+              tester,
+              MacPermissionsView(
+                controlHasSteps: true,
+                allowed: {...allowed},
+                onOpen: opened.add,
+                onClose: () {},
+              ),
+              padded: true,
+              size: Size(360, scale == 1 ? 760 : 1700),
+              hindi: hindi,
+              textScale: scale,
+            );
+        opened.clear();
+        allowed[MacPermission.control] = false;
+        await tester.pumpWidget(const SizedBox());
+        await guide();
+        expect(find.text(words.macIntroSteps), findsOneWidget);
+        expect(find.text('System & App Protection Override'), findsOneWidget);
+        expect(find.text('Accessibility'), findsNothing);
+        expect(find.byKey(const Key('mac-note')), findsOneWidget);
+        await tester.tap(find.byKey(const Key('open-screen')));
+        await tester.pump();
+        expect(find.byType(MacOverrideStep), findsNothing);
+        await tester.tap(find.byKey(const Key('open-control')));
+        expect(opened, [MacPermission.screen, MacPermission.control]);
+        for (var step = 1; step <= 3; step++) {
+          await tester.pump();
+          expect(find.byKey(Key('mac-step-$step')), findsOneWidget);
+          expect(find.byType(MacOverrideStep), findsOneWidget);
+          await tester.tap(find.byKey(const Key('mac-step-next')),
+              warnIfMissed: false);
+        }
+        await tester.pump();
+        expect(find.text('Allow System & App Protection Override'),
+            findsOneWidget);
+        await tester.tap(find.byKey(const Key('mac-step-back')));
+        await tester.pump();
+        expect(find.byKey(const Key('mac-step-2')), findsOneWidget);
+        allowed[MacPermission.control] = true;
+        await guide();
+        expect(find.byType(MacOverrideStep), findsNothing);
+        expect(find.byIcon(Icons.check_circle), findsOneWidget);
+        expect(find.byKey(const Key('mac-note')), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      }
+    }
   });
 
   testWidgets('About: licence, origin and the exact source', (tester) async {
