@@ -371,7 +371,7 @@ impl RendezvousMediator {
                 && !crate::platform::installing_service()
             {
                 // Not before anyone may connect: until then our server hears nothing from here.
-                if !nat_tested {
+                if !nat_tested || Config::get_nat_type() == 0 {
                     nat_tested = true;
                     crate::test_nat_type();
                 }
@@ -1890,6 +1890,18 @@ pub mod tests {
         tokio::time::sleep(Duration::from_millis(2_500)).await;
         assert_eq!(*CONTACTS.lock().unwrap(), ["nat", "register"]);
         assert!(!turned_away().await);
+        // The test ended with "Get help" and had no answer: opening it starts it again.
+        for (nat_type, contacts) in [(0, 2), (1, 1)] {
+            Config::set_nat_type(nat_type);
+            crate::policy::app_window(false);
+            tokio::time::sleep(Duration::from_millis(1_500)).await;
+            CONTACTS.lock().unwrap().clear();
+            crate::policy::tests::open_help();
+            tokio::time::sleep(Duration::from_millis(2_500)).await;
+            let expected = &["nat", "register"][2 - contacts..];
+            assert_eq!(*CONTACTS.lock().unwrap(), expected);
+        }
+        Config::set_nat_type(0);
         start.abort();
 
         // Permanent access is the exception.

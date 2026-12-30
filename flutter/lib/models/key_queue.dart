@@ -11,7 +11,8 @@ class KeyQueue {
 
   /// A call takes well under a millisecond. After this long it will not answer any more, and the
   /// keyboard must not stay dead because of it. What was typed meanwhile is dropped then: it must
-  /// not arrive late, in whatever window is in front by that time. Releases are kept.
+  /// not arrive late, in whatever window is in front by that time. Releases are kept, so nothing
+  /// stays down; a modifier that is held during all this can be lost, and has to be pressed again.
   final Duration patience;
 
   final _waiting = Queue<_Call>();
@@ -48,7 +49,8 @@ class KeyQueue {
   }) {
     if (down) {
       _held[key] = release;
-    } else {
+    } else if (!click) {
+      // A repeated key is sent as clicks, and it is still down after them.
       _held.remove(key);
     }
     post(

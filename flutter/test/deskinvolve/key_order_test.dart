@@ -206,6 +206,21 @@ void main() {
     });
   });
 
+  test('a key that repeats is still down, and let go when the focus leaves',
+      () {
+    fakeAsync((time) {
+      var call = 0;
+      core.delay = () => Duration(hours: ++call == 2 ? 1 : 0);
+      input.inputKey('VK_A', down: true, press: false);
+      input.inputKey('VK_B');
+      input.inputKey('VK_A', press: true);
+      input.enterOrLeave(false);
+      time.elapse(const Duration(seconds: 3));
+      expect(core.arrived, ['VK_A+', 'VK_A-']);
+      time.elapse(const Duration(hours: 1));
+    });
+  });
+
   test('the first key is sent at once', () {
     final queue = KeyQueue();
     var sent = false;

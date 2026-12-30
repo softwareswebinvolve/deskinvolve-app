@@ -42,14 +42,16 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
     windowManager.addListener(this);
     watchHoldUps();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) => _read());
+    onMainWindowHidden = _lease.hidden;
     _lease.open();
     _read();
   }
 
   @override
   void dispose() {
-    // First, as in [onWindowClose].
-    _lease.close();
+    if (onMainWindowHidden == _lease.hidden) onMainWindowHidden = null;
+    // First, as in [onWindowClose], and for good.
+    _lease.closing();
     windowManager.removeListener(this);
     _timer.cancel();
     super.dispose();
@@ -60,18 +62,14 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
   /// Quitting or killing it does the same without this.
   @override
   void onWindowClose() {
-    // First, so that nothing that goes wrong below leaves the door open.
-    _lease.close();
+    _lease.closing();
     _cancelHelp();
     closeDialogs(context);
   }
 
   /// The window can come back without a new start, by a click on the Dock icon.
   @override
-  void onWindowFocus() async {
-    // A late event of a window that has just been closed does not open it again.
-    if (await windowManager.isVisible() && mounted) _lease.open();
-  }
+  void onWindowFocus() => _lease.focused(windowManager.isVisible);
 
   Future<void> _cancelHelp() async {
     await bind.mainSetCommon(key: 'help-request-cancel', value: '');

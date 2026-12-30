@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_hbb/deskinvolve/open_lease.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -26,5 +28,41 @@ void main() {
     for (var i = 1; i < numbers.length; i++) {
       expect(numbers[i], greaterThan(numbers[i - 1]));
     }
+  });
+
+  testWidgets('rule 2: no focus event opens a window that is closing',
+      (tester) async {
+    final said = <String>[];
+    final lease = OpenLease(said.add);
+    var visible = Completer<bool>();
+    Future<bool> isVisible() => visible.future;
+    Future<String> after(void Function() what) async {
+      said.clear();
+      what();
+      await tester.pump(const Duration(milliseconds: 1500));
+      return said.map((s) => s[0]).join();
+    }
+
+    lease.open();
+    // Before the close, with the answer after it.
+    expect(await after(() => lease.focused(isVisible)), 'Y');
+    expect(await after(lease.closing), 'N');
+    expect(await after(() => visible.complete(true)), '');
+    // While it leaves full screen: it is still visible.
+    expect(await after(() => lease.focused(isVisible)), '');
+    // Closed twice, or an earlier question answered after it was hidden.
+    visible = Completer();
+    expect(await after(lease.hidden), 'N');
+    expect(await after(() => lease.focused(isVisible)), '');
+    expect(await after(lease.closing), 'N');
+    expect(await after(lease.hidden), 'N');
+    expect(await after(() => visible.complete(true)), '');
+    // A late event of the hidden window.
+    visible = Completer()..complete(false);
+    expect(await after(() => lease.focused(isVisible)), '');
+    // A click on the Dock icon.
+    visible = Completer()..complete(true);
+    expect(await after(() => lease.focused(isVisible)), 'YY');
+    lease.close();
   });
 }
