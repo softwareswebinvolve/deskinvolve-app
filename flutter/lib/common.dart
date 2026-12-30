@@ -2204,10 +2204,10 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
           ? linkComputerId(uriString)
           : argumentsComputerId(cmdArgs ?? const []);
   if (id == null) return false;
-  Future.delayed(Duration.zero, () async {
-    await windowOnTop(null);
-    askToConnect(id);
-  });
+  Future.delayed(
+    Duration.zero,
+    () => askToConnect(id, toFront: () => windowOnTop(null)),
+  );
   return true;
 }
 

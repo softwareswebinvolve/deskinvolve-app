@@ -355,8 +355,8 @@ class Words {
       );
   String askConnect(String id) => _('Connect to $id?', '$id से जुड़ना है?');
   String get askConnectMore => _(
-        'A link asked for this. Choose how to connect.',
-        'एक लिंक ने यह मांगा है। चुनें कि कैसे जुड़ना है।',
+        'This was opened by a link. Choose how to connect.',
+        'यह एक लिंक से खुला है। चुनिए कि कैसे जुड़ना है।',
       );
   String get askThem => _('Ask them to accept', 'उनसे अनुमति मांगें');
   String get usePassword => _('Use password', 'पासवर्ड से जुड़ें');
@@ -428,6 +428,12 @@ class Words {
       return _(
         'DeskInvolve is open twice on this computer. Close the other window, then press Connect.',
         'इस कंप्यूटर पर DeskInvolve दो बार खुला है। दूसरी विंडो बंद कीजिए, फिर “जुड़ें” दबाइए।',
+      );
+    }
+    if (has('cannot check this computer right now')) {
+      return _(
+        "DeskInvolve can't check this computer right now. Restart it, then try again.",
+        'DeskInvolve अभी इस कंप्यूटर की जांच नहीं कर पा रहा है। कंप्यूटर रीस्टार्ट करके फिर कोशिश कीजिए।',
       );
     }
     if (has('old DeskInvolveSupport app'))

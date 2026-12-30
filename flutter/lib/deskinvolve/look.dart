@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:get/get.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
@@ -499,6 +500,29 @@ Future<T?> showOurDialog<T>(
         ),
       ),
     ));
+
+/// The same, but closes without an answer as soon as [sessions] is a number that [over] picks.
+Future<T?> showOurDialogUntil<T>(
+  BuildContext context,
+  Words words,
+  WidgetBuilder builder, {
+  required RxInt sessions,
+  required bool Function(int count) over,
+}) async {
+  BuildContext? inside;
+  final watch = ever(sessions, (count) {
+    final open = inside;
+    if (over(count) && open != null && open.mounted) Navigator.of(open).pop();
+  });
+  try {
+    return await showOurDialog<T>(context, words, (context) {
+      inside = context;
+      return builder(context);
+    });
+  } finally {
+    watch.dispose();
+  }
+}
 
 /// A window that comes back later starts without an old dialog.
 void closeDialogs(BuildContext context) =>

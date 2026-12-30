@@ -9,6 +9,7 @@ import 'package:get/get.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'app.dart';
+import 'home.dart' show Side, openSide;
 import 'links.dart';
 import 'look.dart';
 import 'mac_permissions.dart';
@@ -191,14 +192,28 @@ bool nameAllowed(String name) =>
 
 var _asking = false;
 
+/// While somebody can come in or is in, a link could be theirs.
+bool linksWelcome(Side side, int sessions) =>
+    side != Side.getHelp && sessions == 0;
+
 /// For links: nothing happens until the person using this app chooses how to connect. A
-/// password never comes from the link; it is typed in the session window.
-Future<void> askToConnect(String id) async {
-  final context = globalKey.currentContext;
-  if (context == null || _asking) return;
+/// password never comes from the link; it is typed in the session window. [toFront] brings the
+/// window up when there is something to ask.
+Future<void> askToConnect(
+  String id, {
+  required Future<void> Function() toFront,
+}) async {
+  if (_asking) return;
   _asking = true;
   try {
-    final answer = await showOurDialog<LinkAnswer>(
+    final sessions = stateGlobal.videoConnCount;
+    Future<bool> welcome() async =>
+        linksWelcome(openSide.value, await readConnectStatus());
+    if (!await welcome()) return;
+    await toFront();
+    final context = globalKey.currentContext;
+    if (context == null || !context.mounted) return;
+    final answer = await showOurDialogUntil<LinkAnswer>(
       context,
       currentWords(),
       (context) => AskToConnectView(
@@ -212,12 +227,16 @@ Future<void> askToConnect(String id) async {
           if (context.mounted) Navigator.of(context).pop(answer);
         },
       ),
+      sessions: sessions,
+      over: (count) => count > 0,
     );
+    if (answer == null || answer == LinkAnswer.cancel) return;
+    if (!await welcome() || !context.mounted) return;
     if (answer == LinkAnswer.askThem) {
-      connect(context, id, loginMethod: 'request-approval');
+      await connect(context, id, loginMethod: 'request-approval');
     } else if (answer == LinkAnswer.password) {
       await askPasswordFirst();
-      connect(context, id);
+      if (context.mounted) await connect(context, id);
     }
   } finally {
     _asking = false;

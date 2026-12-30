@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common.dart' show globalKey;
 import 'package:flutter_hbb/deskinvolve/about.dart';
+import 'package:flutter_hbb/deskinvolve/home.dart' show Side, openSide;
 import 'package:flutter_hbb/deskinvolve/links.dart';
 import 'package:flutter_hbb/deskinvolve/look.dart';
 import 'package:flutter_hbb/deskinvolve/mac_permissions.dart';
@@ -11,9 +13,33 @@ import 'package:flutter_hbb/deskinvolve/session_dialogs.dart';
 import 'package:flutter_hbb/deskinvolve/team_screen.dart';
 import 'package:flutter_hbb/deskinvolve/team_view.dart';
 import 'package:flutter_hbb/deskinvolve/words.dart';
+import 'package:flutter_hbb/generated_bridge.dart';
+import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'screens.dart';
+
+class _Core extends Fake implements RustdeskImpl {
+  var sessions = 0;
+  final stored = <String>[];
+
+  @override
+  Future<String> mainGetConnectStatus({dynamic hint}) async =>
+      '{"status_num": 1, "video_conn_count": $sessions}';
+  @override
+  String mainGetLocalOption({required String key, dynamic hint}) =>
+      key == 'staff-name' ? 'Ravi Kumar' : '';
+  @override
+  String mainGetCommonSync({required String key, dynamic hint}) => 'true';
+  @override
+  Future<void> mainSetLocalOption({
+    required String key,
+    required String value,
+    dynamic hint,
+  }) async =>
+      stored.add('$key=$value');
+}
 
 void main() {
   setUpAll(loadFonts);
@@ -257,6 +283,61 @@ void main() {
     expect(calls, ['connect:123456789', 'failed', 'connect:123456789']);
   });
 
+  test('links are ignored while somebody can come in or is in', () {
+    expect(linksWelcome(Side.choice, 0), isTrue);
+    expect(linksWelcome(Side.giveHelp, 0), isTrue);
+    expect(linksWelcome(Side.getHelp, 0), isFalse);
+    for (final side in Side.values) {
+      expect(linksWelcome(side, 1), isFalse);
+    }
+  });
+
+  testWidgets('a link asks only when it may, and a session ends the question', (
+    tester,
+  ) async {
+    final core = _Core();
+    platformFFI.setBindingForTesting(core);
+    addTearDown(() => openSide.value = Side.choice);
+    addTearDown(() => stateGlobal.videoConnCount.value = 0);
+    await tester.pumpWidget(
+      MaterialApp(navigatorKey: globalKey, home: const SizedBox()),
+    );
+    var raised = 0;
+    Future<void> link() async {
+      askToConnect('123456789', toFront: () async => raised++);
+      await tester.pumpAndSettle();
+    }
+
+    final question = find.byType(AskToConnectView);
+    openSide.value = Side.getHelp;
+    await link();
+    openSide.value = Side.giveHelp;
+    core.sessions = 1;
+    await link();
+    expect(question, findsNothing);
+    expect(raised, 0, reason: 'not even the window comes up');
+
+    core.sessions = 0;
+    await link();
+    expect(question, findsOneWidget);
+    expect(raised, 1);
+    expect(find.text('Connect to 123 456 789?'), findsOneWidget);
+    expect(find.textContaining('opened by a link'), findsOneWidget);
+    stateGlobal.videoConnCount.value = 1;
+    await tester.pumpAndSettle();
+    expect(question, findsNothing);
+    expect(core.stored, isEmpty);
+
+    // Somebody came in between the last look and the press: `connect` would fail here.
+    core.sessions = 0;
+    await link();
+    expect(question, findsOneWidget);
+    core.sessions = 1;
+    await tester.tap(find.byKey(const Key('ask-them')));
+    await tester.pumpAndSettle();
+    expect(question, findsNothing);
+  });
+
   test('the way to get rid of the old app is that of the system', () {
     const text = 'The old DeskInvolveSupport app is still running. Quit it.';
     for (final hindi in [false, true]) {
@@ -292,7 +373,8 @@ void main() {
       for (final match in RegExp(
         r'(?:pub )?const [A-Z_]+: &str =\s*"([^"]+)";',
       ).allMatches(source))
-        match[1]!,
+        // Not the name of a program.
+        if (match[1]!.contains(' ')) match[1]!,
       'The old DeskInvolveSupport app is still running on this computer. Quit or uninstall it, then try again.',
     ].toSet();
     expect(texts.length, greaterThanOrEqualTo(7));

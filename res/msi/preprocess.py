@@ -416,6 +416,16 @@ def gen_custom_ARPSYSTEMCOMPONENT(args, _dist_dir):
         return False
     return gen_install_state_values()
 
+def conn_type_problem(app_name, conn_type):
+    """Before anything is written: without it DeskInvolve would get upstream's printer and a
+    folder that other users may be able to write to, with a service in it that runs as SYSTEM."""
+    if conn_type not in ("", "incoming", "outgoing", "both"):
+        return f"--conn-type {conn_type} is not known"
+    if app_name.lower().startswith("deskinvolve") and conn_type != "both":
+        return f"{app_name} needs --conn-type both"
+    return None
+
+
 def gen_conn_type(args):
     def func(lines, index_start):
         indent = g_indent_unit * 3
@@ -522,6 +532,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     app_name = args.app_name
+    problem = conn_type_problem(app_name, args.conn_type)
+    if problem:
+        parser.error(problem)
     dist_dir = Path(sys.argv[0]).parent.joinpath(args.dist_dir).resolve()
 
     if not prepare_resources():

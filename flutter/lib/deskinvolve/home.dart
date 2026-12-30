@@ -88,22 +88,15 @@ class _HomeSidesState extends State<HomeSides> {
   }
 
   /// Asks before "Back" sends somebody away. The question goes when they leave by themselves.
-  Future<bool> _end() async {
-    BuildContext? question;
-    final left = ever(widget.sessions, (count) {
-      final open = question;
-      if (count == 0 && open != null && open.mounted) Navigator.of(open).pop();
-    });
-    try {
-      final end = await showOurDialog<bool>(context, widget.words(), (context) {
-        question = context;
-        return EndView(onAnswer: (end) => Navigator.of(context).pop(end));
-      });
-      return end == true;
-    } finally {
-      left.dispose();
-    }
-  }
+  Future<bool> _end() async =>
+      await showOurDialogUntil<bool>(
+        context,
+        widget.words(),
+        (context) => EndView(onAnswer: (end) => Navigator.of(context).pop(end)),
+        sessions: widget.sessions,
+        over: (count) => count == 0,
+      ) ??
+      false;
 
   @override
   Widget build(BuildContext context) => Obx(() {
