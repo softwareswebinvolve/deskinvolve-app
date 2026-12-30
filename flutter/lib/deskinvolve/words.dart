@@ -67,6 +67,7 @@ class Words {
       );
   String get endYes => _('End and go back', 'बंद करके वापस जाएं');
   String get endNo => _('Stay connected', 'जुड़े रहने दें');
+  String get ending => _('Ending the session…', 'कनेक्शन बंद हो रहा है…');
   String get notEnded => _(
         'The session is still open. Press Disconnect, or close DeskInvolve.',
         'कनेक्शन अभी बंद नहीं हुआ है। “डिस्कनेक्ट करें” दबाइए, या DeskInvolve बंद कर दीजिए।',

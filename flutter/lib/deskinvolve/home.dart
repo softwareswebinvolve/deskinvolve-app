@@ -86,11 +86,14 @@ class _HomeSidesState extends State<HomeSides> {
     if (_ending) return;
     if (openSide.value == Side.getHelp && widget.sessions.value > 0) {
       if (!await _end() || !mounted) return;
-      widget.onEndSessions();
-      _ending = true;
-      final ended = await _ended();
-      _ending = false;
+      // First "Get help" goes, and with it the door for the next one (`OpenLease`).
+      setState(() => _ending = true);
+      await WidgetsBinding.instance.endOfFrame;
       if (!mounted) return;
+      widget.onEndSessions();
+      final ended = await _ended();
+      if (!mounted) return;
+      setState(() => _ending = false);
       // Going back would look as if nobody were connected any more.
       if (!ended) return widget.onSay(widget.words().notEnded);
     }
@@ -149,12 +152,20 @@ class _HomeSidesState extends State<HomeSides> {
                 Expanded(
                   child: switch (side) {
                     Side.choice => _choice(words),
-                    Side.getHelp => widget.getHelp(context),
+                    Side.getHelp => _ending
+                        ? Center(
+                            child: Text(
+                              words.ending,
+                              key: const Key('ending'),
+                              style: Look.body,
+                            ),
+                          )
+                        : widget.getHelp(context),
                     Side.giveHelp => widget.giveHelp(context),
                   },
                 ),
                 // Never scrolled away. "Get help" shows it itself, with its button.
-                if (side != Side.getHelp) _permanentLine(words),
+                if (side != Side.getHelp || _ending) _permanentLine(words),
               ],
             ),
           ),

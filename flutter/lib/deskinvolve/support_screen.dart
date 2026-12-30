@@ -96,8 +96,13 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
         permissions: readMacPermissions(support: true).values,
         service: stateGlobal.svcStatus.value,
       );
-      if (sessions > 0 && help != Help.idle.name) {
-        // They are in: the request has done its work.
+      // Without "Get help" the server may not be reached either, so this does not wait for it.
+      final oldApp = sessions == 0 && _password.isEmpty
+          ? await bind.mainGetCommon(key: 'old-app')
+          : 'no';
+      if ((sessions > 0 || oldApp != 'no') && help != Help.idle.name) {
+        // They are in, so it has done its work. Or nobody can come because of the old app, and the
+        // button to cancel it is gone.
         bind.mainSetCommon(key: 'help-request-cancel', value: '');
       }
       if (!mounted) return;
@@ -109,10 +114,6 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
       final none =
           reach == Reach.ready && sessions == 0 && _shownPassword.isEmpty;
       none ? _without.start() : (_without..stop()).reset();
-      // Without "Get help" the server may not be reached either, so this does not wait for it.
-      final oldApp = sessions == 0 && _shownPassword.isEmpty
-          ? await bind.mainGetCommon(key: 'old-app')
-          : 'no';
       final givesHelp =
           none && await bind.mainGetCommon(key: 'gives-help') == 'true';
       if (!mounted) return;
@@ -138,9 +139,11 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
   }
 
   /// While someone is connected it is hidden, and changed afterwards.
-  String get _shownPassword {
+  String get _shownPassword => _sessions > 0 ? '' : _password;
+
+  String get _password {
     final password = gFFI.serverModel.serverPasswd.text;
-    return password == '-' || _sessions > 0 ? '' : password;
+    return password == '-' ? '' : password;
   }
 
   void _copy(String text) => Clipboard.setData(ClipboardData(text: text));
@@ -154,31 +157,14 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
   }
 
   Future<void> _showPermanent() async {
-    if (_sessions > 0) {
-      // The core refuses it as well (`src/ipc.rs`).
-      await showOurDialog(
-        context,
-        currentWords(),
-        (context) => Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(currentWords().permanentBusy),
-            const SizedBox(height: 12),
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: Text(currentWords().close),
-            ),
-          ],
-        ),
-      );
-      return;
-    }
+    final connected = _sessions > 0;
     final installed = bind.mainIsInstalled();
     await showOurDialog(context, currentWords(), clickOutsideCloses: false, (
       context,
     ) {
-      _permanentOpen = context;
+      if (!connected) _permanentOpen = context;
       return PermanentAccessView(
+        connected: connected,
         onMac: isMacOS && !installed,
         state: _permanent,
         needsInstall: !installed ||

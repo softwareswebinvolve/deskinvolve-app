@@ -563,7 +563,12 @@ class PermanentAccessView extends StatefulWidget {
     required this.onCopy,
     required this.onClose,
     required this.pressedHere,
+    this.connected = false,
   });
+
+  /// Somebody is connected. Then it can only be turned off, as in the core (`src/ipc.rs`): they
+  /// must not see a new password.
+  final bool connected;
 
   /// See [SupportHomeView.pressedHere].
   final Future<bool> Function() pressedHere;
@@ -693,6 +698,8 @@ class _PermanentAccessViewState extends State<PermanentAccessView> {
                       }),
               child: Text(words.permanentOff),
             ),
+          ] else if (widget.connected) ...[
+            Text(words.permanentBusy, key: const Key('permanent-busy')),
           ] else if (widget.needsInstall) ...[
             Text(
               widget.onMac ? words.permanentInstallMac : words.permanentInstall,

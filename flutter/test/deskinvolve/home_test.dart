@@ -75,7 +75,10 @@ void main() {
         giveHelp: (_) => const Text('Connect'),
         permanent: () async => permanent,
         sessions: sessions,
-        onEndSessions: () => ended++,
+        onEndSessions: () {
+          expect(said.last[0], 'N', reason: 'the door is closed first');
+          ended++;
+        },
         onSay: told.add,
         onAbout: () => abouts++,
         onLanguage: (value) {
@@ -182,9 +185,11 @@ void main() {
       expect(told, isEmpty);
       await tester.pump(const Duration(seconds: 6));
       expect(told, [Words(language).notEnded]);
+      await tester.pump();
+      expect(find.text('ID and password'), findsOneWidget);
       expect(openSide.value, Side.getHelp);
       expect(left, isEmpty);
-      expect(states(), 'Y');
+      expect(said.last[0], 'Y');
 
       ended = 0;
       told.clear();
@@ -192,6 +197,9 @@ void main() {
       await tester.tap(find.byKey(const Key('end-yes')));
       await tester.pumpAndSettle();
       expect(openSide.value, Side.getHelp, reason: 'still connected');
+      expect(said.last[0], 'N', reason: 'the door is closed before they go');
+      expect(find.byKey(const Key('ending')), findsOneWidget);
+      expect(find.text('ID and password'), findsNothing);
       sessions.value = 0;
       await tester.pumpAndSettle();
       expect(ended, 1);

@@ -314,6 +314,36 @@ void main() {
     }
   });
 
+  testWidgets('permanent access can be turned off while somebody is connected',
+      (tester) async {
+    var on = true;
+    Widget view(Permanent state) => PermanentAccessView(
+          key: ValueKey(state),
+          connected: true,
+          state: state,
+          needsInstall: false,
+          onMac: false,
+          pressedHere: () async => throw 'turning off never waits',
+          makePassword: () async => throw 'no new password',
+          turnOff: () async {
+            on = false;
+            return true;
+          },
+          onInstall: () {},
+          onCopy: (_) {},
+          onClose: () {},
+        );
+    await show(tester, view(Permanent.on), padded: true);
+    await tester.tap(find.byKey(const Key('permanent-off')));
+    await tester.pumpAndSettle();
+    expect(on, isFalse);
+    expect(find.byKey(const Key('permanent-busy')), findsOneWidget);
+    await show(tester, view(Permanent.off), padded: true);
+    expect(find.byKey(const Key('permanent-busy')), findsOneWidget);
+    expect(find.byKey(const Key('permanent-off')), findsNothing);
+    expect(find.byType(ElevatedButton), findsNothing);
+  });
+
   test('a missing password has a reason only when there is one', () {
     NoPassword why(int seconds, {int sessions = 0, bool gives = false}) =>
         noPasswordReason(
