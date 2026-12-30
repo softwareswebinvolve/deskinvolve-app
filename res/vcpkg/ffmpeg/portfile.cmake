@@ -36,7 +36,18 @@ vcpkg_from_github(
     patch/0013-fix-qsv-encode-timeouts.patch
     patch/0014-fix-qsv-encode-buffer.patch
     patch/0015-fix-hybrid-mp4-finalization.patch
+    patch/0016-hevc-reject-layer-0.patch
+    patch/0017-hevc-collocated-motion-field.patch
 )
+
+# Built programs carry the version of this port, in the message of the check that patch 0016
+# corrects. deskinvolve/check_release.sh looks for it, so that an old library is noticed. Raise
+# "port-version" in vcpkg.json with every change here.
+file(READ "${CURRENT_PORT_DIR}/vcpkg.json" PORT_JSON)
+string(JSON PORT_VERSION GET "${PORT_JSON}" "port-version")
+vcpkg_replace_string("${SOURCE_PATH}/libavcodec/hevc/ps.c"
+    "Invalid layer_id_in_nuh[1]: %d"
+    "Invalid layer_id_in_nuh[1]: %d (DeskInvolve FFmpeg ${VERSION}-${PORT_VERSION})")
 
 if(SOURCE_PATH MATCHES " ")
     message(FATAL_ERROR "Error: ffmpeg will not build with spaces in the path. Please use a directory with no spaces")

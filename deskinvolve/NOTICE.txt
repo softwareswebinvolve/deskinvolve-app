@@ -6,6 +6,9 @@ It is not made or supported by the RustDesk developers.
 Copyright (c) Webinvolve (changes)
 Copyright (c) Purslane Tech Pte. Ltd. and the RustDesk contributors
 
+Contains FFmpeg 7.1.6 (https://ffmpeg.org), Copyright (c) the FFmpeg developers, under the GNU
+LGPL version 2.1 or later; the Windows version contains it under the GNU GPL version 2 or later.
+
 Free software under the GNU Affero General Public License, version 3 (see the file LICENCE),
 without any warranty.
 

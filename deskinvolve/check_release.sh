@@ -4,6 +4,10 @@
 set -euo pipefail
 [ $# -gt 0 ] || { echo "usage: $0 <file or .app> ..."; exit 2; }
 bad=0
+# The text that res/vcpkg/ffmpeg/portfile.cmake puts into the library.
+port="$(dirname "$0")/../res/vcpkg/ffmpeg/vcpkg.json"
+version() { sed -n "s/^  \"$1\": \"\{0,1\}\([0-9.]*\)\"\{0,1\},\$/\1/p" "$port"; }
+ffmpeg="(DeskInvolve FFmpeg $(version version)-$(version port-version))"
 for target in "$@"; do
   [ -e "$target" ] || { echo "missing: $target"; exit 2; }
   while IFS= read -r -d '' file; do
@@ -39,10 +43,10 @@ for target in "$@"; do
            { echo "WRONG LINK TYPE in $target"; bad=1; } ;;
     esac
   fi
-  # The FFmpeg before 7.1.6, which a cached build of the hwcodec crate would keep, lacks this check.
-  if [[ "$target" == *.app ]] && ! LC_ALL=C grep -aqF 'Too many slices (%d)' \
+  # A cached build of the hwcodec crate would keep an older library.
+  if [[ "$target" == *.app ]] && ! LC_ALL=C grep -aqF "$ffmpeg" \
     "$target/Contents/Frameworks/liblibrustdesk.dylib"; then
-    echo "OLD FFmpeg in $target: run cargo clean -p hwcodec and build again"; bad=1
+    echo "OLD FFmpeg in $target, not \"$ffmpeg\": run cargo clean -p hwcodec and build again"; bad=1
   fi
   if [[ "$target" == *.app ]] && command -v otool >/dev/null; then
     while IFS= read -r -d '' file; do
