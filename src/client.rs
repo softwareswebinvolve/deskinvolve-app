@@ -350,6 +350,62 @@ static UDP_UAT_ERR_LOG: LogThrottle = LogThrottle::new(ICE_LOG_INTERVAL);
 static UNEXPECTED_ICE_LOG: LogThrottle = LogThrottle::new(ICE_LOG_INTERVAL);
 static PENDING_ICE_FULL_LOG: LogThrottle = LogThrottle::new(ICE_LOG_INTERVAL);
 
+/// How long the direct attempts may take while there is a relay to fall back on. A path that works
+/// stands within a few round trips; before, two ordinary networks between which none works made
+/// the person wait for `CONNECT_TIMEOUT`.
+const DIRECT_LIMIT: u64 = 3_000;
+
+fn direct_timeout(
+    is_local: bool,
+    peer_nat_type: NatType,
+    my_nat_type: i32,
+    relay_known: bool,
+    direct_failures: i32,
+    punch_time_used: u64,
+) -> u64 {
+    const MIN: u64 = 1000;
+    if is_local || peer_nat_type == NatType::SYMMETRIC {
+        return MIN;
+    }
+    if !relay_known {
+        return CONNECT_TIMEOUT;
+    }
+    let mut connect_timeout = 0;
+    if peer_nat_type == NatType::ASYMMETRIC {
+        if my_nat_type == NatType::ASYMMETRIC as i32 {
+            connect_timeout = CONNECT_TIMEOUT;
+            if direct_failures > 0 {
+                connect_timeout = punch_time_used * 6;
+            }
+        } else if my_nat_type == NatType::SYMMETRIC as i32 {
+            connect_timeout = MIN;
+        }
+    }
+    if connect_timeout == 0 {
+        let n = if direct_failures > 0 { 3 } else { 6 };
+        connect_timeout = punch_time_used * (n as u64);
+    }
+    connect_timeout.clamp(MIN, DIRECT_LIMIT)
+}
+
+/// The request reaches the other computer over UDP and can be lost, so the first ones do not wait
+/// as long as the last.
+fn relay_answer_timeout(attempt: u64) -> u64 {
+    CONNECT_TIMEOUT * attempt.min(3) / 3
+}
+
+/// One direct attempt as a whole: over UDP the punch comes before the timeout of the connection.
+async fn direct_attempt<T>(
+    relay_known: bool,
+    attempt: impl std::future::Future<Output = ResultType<T>>,
+) -> ResultType<T> {
+    if relay_known {
+        timeout(DIRECT_LIMIT, attempt).await?
+    } else {
+        attempt.await
+    }
+}
+
 fn request_allows_tcp_punch(webrtc_sdp_offer: &str) -> bool {
     // WebRTC trickle ICE retains the rendezvous socket as its signaling bridge. Only a request
     // without an offer may close that socket and reuse its local address for TCP punching.
@@ -1414,37 +1470,19 @@ impl Client {
         // guard's drop. Disarmed only once WebRTC is the confirmed winning, secured transport.
         let mut webrtc_guard = webrtc_offerer.map(OffererGuard::new);
         let direct_failures = interface.get_lch().read().unwrap().direct_failures;
-        let mut connect_timeout = 0;
-        const MIN: u64 = 1000;
-        if is_local || peer_nat_type == NatType::SYMMETRIC {
-            connect_timeout = MIN;
-        } else {
-            if relay_server.is_empty() {
-                connect_timeout = CONNECT_TIMEOUT;
-            } else {
-                if peer_nat_type == NatType::ASYMMETRIC {
-                    let mut my_nat_type = my_nat_type;
-                    if my_nat_type == NatType::UNKNOWN_NAT as i32 {
-                        my_nat_type = crate::get_nat_type(100).await;
-                    }
-                    if my_nat_type == NatType::ASYMMETRIC as i32 {
-                        connect_timeout = CONNECT_TIMEOUT;
-                        if direct_failures > 0 {
-                            connect_timeout = punch_time_used * 6;
-                        }
-                    } else if my_nat_type == NatType::SYMMETRIC as i32 {
-                        connect_timeout = MIN;
-                    }
-                }
-                if connect_timeout == 0 {
-                    let n = if direct_failures > 0 { 3 } else { 6 };
-                    connect_timeout = punch_time_used * (n as u64);
-                }
-            }
-            if connect_timeout < MIN {
-                connect_timeout = MIN;
-            }
+        let mut my_nat_type = my_nat_type;
+        if my_nat_type == NatType::UNKNOWN_NAT as i32 && peer_nat_type == NatType::ASYMMETRIC {
+            my_nat_type = crate::get_nat_type(100).await;
         }
+        let relay_known = !relay_server.is_empty();
+        let connect_timeout = direct_timeout(
+            is_local,
+            peer_nat_type,
+            my_nat_type,
+            relay_known,
+            direct_failures,
+            punch_time_used,
+        );
         log::info!("peer address: {}, timeout: {}", peer, connect_timeout);
         let start = std::time::Instant::now();
 
@@ -1455,7 +1493,7 @@ impl Client {
             let fut = connect_tcp_local(peer, Some(local_addr), connect_timeout);
             direct_futures.push(
                 async move {
-                    let conn = fut.await?;
+                    let conn = direct_attempt(relay_known, fut).await?;
                     Ok((conn, None, "TCP", true))
                 }
                 .boxed(),
@@ -1464,8 +1502,8 @@ impl Client {
         if let Some(udp_socket_nat) = udp_socket_nat {
             direct_futures.push(
                 async move {
-                    let (conn, kcp, typ) =
-                        udp_nat_connect(udp_socket_nat, "UDP", connect_timeout).await?;
+                    let fut = udp_nat_connect(udp_socket_nat, "UDP", connect_timeout);
+                    let (conn, kcp, typ) = direct_attempt(relay_known, fut).await?;
                     Ok((conn, kcp, typ, true))
                 }
                 .boxed(),
@@ -1474,8 +1512,8 @@ impl Client {
         if let Some(udp_socket_v6) = udp_socket_v6 {
             direct_futures.push(
                 async move {
-                    let (conn, kcp, typ) =
-                        udp_nat_connect(udp_socket_v6, "IPv6", connect_timeout).await?;
+                    let fut = udp_nat_connect(udp_socket_v6, "IPv6", connect_timeout);
+                    let (conn, kcp, typ) = direct_attempt(relay_known, fut).await?;
                     Ok((conn, kcp, typ, true))
                 }
                 .boxed(),
@@ -1820,7 +1858,7 @@ impl Client {
             socket.send(&msg_out).await?;
 
             if let Some(msg_in) =
-                crate::get_next_nonkeyexchange_msg(&mut socket, Some(CONNECT_TIMEOUT)).await
+                crate::get_next_nonkeyexchange_msg(&mut socket, Some(relay_answer_timeout(i))).await
             {
                 if let Some(rendezvous_message::Union::RelayResponse(rs)) = msg_in.union {
                     if !rs.refuse_reason.is_empty() {
@@ -5378,6 +5416,83 @@ async fn udp_nat_connect(
             anyhow!(err)
         })?;
     Ok((res.1, Some(res.0), typ))
+}
+
+#[cfg(test)]
+mod direct_or_relay_tests {
+    use super::*;
+
+    const NATS: [NatType; 3] = [
+        NatType::UNKNOWN_NAT,
+        NatType::ASYMMETRIC,
+        NatType::SYMMETRIC,
+    ];
+
+    #[test]
+    fn nobody_waits_long_for_a_direct_path_when_there_is_a_relay() {
+        for peer in NATS {
+            for my in NATS {
+                for failures in [0, 1] {
+                    for punch in [10, 400, 2_000, 9_000] {
+                        let limit = |relay| {
+                            direct_timeout(false, peer, my as i32, relay, failures, punch)
+                        };
+                        assert!((1_000..=3_000).contains(&limit(true)));
+                        let alone = if peer == NatType::SYMMETRIC {
+                            1_000
+                        } else {
+                            CONNECT_TIMEOUT
+                        };
+                        assert_eq!(limit(false), alone, "as before");
+                    }
+                }
+            }
+        }
+        let first = direct_timeout(false, NATS[1], NATS[1] as i32, true, 0, 300);
+        assert_eq!(first, 3_000, "the first time between two ordinary networks");
+        assert_eq!([1, 2, 3].map(relay_answer_timeout), [6_000, 12_000, 18_000]);
+    }
+
+    async fn pair() -> (Arc<UdpSocket>, Arc<UdpSocket>) {
+        let (a, b) = (
+            UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+            UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+        );
+        a.connect(b.local_addr().unwrap()).await.unwrap();
+        b.connect(a.local_addr().unwrap()).await.unwrap();
+        (Arc::new(a), Arc::new(b))
+    }
+
+    #[tokio::test]
+    async fn a_path_that_works_is_used_and_another_one_given_up() {
+        // The other computer answers after a second and a half.
+        let (here, there) = pair().await;
+        let other = tokio::spawn(async move {
+            hbb_common::sleep(1.5).await;
+            let first = crate::punch_udp(there.clone(), true).await.unwrap();
+            let stream = KcpStream::accept(there, Duration::from_secs(5), first).await;
+            hbb_common::sleep(1.).await;
+            stream.is_ok()
+        });
+        let limit = direct_timeout(false, NATS[1], NATS[1] as i32, true, 0, 300);
+        let direct = direct_attempt(true, udp_nat_connect(here, "UDP", limit)).await;
+        assert_eq!(direct.map(|c| c.2).unwrap(), "UDP");
+        assert!(other.await.unwrap());
+
+        // The hole opens, and then nothing more comes.
+        let (here, there) = pair().await;
+        let other = tokio::spawn(async move {
+            hbb_common::sleep(1.5).await;
+            crate::punch_udp(there.clone(), true).await.ok();
+            hbb_common::sleep(5.).await;
+        });
+        let start = Instant::now();
+        let direct = direct_attempt(true, udp_nat_connect(here, "UDP", limit)).await;
+        assert!(direct.is_err());
+        let took = start.elapsed();
+        assert!(took < Duration::from_millis(3_500), "{took:?}");
+        other.abort();
+    }
 }
 
 #[cfg(test)]
