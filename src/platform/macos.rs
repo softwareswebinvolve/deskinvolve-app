@@ -76,6 +76,8 @@ extern "C" {
 pub enum Busy {
     Window = 0,
     Session = 1,
+    /// Connected to another computer.
+    GivingHelp = 2,
 }
 
 pub fn stay_responsive(why: Busy, on: bool) {
@@ -204,11 +206,6 @@ pub fn is_installed_daemon(prompt: bool) -> bool {
             return false;
         }
         return true;
-    }
-
-    if let Err(err) = crate::policy::require_support("install a service") {
-        log::error!("{err}");
-        return false;
     }
 
     let Some(install_script) = PRIVILEGES_SCRIPTS_DIR.get_file("install.scpt") else {
@@ -666,10 +663,6 @@ pub fn lock_screen() {
 
 /// Starts the macOS system service IPC listener.
 pub fn start_os_service() {
-    if let Err(err) = crate::policy::require_support("run a service") {
-        log::error!("{err}");
-        return;
-    }
     log::info!("Username: {}", crate::username());
     if let Err(err) = crate::ipc::start("_service") {
         log::error!("Failed to start ipc_service: {}", err);
@@ -1031,13 +1024,5 @@ mod deskinvolve_tests {
         }
         *hbb_common::config::APP_NAME.write().unwrap() = name;
         assert!(PRIVILEGES_SCRIPTS_DIR.get_file("update.scpt").is_none());
-    }
-
-    #[test]
-    fn team_app_installs_no_service() {
-        if hbb_common::brand::IS_TEAM {
-            assert!(!is_installed_daemon(true));
-            assert!(!install_service());
-        }
     }
 }

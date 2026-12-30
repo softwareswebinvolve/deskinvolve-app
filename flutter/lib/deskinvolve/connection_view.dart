@@ -99,7 +99,7 @@ class _AcceptViewState extends State<AcceptView> {
                       if (widget.showLogo) ...const [
                         Align(
                           alignment: Alignment.centerLeft,
-                          child: Logo(height: 30, under: 'Support'),
+                          child: Logo(height: 30),
                         ),
                         SizedBox(height: 12),
                       ],

@@ -580,11 +580,7 @@ class MyTheme {
 
   static ThemeMode getThemeModePreference() {
     // Our screens are made for one look, so nothing changes with the system's theme.
-    if (bind.isIncomingOnly()) return ThemeMode.light;
-    if (bind.mainGetLocalOption(key: kCommConfKeyTheme).isEmpty) {
-      return ThemeMode.light;
-    }
-    return themeModeFromString(bind.mainGetLocalOption(key: kCommConfKeyTheme));
+    return ThemeMode.light;
   }
 
   static Future<void> changeDarkMode(ThemeMode mode) async {
@@ -2161,7 +2157,7 @@ var webInitialLink = "";
 /// initUniLinks should only be used on macos/windows.
 /// we use dbus for linux currently.
 Future<bool> initUniLinks() async {
-  if (isLinux || bind.isIncomingOnly()) {
+  if (isLinux) {
     return false;
   }
   // check cold boot
@@ -2183,11 +2179,11 @@ Future<bool> initUniLinks() async {
   }
 }
 
-/// Listen for links while the Team app is running. The Support app has no links.
+/// Listen for links while the app is running.
 ///
 /// Returns a [StreamSubscription] which can listen the uni links.
 StreamSubscription? listenUniLinks() {
-  if (isLinux || isWeb || bind.isIncomingOnly()) {
+  if (isLinux || isWeb) {
     return null;
   }
 
@@ -2199,10 +2195,9 @@ StreamSubscription? listenUniLinks() {
   return sub;
 }
 
-/// A link (or `--connect <id>`) can only name a computer. The Team app then asks before it
-/// connects; the Support app ignores links. See `deskinvolve/links.dart` for what is accepted.
+/// A link (or `--connect <id>`) can only name a computer. The app then asks before it
+/// connects. See `deskinvolve/links.dart` for what is accepted.
 bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
-  if (!bind.isOutgoingOnly()) return false;
   final id = uri != null
       ? linkComputerId(uri.toString())
       : uriString != null

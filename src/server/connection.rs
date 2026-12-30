@@ -246,14 +246,14 @@ async fn wait_for_peer_close(stream: &mut Stream, timeout: Duration) {
 lazy_static::lazy_static! {
     static ref WALLPAPER_REMOVER: Arc<Mutex<Option<WallPaperRemover>>> = Default::default();
 }
-/// Neither app ever sends or takes a password of the operating system. A caller could guess them
+/// The app never sends or takes a password of the operating system. A caller could guess them
 /// here before anyone accepts, and an administrator's opened a terminal with all rights.
 fn refused_os_password(lr: &LoginRequest) -> Option<&'static str> {
     let login = &lr.os_login;
     if login.username.is_empty() && login.password.is_empty() {
         None
     } else {
-        Some("DeskInvolve Support does not accept a user name and password of the computer.")
+        Some("DeskInvolve does not accept a user name and password of the computer.")
     }
 }
 
@@ -264,7 +264,7 @@ fn refused_os_password(lr: &LoginRequest) -> Option<&'static str> {
 fn refused_elevation(request: &ElevationRequest) -> Option<&'static str> {
     match request.union {
         Some(elevation_request::Union::Direct(_)) => None,
-        _ => Some("DeskInvolve Support does not accept an administrator name and password. Ask the person at the other computer."),
+        _ => Some("DeskInvolve does not accept an administrator name and password. Ask the person at the other computer."),
     }
 }
 
@@ -404,7 +404,15 @@ pub fn give_help(number: u64) -> Result<(), No> {
     if !conns.is_empty() {
         return Err(No::GettingHelp);
     }
-    conns.role.give(number, Instant::now().into_std())
+    let now = Instant::now().into_std();
+    let begins = !conns.role.is_giving(now);
+    conns.role.give(number, now)?;
+    drop(conns);
+    if begins {
+        // For a direct connection. It stops when this computer gives no help any more.
+        crate::test_nat_type();
+    }
+    Ok(())
 }
 
 pub fn gave_help(number: u64) {
@@ -428,10 +436,10 @@ pub fn question_for_test(id: i32) -> impl Drop {
     Getting::begin(id).unwrap()
 }
 
-#[cfg(test)]
-pub fn is_giving_help() -> bool {
+/// Whether this computer is connected to another one, or about to be. Only the server knows.
+pub fn gives_help() -> bool {
     let mut conns = AUTHED_CONNS.lock().unwrap();
-    conns.role.is_giving(std::time::Instant::now())
+    conns.role.is_giving(Instant::now().into_std())
 }
 
 /// Connection `.0` has a question on the screen, a correct password or a session. As long as this
@@ -5059,7 +5067,7 @@ impl Connection<'_> {
             msg_out
         };
 
-        if t.on && hbb_common::brand::IS_SUPPORT {
+        if t.on {
             // A screen that the person here cannot see.
             log::warn!("Refused: virtual display");
             return;
@@ -8171,9 +8179,6 @@ mod test {
     #[tokio::test(flavor = "multi_thread")]
     async fn rules_2_and_3_with_get_help_closed_only_the_permanent_password_works() {
         use crate::policy::{app_window, tests::open_help};
-        if !hbb_common::brand::IS_SUPPORT {
-            return;
-        }
         let _alone = crate::click_clock::ONE_AT_A_TIME
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -8319,9 +8324,6 @@ mod test {
     #[tokio::test(flavor = "multi_thread")]
     async fn rules_5_6_and_9_this_computer_never_gets_and_gives_help_at_once() {
         use crate::policy::{app_window, tests::open_help, NOT_NOW};
-        if !hbb_common::brand::IS_SUPPORT {
-            return;
-        }
         let _alone = crate::click_clock::ONE_AT_A_TIME
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -8436,9 +8438,6 @@ mod test {
     /// Real connections, one after another: what lets a caller back in, and what does not.
     #[tokio::test(flavor = "multi_thread")]
     async fn after_the_person_ended_access_nobody_comes_back() {
-        if !hbb_common::brand::IS_SUPPORT {
-            return;
-        }
         let _alone = crate::click_clock::ONE_AT_A_TIME
             .lock()
             .unwrap_or_else(|e| e.into_inner());

@@ -5,9 +5,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/custom_password.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/deskinvolve/app.dart';
+import 'package:flutter_hbb/deskinvolve/home.dart';
 import 'package:flutter_hbb/deskinvolve/support_screen.dart';
 import 'package:flutter_hbb/deskinvolve/team_screen.dart';
 import 'package:flutter_hbb/deskinvolve/window.dart';
+import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:flutter_hbb/utils/platform_channel.dart';
@@ -35,13 +38,15 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     super.build(context);
     return _buildBlock(
         child: SizedBox.expand(
-            child: bind.isIncomingOnly()
-                ? FitsScreen(
-                    wanted: () => isInHomePage()
-                        ? getIncomingOnlyHomeSize()
-                        : getIncomingOnlySettingsSize(),
-                    child: const SupportScreen())
-                : const FitsScreen(child: TeamScreen())));
+            child: FitsScreen(
+                child: HomeSides(
+          words: currentWords,
+          getHelp: (_) => const SupportScreen(),
+          giveHelp: (_) => const TeamScreen(),
+          onLanguage: chooseLanguage,
+          // The settings belong to "Give help", so nobody who is let in finds them open.
+          onBack: (_) => DesktopTabPage.closeSetting(),
+        ))));
   }
 
   Widget _buildBlock({required Widget child}) {

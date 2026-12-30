@@ -8,7 +8,7 @@
 
 use hbb_common::{
     bail,
-    brand::{IS_SUPPORT, WEBSITE},
+    brand::WEBSITE,
     config::Config,
     lazy_static, log, ResultType,
 };
@@ -112,9 +112,6 @@ fn website() -> (String, bool) {
 
 /// Called by the button and by nothing else.
 pub fn start(name: &str) {
-    if !IS_SUPPORT {
-        return;
-    }
     let name = clean(name);
     let mut running = RUNNING.lock().unwrap();
     if running.stop.is_some() {

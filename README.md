@@ -5,10 +5,10 @@ Webinvolve since 29 December 2026. It is not made or supported by the RustDesk d
 change, with its date, is in the
 [history of this branch](https://github.com/softwareswebinvolve/deskinvolve-app/commits/deskinvolve-apps).
 
-- **DeskInvolve Support** is for the person who needs help. It can only be connected to.
-- **DeskInvolve** is for the person who helps. It can only connect to others.
+One app for both sides: **Get help** lets somebody connect to this computer, **Give help** connects to
+another one. Never both at the same time.
 
-Both are free software under the [AGPL-3.0](LICENCE), without any warranty. The copyright notices of
+It is free software under the [AGPL-3.0](LICENCE), without any warranty. The copyright notices of
 Purslane Tech Pte. Ltd. and the RustDesk contributors stay in place. The original README follows.
 
 ---

@@ -334,12 +334,6 @@ impl RendezvousMediator {
     }
 
     pub async fn start_all() {
-        if config::is_outgoing_only() {
-            crate::test_nat_type();
-            loop {
-                sleep(1.).await;
-            }
-        }
         check_zombie();
         let server = new_server();
         let server_cloned = server.clone();
@@ -715,7 +709,10 @@ impl RendezvousMediator {
     }
 
     pub async fn start(server: ServerPtr, host: String) -> ResultType<()> {
-        crate::policy::require_support("register with the server")?;
+        // `start_all` has asked the same. Whoever else calls this gets no further either.
+        if !crate::policy::reachable() {
+            bail!("Not registered: nobody may connect to this computer now");
+        }
         log::info!("start rendezvous mediator of {}", host);
         #[cfg(test)]
         if tests::contact("register") {
@@ -1438,21 +1435,16 @@ fn get_direct_port() -> i32 {
 }
 
 /// Windows Firewall asks the person at the computer about every program that listens for TCP
-/// connections without a firewall rule. The installer adds a rule; the portable Support app has
+/// connections without a firewall rule. The installer adds a rule; the portable app has
 /// none, and its only question must be our own. It still connects outwards, or uses the relay.
 fn may_listen() -> bool {
     #[cfg(windows)]
-    if hbb_common::brand::IS_SUPPORT {
-        return crate::platform::is_cur_exe_the_installed();
-    }
+    return crate::platform::is_cur_exe_the_installed();
+    #[cfg(not(windows))]
     true
 }
 
 async fn direct_server(server: ServerPtr) {
-    if let Err(err) = crate::policy::require_support("listen for direct connections") {
-        log::error!("{err}");
-        return;
-    }
     let mut listener = None;
     let mut port = 0;
     loop {
@@ -1844,7 +1836,7 @@ pub mod tests {
     use hbb_common::protobuf::Message as _;
 
     lazy_static::lazy_static! {
-        static ref CONTACTS: std::sync::Mutex<Vec<&'static str>> = Default::default();
+        pub static ref CONTACTS: std::sync::Mutex<Vec<&'static str>> = Default::default();
     }
 
     /// Stands in for the first contact with our real server.
@@ -1872,9 +1864,6 @@ pub mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn rule_1_after_the_start_our_server_hears_nothing_and_nobody_gets_in() {
         use hbb_common::config::Config;
-        if !hbb_common::brand::IS_SUPPORT {
-            return;
-        }
         let _alone = crate::click_clock::ONE_AT_A_TIME
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -1919,24 +1908,34 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn team_app_never_registers_or_listens() {
-        if !hbb_common::brand::IS_TEAM {
-            return;
-        }
-        let limit = Duration::from_secs(2);
-        // A server that would see any attempt to register, over UDP or TCP.
-        let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let port = udp.local_addr().unwrap().port();
-        let host = format!("127.0.0.1:{port}");
+    async fn while_nobody_may_connect_nothing_registers_or_listens() {
+        use hbb_common::config::Config;
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        assert!(Config::set_permanent_password(""));
+        crate::policy::app_window(false);
+        CONTACTS.lock().unwrap().clear();
         let server = crate::server::new_for_test();
-        assert!(RendezvousMediator::start(server.clone(), host).await.is_err());
-        // Returns instead of listening, whatever the settings are.
-        assert!(hbb_common::timeout(2000, super::direct_server(server)).await.is_ok());
+        let start = || RendezvousMediator::start(server.clone(), "127.0.0.1:1".to_owned());
+        assert!(start().await.is_err());
+        assert!(CONTACTS.lock().unwrap().is_empty());
+        // The other way round, so that this test would see a contact.
+        crate::policy::tests::open_help();
+        assert!(start().await.is_ok());
+        assert_eq!(*CONTACTS.lock().unwrap(), ["register"]);
+
+        // No other listeners, not even with "Get help" open and whatever the settings say.
+        Config::set_option("direct-server".into(), "Y".into());
+        Config::set_option("enable-lan-discovery".into(), "Y".into());
+        let direct = tokio::spawn(super::direct_server(server));
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        let port = super::get_direct_port() as u16;
+        assert!(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err());
+        direct.abort();
         assert!(crate::lan::start_listening().is_err());
-        // The app's own start: nothing arrives at the server and it never gets to registering.
-        assert!(tokio::time::timeout(limit, RendezvousMediator::start_all()).await.is_err());
-        assert!(udp.try_recv(&mut [0; 16]).is_err());
-        assert!(!super::SENT_REGISTER_PK.load(Ordering::SeqCst));
+        crate::policy::app_window(false);
+        CONTACTS.lock().unwrap().clear();
     }
 
     #[tokio::test]

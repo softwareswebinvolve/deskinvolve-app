@@ -2169,7 +2169,7 @@ mod role_tests {
         }
         let run = tokio::spawn(tunnel(port));
         tokio::time::sleep(Duration::from_millis(500)).await;
-        assert!(!run.is_finished() && crate::server::is_giving_help());
+        assert!(!run.is_finished() && crate::server::gives_help());
         // Whoever knows the way in has to wait until the tunnel is gone, not only its connections.
         crate::server::new_role_lock();
         let start = Instant::now();

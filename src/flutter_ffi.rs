@@ -1853,11 +1853,6 @@ pub fn cm_get_clients_length() -> usize {
 
 pub fn main_init(app_dir: String, custom_client_config: String) {
     initialize(&app_dir, &custom_client_config);
-    // The Support app does this while its window is open.
-    #[cfg(target_os = "macos")]
-    if hbb_common::brand::IS_TEAM {
-        crate::platform::macos::stay_responsive(crate::platform::macos::Busy::Window, true);
-    }
     crate::keyboard::shortcuts::reload_from_config();
 }
 
@@ -2828,8 +2823,7 @@ fn deskinvolve_common(key: &str) -> String {
     use hbb_common::brand;
     match key {
         "deskinvolve-info" => serde_json::json!({
-            "support": brand::IS_SUPPORT,
-            "name": brand::DISPLAY_NAME,
+            "name": brand::APP_NAME,
             "version": crate::our_update::RELEASE,
             "basedOn": crate::VERSION,
             "website": brand::WEBSITE,
@@ -2842,7 +2836,7 @@ fn deskinvolve_common(key: &str) -> String {
             .to_owned(),
         // Makes a new random password, stores it and returns it this one time. It is never
         // logged and never sent anywhere. Empty when it could not be stored.
-        "new-permanent-password" if brand::IS_SUPPORT => {
+        "new-permanent-password" => {
             if crate::ui_interface::person_pressed("new permanent password") {
                 crate::ui_interface::new_permanent_password()
             } else {

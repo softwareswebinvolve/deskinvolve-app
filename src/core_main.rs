@@ -163,7 +163,6 @@ pub fn core_main() -> Option<CoreMainAction> {
     {
         _is_quick_support |= !crate::platform::is_installed()
             && args.is_empty()
-            && hbb_common::brand::IS_SUPPORT
             && (config::LocalConfig::get_option("pre-elevate-service") == "Y"
                 || (!click_setup && crate::platform::is_elevated(None).unwrap_or(false)));
         crate::portable_service::client::set_quick_support(_is_quick_support);
@@ -507,8 +506,8 @@ mod import_tests {
             opens_main_window(&line.split_whitespace().map(str::to_owned).collect::<Vec<_>>())
         };
         assert!(opens(""));
-        assert_eq!(opens("deskinvolve://123456789"), hbb_common::brand::IS_TEAM);
-        assert_eq!(opens("deskinvolve://connect/123456789"), hbb_common::brand::IS_TEAM);
+        assert!(opens("deskinvolve://123456789"));
+        assert!(opens("deskinvolve://connect/123456789"));
         for other in ["--server", "--cm", "--tray", "--install", "deskinvolve://123456789?password=x"] {
             assert!(!opens(other), "{other}");
         }
@@ -517,7 +516,7 @@ mod import_tests {
     #[cfg(all(feature = "flutter", target_os = "macos"))]
     #[test]
     fn connect_starts_the_server_only_with_an_own_window() {
-        use hbb_common::{futures::StreamExt, tokio};
+        use hbb_common::tokio;
         let _alone = crate::click_clock::ONE_AT_A_TIME
             .lock()
             .unwrap_or_else(|e| e.into_inner());

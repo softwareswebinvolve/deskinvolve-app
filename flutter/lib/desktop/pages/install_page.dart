@@ -183,19 +183,8 @@ class _InstallPageBodyState extends State<_InstallPageBody>
                           contentPadding: EdgeInsets.all(0.75 * em),
                         ),
                       ).workaroundFreezeLinuxMint().marginOnly(right: 10),
-                      // Support is always installed in Program Files.
-                      if (bind.isIncomingOnly())
-                        const SizedBox.shrink()
-                      else
-                        Obx(
-                          () => OutlinedButton.icon(
-                            icon: Icon(Icons.folder_outlined, size: 16),
-                            onPressed:
-                                btnEnabled.value ? selectInstallPath : null,
-                            style: buttonStyle,
-                            label: Text(translate('Change Path')),
-                          ),
-                        ),
+                      // Always Program Files: the service runs with all rights.
+                      const SizedBox.shrink(),
                     ],
                   ),
                   TableRow(
@@ -301,8 +290,8 @@ class _InstallPageBodyState extends State<_InstallPageBody>
 
   Future<void> install() async {
     if (!btnEnabled.value) return;
-    // In Support, a caller must not install it.
-    if (bind.isIncomingOnly() && !await pressedHere()) return;
+    // A caller must not install it.
+    if (!await pressedHere()) return;
     if (!btnEnabled.value) return;
     final installPath = controller.text;
     do_install() {

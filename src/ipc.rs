@@ -984,7 +984,7 @@ async fn handle(data: Data, stream: &mut Connection) {
         },
         Data::NewPermanentPassword(None) => {
             let mut password = hbb_common::brand::generate_permanent_password();
-            if !hbb_common::brand::IS_SUPPORT || !store_permanent_password(password.clone()).await {
+            if !store_permanent_password(password.clone()).await {
                 password.clear();
             }
             allow_err!(stream.send(&Data::NewPermanentPassword(Some(password))).await);
@@ -2647,10 +2647,7 @@ mod test {
             .unwrap()
             .retain(|c| c.conn_id != i32::MAX);
         assert_eq!(during, (false, false));
-        assert_eq!(
-            store_permanent_password(new.clone()).await,
-            hbb_common::brand::IS_SUPPORT
-        );
+        assert!(store_permanent_password(new.clone()).await);
         assert!(store_permanent_password("".to_owned()).await);
 
         // Without the service, "off" is no false success where the service keeps the password.

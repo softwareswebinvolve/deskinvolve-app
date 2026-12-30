@@ -733,12 +733,9 @@ pub fn test_nat_type() {
             return;
         }
 
-        fn may() -> bool {
-            config::is_outgoing_only() || crate::policy::reachable()
-        }
         test_nat_while(
-            may,
-            || match test_nat_type_(may) {
+            may_test_nat,
+            || match test_nat_type_(may_test_nat) {
                 Ok(true) => true,
                 Err(err) => {
                     log::error!("test nat: {}", err);
@@ -753,8 +750,12 @@ pub fn test_nat_type() {
     });
 }
 
-/// Our server does not hear from a computer that nobody may connect to, so this ends with "Get
-/// help". Opening it starts it again.
+fn may_test_nat() -> bool {
+    crate::policy::reachable() || crate::server::gives_help()
+}
+
+/// Our server does not hear from a computer that nobody may connect to and that connects to nobody,
+/// so this ends with "Get help" or with the last session. The next one starts it again.
 fn test_nat_while(may: impl Fn() -> bool, mut done: impl FnMut() -> bool, second: impl Fn()) {
     let mut pause = 0;
     while may() && !done() {
@@ -770,8 +771,33 @@ fn test_nat_while(may: impl Fn() -> bool, mut done: impl FnMut() -> bool, second
 
 #[cfg(test)]
 mod nat_test_tests {
-    use super::test_nat_while;
+    use super::{may_test_nat, test_nat_while};
     use std::cell::Cell;
+
+    #[test]
+    fn also_while_this_computer_gives_help_and_only_then() {
+        use crate::{rendezvous_mediator::tests::CONTACTS, server};
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        assert!(hbb_common::config::Config::set_permanent_password(""));
+        crate::policy::app_window(false);
+        server::reset_role_lock();
+        CONTACTS.lock().unwrap().clear();
+        assert!(!may_test_nat());
+        // It begins once, and not again with every second of the session.
+        for _ in 0..3 {
+            server::give_help(7).unwrap();
+            assert!(may_test_nat());
+            assert_eq!(*CONTACTS.lock().unwrap(), ["nat"]);
+        }
+        server::gave_help(7);
+        assert!(!may_test_nat());
+        server::give_help(8).unwrap();
+        assert_eq!(*CONTACTS.lock().unwrap(), ["nat", "nat"]);
+        server::gave_help(8);
+        CONTACTS.lock().unwrap().clear();
+    }
 
     /// The seconds in which our server was asked, with "Get help" open until `closes`.
     fn asked(closes: u64, answers: u64) -> (Vec<u64>, u64) {

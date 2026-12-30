@@ -8,12 +8,13 @@ import 'package:flutter_hbb/models/state_model.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'about.dart';
+import 'home.dart';
 import 'look.dart';
 import 'mac_permissions.dart';
 import 'own_click.dart';
 import 'words.dart';
 
-/// What both apps need from the core.
+/// What both sides need from the core.
 
 /// English unless Hindi was chosen here.
 Words currentWords() =>
@@ -23,6 +24,7 @@ Future<void> chooseLanguage(bool hindi) async {
   final lang = hindi ? 'hi' : 'en';
   await bind.mainSetLocalOption(key: kCommConfKeyLang, value: lang);
   await bind.mainChangeLanguage(lang: lang);
+  openSide.refresh();
 }
 
 /// Without a choice, upstream's own texts would follow the system's language.
@@ -84,7 +86,7 @@ String pressRefused(Words words, {bool accept = false}) => _restartNeeded
         ? words.acceptAgain
         : words.pressAgain;
 
-/// The same for a button in Support's own window. Says so when the press did not count.
+/// The same for a button in the main window. Says so when the press did not count.
 Future<bool> pressedHere() async {
   // As long as in the core (`AFTER_CALLER`), also after a session has ended.
   if (await _madeHere(const Duration(seconds: 5), null)) return true;
@@ -104,7 +106,7 @@ void showAbout(BuildContext context) => showOurDialog(
       (_) => AboutView(info: appInfo(), open: openUrl),
     );
 
-/// The About page inside the Team app's settings.
+/// The About page inside the settings.
 class AboutScreen extends StatelessWidget {
   const AboutScreen({super.key});
 

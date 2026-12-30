@@ -759,13 +759,10 @@ fn window_answer(answer: Option<LastClick>, own: LastClick, just_lost: bool) -> 
 /// sensitive buttons do nothing. What a caller did last may be carried out late.
 const AFTER_CALLER: i64 = 5_000;
 
-/// Asked by the core itself before what a caller must not do in Support's own window. The buttons
+/// Asked by the core itself before what a caller must not do in the app's own window. The buttons
 /// ask as well, and tell the person to press again. Waits, so never on the window's own thread.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn person_pressed(what: &str) -> bool {
-    if !hbb_common::brand::IS_SUPPORT {
-        return true;
-    }
     let number = ask_click_time();
     let answer = (0..150).find_map(|_| {
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -883,7 +880,7 @@ mod click_question_tests {
         assert!(start.elapsed().as_millis() < 2_000, "{:?}", start.elapsed());
         // This process carried out a caller's click itself.
         crate::click_clock::clicked();
-        assert!(hbb_common::brand::IS_TEAM || !person_pressed("test"));
+        assert!(!person_pressed("test"));
         crate::click_clock::forget_clicks();
     }
 

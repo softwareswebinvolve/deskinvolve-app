@@ -440,7 +440,6 @@ impl Client {
         (i32, String),
         bool,
     )> {
-        crate::policy::require_team("connect to another computer")?;
         // Only a DeskInvolve number, looked up on our own server: no IP address, no host name,
         // no other server.
         if crate::policy::computer_id(peer).is_none()
@@ -2887,7 +2886,7 @@ impl LoginConfigHandler {
         self.hash = hash;
     }
 
-    /// Every connection starts with the quality chosen on the Team app's first screen. It can
+    /// Every connection starts with the quality chosen on the "Give help" screen. It can
     /// still be changed during the session.
     fn start_with_quality(&mut self, chosen: &config::UserDefaultConfig) {
         self.config.image_quality = chosen.get("image_quality");
@@ -4317,7 +4316,7 @@ fn activate_os(interface: &impl Interface, send_left_click: bool) {
 }
 
 /// Wakes the other screen with a click, as after a long pause. Never types a password of the other
-/// computer's Windows, whatever is handed in: neither app sends or takes one.
+/// computer's Windows, whatever is handed in: the app never sends or takes one.
 pub fn input_os_password(_password: String, activate: bool, interface: impl Interface) {
     if activate {
         std::thread::spawn(move || activate_os(&interface, false));
@@ -5207,7 +5206,7 @@ pub mod peer_online {
 
         #[cfg(feature = "flutter")]
         #[tokio::test]
-        async fn connects_only_from_team_and_only_to_a_number() {
+        async fn connects_only_to_a_number() {
             use crate::client::{ConnType, Interface};
             use crate::give_help::{tests as role, Giving};
             type Session = crate::ui_session_interface::Session<crate::flutter::FlutterHandler>;
@@ -5245,14 +5244,7 @@ pub mod peer_online {
                 "abcdef",
             ] {
                 let err = connect(id).await;
-                if hbb_common::brand::IS_TEAM {
-                    assert_eq!(err, crate::policy::NOT_A_COMPUTER_ID, "{id}");
-                } else {
-                    assert!(err.contains("does not connect"), "{id}: {err}");
-                }
-            }
-            if hbb_common::brand::IS_SUPPORT {
-                assert!(connect("123456789").await.contains("does not connect"));
+                assert_eq!(err, crate::policy::NOT_A_COMPUTER_ID, "{id}");
             }
         }
 

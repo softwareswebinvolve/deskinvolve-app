@@ -1321,7 +1321,6 @@ pub fn session_add(
     conn_token: Option<String>,
     login_method: &str,
 ) -> ResultType<FlutterSession> {
-    crate::policy::require_team("connect to another computer")?;
     let conn_type = if is_file_transfer {
         ConnType::FILE_TRANSFER
     } else if is_view_camera {

@@ -129,7 +129,7 @@ class _SupportHomeViewState extends State<SupportHomeView> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Logo(height: 34, under: 'Support'),
+              const Logo(height: 34),
               LanguageSwitch(hindi: widget.hindi, onChanged: widget.onLanguage),
             ],
           ),

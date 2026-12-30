@@ -60,9 +60,6 @@ mod tests {
 
     #[test]
     fn session_creation_initializes_login_method() {
-        if hbb_common::brand::IS_SUPPORT {
-            return; // the Support app creates no sessions, see `flutter::session_add`
-        }
         let remote_id = hbb_common::config::LocalConfig::get_remote_id();
         for method in ["", "request-approval"] {
             let session_id = uuid::Uuid::new_v4();
@@ -116,9 +113,6 @@ mod tests {
 
     #[tokio::test]
     async fn configured_passwords_are_skipped_only_for_the_selected_connection() {
-        if hbb_common::brand::IS_SUPPORT {
-            return; // the Support app opens no connections, see `policy::require_team`
-        }
         for conn_type in [
             ConnType::DEFAULT_CONN,
             ConnType::FILE_TRANSFER,
@@ -168,9 +162,6 @@ mod tests {
 
     #[tokio::test]
     async fn no_windows_password_leaves_this_computer() {
-        if hbb_common::brand::IS_SUPPORT {
-            return; // the Support app opens no connections, see `policy::require_team`
-        }
         let session = Session::<FlutterHandler>::default();
         {
             let mut lc = session.lc.write().unwrap();
@@ -215,9 +206,6 @@ mod tests {
     async fn rule_12_passwords_are_neither_saved_nor_read() {
         // Other tests rename the app once, which moves the folder of the settings.
         crate::trusted_devices::tests::initialize_config();
-        if hbb_common::brand::IS_SUPPORT {
-            return; // the Support app opens no connections, see `policy::require_team`
-        }
         let id = format!("rule-12-{}", uuid::Uuid::new_v4());
         let path = Config::path(format!("peers/{id}.toml"));
         let on_disk = || std::fs::read_to_string(&path).unwrap();

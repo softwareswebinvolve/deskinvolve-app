@@ -8,7 +8,7 @@ use hbb_common::{
     allow_err,
     anyhow::anyhow,
     bail,
-    config::{self, Config},
+    config::Config,
     libc::{c_int, wchar_t},
     log, sleep,
     sysinfo::{Pid, System},
@@ -548,10 +548,6 @@ fn service_main(arguments: Vec<OsString>) {
 }
 
 pub fn start_os_service() {
-    if let Err(err) = crate::policy::require_support("run a service") {
-        log::error!("{err}");
-        return;
-    }
     if let Err(e) =
         windows_service::service_dispatcher::start(crate::get_app_name(), ffi_service_main)
     {
@@ -1545,11 +1541,8 @@ fn resolve_firewall_rules(
     "1"
 }
 
-/// Registers `deskinvolve://` links. The Support app opens no links, so it registers nothing.
-fn link_type_commands(is_team: bool, ext: &str, nested_exe: &str) -> String {
-    if !is_team {
-        return String::new();
-    }
+/// Registers `deskinvolve://` links. The app asks before it connects.
+fn link_type_commands(ext: &str, nested_exe: &str) -> String {
     format!("reg add HKEY_CLASSES_ROOT\\{ext} /f
     reg add HKEY_CLASSES_ROOT\\{ext} /f /v \"URL Protocol\" /t REG_SZ /d \"\"
     reg add HKEY_CLASSES_ROOT\\{ext}\\shell /f
@@ -1686,7 +1679,7 @@ fn get_after_install(
             .get_value("FIREWALLRULES")
     });
     let nested_exe = escape_nested_cmd_ampersands(exe);
-    let link_type = link_type_commands(hbb_common::brand::IS_TEAM, &ext, &nested_exe);
+    let link_type = link_type_commands(&ext, &nested_exe);
 
     // reg delete HKEY_CURRENT_USER\Software\Classes for
     // https://github.com/rustdesk/rustdesk/commit/f4bdfb6936ae4804fc8ab1cf560db192622ad01a
@@ -1748,13 +1741,12 @@ pub fn install_me(options: &str, path: String, silent: bool, debug: bool) -> Res
     }
     let uninstall_str = get_uninstall(false)?;
     let (subkey, _path, start_menu, exe) = get_default_install_info();
-    // Support runs as SYSTEM. A folder of one's own choice may be open to every user of the
+    // The service runs as SYSTEM. A folder of one's own choice may be open to every user of the
     // computer, who could then replace the program; Program Files is not.
-    let mut path = if hbb_common::brand::IS_SUPPORT {
-        program_files_folder(&crate::get_app_name())?
-    } else {
-        path.trim_end_matches('\\').to_owned()
-    };
+    if !path.is_empty() {
+        log::info!("The folder asked for is not used");
+    }
+    let mut path = program_files_folder(&crate::get_app_name())?;
     let mut exe = exe;
     if path.is_empty() {
         path = _path;
@@ -1854,14 +1846,10 @@ if exist \"{tmp_path}\\{app_name} Tray.lnk\" del /f /q \"{tmp_path}\\{app_name} 
     );
     let src_exe = cur_exe.clone();
 
-    let tray_shortcuts = if config::is_outgoing_only() {
-        "".to_owned()
-    } else {
-        format!("
+    let tray_shortcuts = format!("
 {tray_shortcut_commands}
 copy /Y \"{tmp_path}\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\\"
-")
-    };
+");
 
     let after_install = get_after_install(
         &exe,
@@ -3266,10 +3254,6 @@ copy /Y \"%RUSTDESK_OUTPUT_DIR%\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsof
 }
 
 pub fn install_service() -> bool {
-    if let Err(err) = crate::policy::require_support("install a service") {
-        log::error!("{err}");
-        return false;
-    }
     let Some(_installing) = crate::platform::InstallingService::try_new() else {
         log::trace!("Service installation is already in progress");
         return true;
@@ -3887,9 +3871,6 @@ fn get_import_config(exe: &str) -> String {
     // --import-config does not register a service dispatcher, so SCM can report
     // a start failure even when import runs. Preserve this legacy contract for
     // older installed executables.
-    if config::is_outgoing_only() {
-        return "".to_string();
-    }
     let exe = escape_nested_cmd_ampersands(exe);
     let config_path = Config::file();
     let config_path = escape_nested_cmd_ampersands(config_path.to_str().unwrap_or(""));
@@ -3906,9 +3887,6 @@ sc delete {app_name}
 }
 
 fn get_create_service(exe: &str) -> String {
-    if config::is_outgoing_only() {
-        return "".to_string();
-    }
     let stop = Config::get_option("stop-service") == "Y";
     if stop {
         format!("
@@ -4757,13 +4735,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_team_registers_links() {
-        assert_eq!(link_type_commands(false, "deskinvolvesupport", "a.exe"), "");
-        let team = link_type_commands(true, "deskinvolve", "a.exe");
-        assert!(team.contains("HKEY_CLASSES_ROOT\\deskinvolve /f /v \"URL Protocol\""));
+    fn an_installation_registers_links() {
+        let links = link_type_commands("deskinvolve", "a.exe");
+        assert!(links.contains("HKEY_CLASSES_ROOT\\deskinvolve /f /v \"URL Protocol\""));
 
         let commands = get_after_install("deskinvolve-unit-test.exe", None, None, None);
-        assert_eq!(commands.contains("URL Protocol"), hbb_common::brand::IS_TEAM);
+        assert!(commands.contains("URL Protocol"));
     }
 
     #[test]
@@ -4799,9 +4776,9 @@ mod tests {
     }
 
     #[test]
-    fn support_is_installed_in_program_files() {
-        let folder = program_files_folder("DeskInvolveSupport").unwrap();
-        assert!(folder.ends_with("\\DeskInvolveSupport"));
+    fn the_app_is_installed_in_program_files() {
+        let folder = program_files_folder("DeskInvolve").unwrap();
+        assert!(folder.ends_with("\\DeskInvolve"));
         assert!(folder.to_lowercase().contains("program files"));
         assert!(program_files_folder("..").is_err());
     }

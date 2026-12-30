@@ -14,7 +14,20 @@ class Words {
 
   String _(String en, String hi) => hindi ? hi : en;
 
-  // Support, first way: someone you know
+  // The first screen
+  String get hello =>
+      _('Hello! What would you like to do?', 'नमस्ते! आज क्या करना है?');
+  String get chooseGet => _('Get help', 'मदद लें');
+  String get chooseGetMore => _(
+        'Let someone you trust see your screen',
+        'किसी भरोसेमंद को अपनी स्क्रीन दिखाएं',
+      );
+  String get chooseGive => _('Give help', 'मदद करें');
+  String get chooseGiveMore =>
+      _("Connect to someone's computer", 'किसी के कंप्यूटर से जुड़ें');
+  String get back => _('Back', 'वापस');
+
+  // Get help, first way: someone you know
   String get knownTitle =>
       _('Someone you know is helping you', 'आपका कोई जानने वाला मदद कर रहा है');
   String get id => _('Your ID', 'आपका ID');
@@ -31,7 +44,7 @@ class Words {
   String copyText(String id, String password) =>
       '${this.id}: $id\n${this.password}: $password';
 
-  // Support, second way: Webinvolve. Only these texts and About name Webinvolve's phone.
+  // Get help, second way: Webinvolve. Only these texts and About name Webinvolve's phone.
   static const phone = '+91 78894 02820';
   String get or => _('or', 'या');
   String get getHelp => _('Get help from Webinvolve', 'Webinvolve से मदद लें');
@@ -67,7 +80,7 @@ class Words {
       );
   String get cancel => _('Cancel', 'रद्द करें');
 
-  // Support: is it ready, and if not, why
+  // Get help: is it ready, and if not, why
   String get ready => _('Ready', 'तैयार है');
   String get starting => _('Getting ready…', 'तैयार हो रहा है…');
   String get noServer => _(
@@ -78,8 +91,7 @@ class Words {
         'DeskInvolve cannot read its settings. Restart the computer and try again.',
         'DeskInvolve अपनी सेटिंग्स नहीं पढ़ पा रहा है। कंप्यूटर रीस्टार्ट करें और फिर कोशिश करें।',
       );
-  String get paused =>
-      _('DeskInvolve Support is turned off.', 'DeskInvolve Support बंद है।');
+  String get paused => _('DeskInvolve is turned off.', 'DeskInvolve बंद है।');
   String get turnOn => _('Turn on', 'चालू करें');
   String get needsPermission => _(
         'First, allow two things on your Mac',
@@ -108,7 +120,7 @@ class Words {
         'हमेशा की अनुमति चालू हो सकती है, इसलिए ऐप बंद करने पर भी कोई जुड़ सकता है। बैंक की जानकारी, कार्ड नंबर या OTP कभी न बताएं।',
       );
 
-  // Support: permanent access
+  // Get help: permanent access
   String get permanent => _('Allow permanent access', 'हमेशा की अनुमति दें');
   String get permanentIsOn =>
       _('Permanent access is on', 'हमेशा की अनुमति चालू है');
@@ -137,12 +149,12 @@ class Words {
         'यह पासवर्ड अभी कॉपी करें या लिख लें। यह दोबारा नहीं दिखेगा।',
       );
   String get permanentInstall => _(
-        'First install DeskInvolve Support, so that it starts with the computer.',
-        'पहले DeskInvolve Support इंस्टॉल करें, ताकि यह कंप्यूटर के साथ चालू हो।',
+        'First install DeskInvolve, so that it starts with the computer.',
+        'पहले DeskInvolve इंस्टॉल करें, ताकि यह कंप्यूटर के साथ चालू हो।',
       );
   String get permanentInstallMac => _(
-        'Drag DeskInvolve Support onto Applications. Then open it from Applications.',
-        'DeskInvolve Support को Applications पर खींचें। फिर उसे Applications से खोलें।',
+        'Drag DeskInvolve onto Applications. Then open it from Applications.',
+        'DeskInvolve को Applications पर खींचें। फिर उसे Applications से खोलें।',
       );
   String get permanentBusy => _(
         'Someone is connected right now. You can change this when they have left.',
@@ -157,7 +169,7 @@ class Words {
   String get done => _('Done', 'हो गया');
   String get close => _('Close', 'बंद करें');
 
-  // Support: someone wants in, someone is in. Nobody's name or ID is proven, and the texts
+  // Get help: someone wants in, someone is in. Nobody's name or ID is proven, and the texts
   // must never suggest that it is.
   String wantsTo(String kind) {
     switch (kind) {
@@ -267,7 +279,7 @@ class Words {
   String get open => _('Open', 'खोलें');
   String get allowed => _('Allowed', 'अनुमति है');
 
-  // DeskInvolve, the app that connects
+  // Give help
   String get connectTitle =>
       _('Connect to a computer', 'किसी कंप्यूटर से जुड़ें');
   String get idHint =>
@@ -278,8 +290,8 @@ class Words {
         'वे “स्वीकार करें” दबाएंगे, या आप उनका पासवर्ड लिखेंगे।',
       );
   String get notAnId => _(
-        'Enter the ID shown in DeskInvolve Support. It is a number.',
-        'DeskInvolve Support में दिख रहा ID लिखें। वह एक संख्या है।',
+        'Enter the ID shown in DeskInvolve. It is a number.',
+        'DeskInvolve में दिख रहा ID लिखें। वह एक संख्या है।',
       );
   String get recent => _('Recent computers', 'हाल के कंप्यूटर');
   String get noRecent => _(
@@ -356,8 +368,8 @@ class Words {
     }
     if (has('is offline') || text == 'Offline') {
       return _(
-        'That computer is not reachable. Ask them to open DeskInvolve Support and check their internet.',
-        'वह कंप्यूटर अभी नहीं मिल रहा। उनसे DeskInvolve Support खोलने और इंटरनेट देखने को कहें।',
+        'That computer is not reachable. Ask them to open DeskInvolve and check their internet.',
+        'वह कंप्यूटर अभी नहीं मिल रहा। उनसे DeskInvolve खोलने और इंटरनेट देखने को कहें।',
       );
     }
     if (has('Closed manually by the peer')) {

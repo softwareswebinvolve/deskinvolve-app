@@ -4,7 +4,6 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_hbb/deskinvolve/look.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -61,9 +60,7 @@ void main() {
       });
     }
 
-    // White for customers, dark for the team: easy to tell apart.
-    await draw('support', Colors.white, null);
-    await draw('team', Look.heading, null);
+    await draw('app', Colors.white, null);
     await draw('mark', null, null);
     await draw(
       'mono',

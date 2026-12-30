@@ -23,15 +23,12 @@ def main(drawn):
     def small(image, size):
         return image.resize((size, size), Image.LANCZOS)
 
-    for app in ("support", "team"):
-        out = ROOT / "deskinvolve" / "icons" / app
-        out.mkdir(parents=True, exist_ok=True)
-        image = load(app)
-        image.save(out / "icon.png", optimize=True)
-        image.save(out / "AppIcon.icns")
-        # Windows icons fill their square.
-        image.crop((100, 100, 924, 924)).save(out / "icon.ico", sizes=[(s, s) for s in SIZES])
-    # The same small signs for both apps.
+    out = ROOT / "deskinvolve" / "icons"
+    image = load("app")
+    image.save(out / "icon.png", optimize=True)
+    image.save(out / "AppIcon.icns")
+    # Windows icons fill their square.
+    image.crop((100, 100, 924, 924)).save(out / "icon.ico", sizes=[(s, s) for s in SIZES])
     mark = load("mark")
     small(mark, 256).save(ROOT / "res" / "tray-icon.ico", sizes=[(32, 32)])
     mono = load("mono")

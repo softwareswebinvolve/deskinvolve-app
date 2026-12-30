@@ -78,7 +78,7 @@ def make_parser():
         "--conn-type",
         type=str,
         default="",
-        help='Connection type, e.g. "incoming", "outgoing". Default is empty, means incoming-outgoing',
+        help='Connection type: "incoming", "outgoing", or "both" for DeskInvolve. Default is empty: upstream\'s app for both directions, with its printer and a folder of one\'s choice',
     )
     parser.add_argument(
         "--app-name", type=str, default="RustDesk", help="The app name."
@@ -253,8 +253,8 @@ def gen_pre_vars(args, dist_dir):
             f'{indent}<?define Description="{args.app_name} Installer" ?>\n',
             f'{indent}<?define ProductLower="{args.app_name.lower()}" ?>\n',
             f'{indent}<?define HasPrinter="{"no" if args.conn_type else "yes"}" ?>\n',
-            # Support runs as SYSTEM, so its folder must not be open to every user.
-            f'{indent}<?define FixedFolder="{"yes" if args.conn_type == "incoming" else "no"}" ?>\n',
+            # DeskInvolve's service runs as SYSTEM, so its folder must not be open to every user.
+            f'{indent}<?define FixedFolder="{"yes" if args.conn_type in ("incoming", "both") else "no"}" ?>\n',
             f'{indent}<?define RegisterLinks="{"no" if args.conn_type == "incoming" else "yes"}" ?>\n',
             f'{indent}<?define RegKeyRoot=".$(var.ProductLower)" ?>\n',
             f'{indent}<?define RegKeyInstall="$(var.RegKeyRoot)\\Install" ?>\n',

@@ -127,6 +127,12 @@ impl Giving {
     }
 }
 
+/// A covered window must not slow down the picture of the other computer.
+fn stay_responsive(_on: bool) {
+    #[cfg(target_os = "macos")]
+    crate::platform::macos::stay_responsive(crate::platform::macos::Busy::GivingHelp, _on);
+}
+
 /// Before anything else that connects to another computer.
 pub async fn begin() -> ResultType<Giving> {
     let _talk = TALK.lock().await;
@@ -168,6 +174,7 @@ pub async fn begin() -> ResultType<Giving> {
     helper.sessions += 1;
     if !helper.renewing {
         helper.renewing = true;
+        stay_responsive(true);
         std::thread::spawn(renew);
     }
     Ok(Giving { run: helper.run })
@@ -186,6 +193,7 @@ async fn renew() {
             let over = helper.sessions == 0;
             if over {
                 helper.renewing = false;
+                stay_responsive(false);
                 helper.lease = Default::default();
             } else if helper.lease.holds(Instant::now()) && away >= 2 {
                 log::info!("Connections to other computers end: another person signed in");
@@ -274,7 +282,6 @@ fn bring_back_server() {}
 pub mod tests {
     use super::*;
     use crate::ipc::Data;
-    use hbb_common::futures::StreamExt;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     pub static BROUGHT_BACK: AtomicUsize = AtomicUsize::new(0);
@@ -440,7 +447,7 @@ pub mod tests {
         // It is asked again and again, so the session can last.
         tokio::time::sleep(Duration::from_millis(4_500)).await;
         assert!(giving.holds());
-        assert!(crate::server::is_giving_help());
+        assert!(crate::server::gives_help());
         assert_eq!(giving.cut_off(async { 7 }).await, Some(7));
 
         drop(server);
@@ -465,17 +472,17 @@ pub mod tests {
         let server = Server::real().await;
         // Nor does it take the role again at the new server.
         tokio::time::sleep(Duration::from_millis(1_300)).await;
-        assert!(!crate::server::is_giving_help());
+        assert!(!crate::server::gives_help());
         let next = begin().await.unwrap();
         assert!(next.holds() && !giving.holds());
         drop((giving, next));
         for _ in 0..100 {
-            if !crate::server::is_giving_help() {
+            if !crate::server::gives_help() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert!(!crate::server::is_giving_help(), "the role is free again");
+        assert!(!crate::server::gives_help(), "the role is free again");
         drop(server);
     }
 

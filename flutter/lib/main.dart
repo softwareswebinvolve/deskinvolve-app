@@ -153,15 +153,10 @@ void runMainApp(bool startService) async {
   WindowOptions windowOptions = getHiddenTitleBarWindowOptions(
       isMainWindow: true, alwaysOnTop: alwaysOnTop);
   windowManager.waitUntilReadyToShow(windowOptions, () async {
-    if (bind.isIncomingOnly()) {
-      // One simple screen of a fixed size, set before the window is placed.
-      await fitMainWindow(wanted: getIncomingOnlyHomeSize());
-    }
     // Restore the location of the main window before window hide or show.
     await restoreWindowPosition(WindowType.Main);
     // The remembered place can be on another screen, or partly outside it.
-    await fitMainWindow(
-        wanted: bind.isIncomingOnly() ? getIncomingOnlyHomeSize() : null);
+    await fitMainWindow();
     // Check the startup argument, if we successfully handle the argument, we keep the main window hidden.
     windowManager.show();
     windowManager.focus();
@@ -172,7 +167,7 @@ void runMainApp(bool startService) async {
     windowManager.setOpacity(1);
     windowManager.setTitle(getWindowName());
     // Do not use `windowManager.setResizable()` here.
-    setResizable(!bind.isIncomingOnly());
+    setResizable(true);
   });
 }
 

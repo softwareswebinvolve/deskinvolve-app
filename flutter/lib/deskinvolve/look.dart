@@ -164,16 +164,13 @@ class OurScreen extends StatelessWidget {
 }
 
 class Logo extends StatelessWidget {
-  const Logo({super.key, this.height = 38, this.under});
+  const Logo({super.key, this.height = 38});
 
   final double height;
 
-  /// "Support" or "Team"
-  final String? under;
-
   @override
   Widget build(BuildContext context) => Semantics(
-        label: 'DeskInvolve ${under ?? ''}',
+        label: 'DeskInvolve',
         excludeSemantics: true,
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -208,24 +205,6 @@ class Logo extends StatelessWidget {
                 ),
               ],
             ),
-            if (under != null) ...[
-              const SizedBox(width: 10),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: Look.tint,
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  under!,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: Look.blueHover,
-                  ),
-                ),
-              ),
-            ],
           ],
         ),
       );

@@ -25,8 +25,7 @@ type Message = RendezvousMessage;
 
 #[cfg(not(target_os = "ios"))]
 pub(super) fn start_listening() -> ResultType<()> {
-    crate::policy::require_support("listen on the local network")?;
-    // Asked before the port is opened. Our apps have it switched off for good.
+    // Asked before the port is opened. Our app has it switched off for good.
     if !config::option2bool(
         "enable-lan-discovery",
         &Config::get_option("enable-lan-discovery"),
