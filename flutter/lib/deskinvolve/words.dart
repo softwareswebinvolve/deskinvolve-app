@@ -128,6 +128,10 @@ class Words {
       _('Allow and show the password', 'अनुमति दें और पासवर्ड दिखाएं');
   String get permanentOff =>
       _('Turn off permanent access', 'हमेशा की अनुमति बंद करें');
+  String get permanentOffFailed => _(
+        'Permanent access was not turned off and may still be on. If the main window shows “Turn on”, press it, or restart this computer. Then try again.',
+        'हमेशा की अनुमति बंद नहीं हुई और अब भी चालू हो सकती है। मुख्य विंडो में “चालू करें” दिखे तो उसे दबाएं, या कंप्यूटर रीस्टार्ट करें। फिर दोबारा कोशिश करें।',
+      );
   String get permanentOnce => _(
         'Copy or write down this password now. It will not be shown again.',
         'यह पासवर्ड अभी कॉपी करें या लिख लें। यह दोबारा नहीं दिखेगा।',

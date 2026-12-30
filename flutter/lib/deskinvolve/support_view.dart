@@ -671,7 +671,7 @@ class _PermanentAccessViewState extends State<PermanentAccessView> {
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: Text(
-                words.failed,
+                _on || _unknown ? words.permanentOffFailed : words.failed,
                 style: Look.body.copyWith(color: Look.red),
               ),
             ),

@@ -309,6 +309,7 @@ void main() {
       bool needsInstall = false,
       bool onMac = false,
       String made = 'shown-once-example',
+      bool turnsOff = true,
     }) =>
         PermanentAccessView(
           state: state,
@@ -321,7 +322,7 @@ void main() {
           },
           turnOff: () async {
             calls.add('off');
-            return true;
+            return turnsOff;
           },
           onInstall: () => calls.add('install'),
           onCopy: (text) => calls.add('copy:$text'),
@@ -378,6 +379,20 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text(Words.english.failed), findsOneWidget);
       expect(find.byKey(const Key('permanent-password')), findsNothing);
+    });
+
+    testWidgets('says that it may still be on when it was not turned off', (
+      tester,
+    ) async {
+      for (final state in [Permanent.unknown, Permanent.on]) {
+        await tester.pumpWidget(const SizedBox());
+        await show(tester, view(state: state, turnsOff: false), padded: true);
+        await tester.tap(find.byKey(const Key('permanent-off')));
+        await tester.pumpAndSettle();
+        expect(find.text(Words.english.permanentOffFailed), findsOneWidget);
+        expect(find.byKey(const Key('permanent-off')), findsOneWidget);
+        expect(find.byKey(const Key('permanent-make')), findsNothing);
+      }
     });
 
     testWidgets('needs the installed app', (tester) async {

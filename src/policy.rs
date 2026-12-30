@@ -93,6 +93,57 @@ pub fn permanent_access_works_here() -> bool {
     true
 }
 
+/// Which settings decide about permanent access on this computer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PermanentAccessIn {
+    ThisProcess,
+    /// Those of the installed service, which this process cannot read or change. It answers only
+    /// because the service does not run, so it must not say "off".
+    TheService,
+    /// Nothing is installed, so there is no permanent access.
+    Nothing,
+}
+
+impl PermanentAccessIn {
+    fn find(works_here: bool, installed: impl FnOnce() -> bool) -> Self {
+        if works_here {
+            Self::ThisProcess
+        } else if installed() {
+            Self::TheService
+        } else {
+            Self::Nothing
+        }
+    }
+
+    pub fn now() -> Self {
+        Self::find(permanent_access_works_here(), || {
+            #[cfg(test)]
+            return tests::INSTALLED.load(std::sync::atomic::Ordering::SeqCst);
+            #[cfg(all(windows, not(test)))]
+            return crate::platform::is_installed();
+            #[cfg(all(not(windows), not(test)))]
+            false
+        })
+    }
+
+    /// Whether it is on; `None` when only the service knows.
+    pub fn is_on(self, has_password: impl FnOnce() -> bool) -> Option<bool> {
+        match self {
+            Self::ThisProcess => Some(has_password()),
+            Self::TheService => None,
+            Self::Nothing => Some(false),
+        }
+    }
+
+    pub fn can_turn(self, on: bool) -> bool {
+        match self {
+            Self::ThisProcess => true,
+            Self::TheService => false,
+            Self::Nothing => !on,
+        }
+    }
+}
+
 fn has_permanent_access() -> bool {
     permanent_access_works_here() && hbb_common::config::Config::has_local_permanent_password()
 }
@@ -368,11 +419,35 @@ pub fn command_line_allowed(args: &[String]) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     pub static PERMANENT_ACCESS_WORKS_HERE: AtomicBool = AtomicBool::new(true);
+    pub static INSTALLED: AtomicBool = AtomicBool::new(false);
+
+    #[test]
+    fn only_the_service_knows_about_its_permanent_access() {
+        let find = |works_here, installed| PermanentAccessIn::find(works_here, || installed);
+        for installed in [false, true] {
+            let here = find(true, installed);
+            assert_eq!(here, PermanentAccessIn::ThisProcess);
+            assert_eq!(here.is_on(|| true), Some(true));
+            assert_eq!(here.is_on(|| false), Some(false));
+            assert!(here.can_turn(true) && here.can_turn(false));
+        }
+        // Installed, but the service does not run and the window answers.
+        let service = find(false, true);
+        assert_eq!(service, PermanentAccessIn::TheService);
+        assert_eq!(service.is_on(|| false), None);
+        assert_eq!(service.is_on(|| true), None);
+        assert!(!service.can_turn(true) && !service.can_turn(false));
+        // The portable app on a computer without an installation.
+        let nothing = find(false, false);
+        assert_eq!(nothing, PermanentAccessIn::Nothing);
+        assert_eq!(nothing.is_on(|| true), Some(false));
+        assert!(!nothing.can_turn(true) && nothing.can_turn(false));
+    }
 
     #[test]
     fn waking_up_gives_the_window_its_time_again() {

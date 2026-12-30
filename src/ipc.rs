@@ -994,13 +994,9 @@ async fn handle(data: Data, stream: &mut Connection) {
                     let (storage, salt) = Config::get_local_permanent_password_storage_and_salt();
                     value = Some(storage + "\n" + &salt);
                 } else if name == "permanent-password-set" {
-                    value = Some(if crate::policy::permanent_access_works_here()
-                        && Config::has_permanent_password()
-                    {
-                        "Y".to_owned()
-                    } else {
-                        "N".to_owned()
-                    });
+                    value = crate::policy::PermanentAccessIn::now()
+                        .is_on(Config::has_permanent_password)
+                        .map(|on| if on { "Y" } else { "N" }.to_owned());
                 } else if name == "permanent-password-is-preset" {
                     value = Some(if Config::is_using_preset_password() {
                         "Y".to_owned()
@@ -1833,8 +1829,8 @@ async fn store_permanent_password(value: String) -> bool {
         log::warn!("Changing permanent password is disabled");
         return false;
     }
-    if !value.is_empty() && !crate::policy::permanent_access_works_here() {
-        log::warn!("Permanent access needs the installed service");
+    if !crate::policy::PermanentAccessIn::now().can_turn(!value.is_empty()) {
+        log::warn!("Permanent access is changed only by the installed service, while it runs");
         return false;
     }
     let affected = crate::trusted_devices::config::changes_password(&value);
@@ -2631,8 +2627,29 @@ mod test {
             .unwrap()
             .retain(|c| c.conn_id != i32::MAX);
         assert_eq!(during, (false, false));
-        assert_eq!(store_permanent_password(new).await, hbb_common::brand::IS_SUPPORT);
+        assert_eq!(
+            store_permanent_password(new.clone()).await,
+            hbb_common::brand::IS_SUPPORT
+        );
         assert!(store_permanent_password("".to_owned()).await);
+
+        // Without the service, "off" is no false success where the service keeps the password.
+        use crate::policy::tests::{INSTALLED, PERMANENT_ACCESS_WORKS_HERE};
+        use std::sync::atomic::Ordering::SeqCst;
+        PERMANENT_ACCESS_WORKS_HERE.store(false, SeqCst);
+        INSTALLED.store(true, SeqCst);
+        let installed = (
+            store_permanent_password(new.clone()).await,
+            store_permanent_password("".to_owned()).await,
+        );
+        INSTALLED.store(false, SeqCst);
+        let portable = (
+            store_permanent_password(new).await,
+            store_permanent_password("".to_owned()).await,
+        );
+        PERMANENT_ACCESS_WORKS_HERE.store(true, SeqCst);
+        assert_eq!(installed, (false, false));
+        assert_eq!(portable, (false, true));
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
