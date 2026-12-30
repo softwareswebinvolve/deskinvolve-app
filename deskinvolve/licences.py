@@ -5,13 +5,14 @@
               --out <file>
 
 Run it after the build, on the computer that built the app, with the same CARGO_HOME, PUB_CACHE and
-VCPKG_ROOT. It reads only what is already there and the app itself; it downloads nothing. A library
+VCPKG_ROOT. It needs Python 3.11 or newer. It reads only what is already there and the app itself; it downloads nothing. A library
 without a licence text is an error: nothing is written and the exit code is 1.
 
 Where a library ships no text, deskinvolve/licence-texts/ holds it: <name>-<version>.txt is the file
 of the library's own repository (see SOURCES.txt there). A library that declares Apache-2.0, MPL-2.0,
 BSL-1.0 or MIT and has no file anywhere gets the standard text, with the authors it names. One that
-declares nothing passes only if EXCEPTIONS.json names it at exactly that commit, after a review."""
+declares nothing passes only if EXCEPTIONS.json names it at exactly that commit, after a review.
+CITED.json lists code in our own folders that its comments say comes from another project."""
 import argparse
 import gzip
 import json
@@ -19,8 +20,11 @@ import os
 import re
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
+
+if sys.version_info < (3, 11):
+    sys.exit(f"licences.py needs Python 3.11 or newer; this is Python {sys.version.split()[0]}.")
+import tomllib
 
 ROOT = Path(__file__).resolve().parent.parent
 TEXTS = ROOT / "deskinvolve" / "licence-texts"
@@ -196,9 +200,11 @@ def crate(package, windows):
         add(component, read(f))
     if name == "hwcodec" and windows:
         hwcodec_externals(component, folder)
+    local = package["source"] is None and folder.is_relative_to(ROOT)
+    if local:
+        cited_code(component, name, windows)
     if any(is_licence(read(f)) for f in own):
         return
-    local = package["source"] is None and folder.is_relative_to(ROOT)
     if local and name == "clipboard":
         add(component, read(TEXTS / "clipboard-origin-freerdp.txt"))
         add(component, read(TEXTS / "Apache-2.0.txt"))
@@ -231,6 +237,17 @@ def crate(package, windows):
     if not declared and exception(component, package, windows):
         return
     errors.append(f"Rust {name} {version}: no licence text (declared: {declared or 'nothing'})")
+
+
+def cited_code(component, name, windows):
+    """Notices for code taken from other projects, where this system compiles the file."""
+    for c in json.loads(read(TEXTS / "CITED.json")):
+        if c["crate"] != name or (c["windows_only"] and not windows):
+            continue
+        add(component, f"{c['file']} cites {c['project']} ({c['licence']}), by {c['authors']}:\n{c['address']}")
+        add(component, read(TEXTS / c["notice"]))
+        if c["gpl"]:
+            add(component, read(TEXTS / "GPL-3.0.txt"))
 
 
 def exception(component, package, windows):

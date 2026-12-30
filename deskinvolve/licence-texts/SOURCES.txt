@@ -30,3 +30,11 @@ block2-0.6.2.txt  https://raw.githubusercontent.com/madsmtm/objc2/b4167b582b2f75
 native-windows-gui-1.0.13.txt  https://raw.githubusercontent.com/gabdube/native-windows-gui/a6c96e8de5d01fe7bb566d737622dfead3cd1aed/LICENSE
     master: the repository has no tag for 1.0.13, and the commit the package names is not there
 GPL-3.0.txt  https://raw.githubusercontent.com/LizardByte/Sunshine/3e47cd3cc8fd37a7a88be82444ff4f3c0022856b/LICENSE
+Notices for the code that CITED.json names, the unchanged comment or section of the cited file:
+
+cited-aspia.txt  https://github.com/dchapyshev/aspia/blob/7a4ca2e700c0aeea6f7b243993b697ffbed40ab7/source/base/desktop/win/dxgi_output_duplicator.cc
+cited-dxgcap-rs.txt  https://github.com/bryal/dxgcap-rs/blob/208d93368bc64aed783791242410459c878a10fb/README.md  (section License)
+cited-tigervnc.txt  the two addresses in CITED.json
+cited-webrtc-capture.txt  https://webrtc.googlesource.com/src/+/1845922d5a1bf9c27deeffb4a8c8daea124434c1/modules/desktop_capture/win/screen_capturer_win_magnifier.cc
+cited-webrtc-encoder.txt  https://webrtc.googlesource.com/src/+/5c0bb061f7997cf33ba577030bf5efd4f4ee4d4b/modules/video_coding/codecs/av1/libaom_av1_encoder.cc
+    each followed by https://webrtc.googlesource.com/src/+/1845922d5a1bf9c27deeffb4a8c8daea124434c1/LICENSE and https://webrtc.googlesource.com/src/+/1845922d5a1bf9c27deeffb4a8c8daea124434c1/PATENTS
