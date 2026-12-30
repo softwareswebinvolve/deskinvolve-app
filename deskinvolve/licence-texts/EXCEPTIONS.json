@@ -1,0 +1,23 @@
+[
+  {
+    "name": "default_net",
+    "commit": "78f8f70cd85151a3a2c4a3230d80d5272703c02e",
+    "address": "https://github.com/rustdesk-org/default_net",
+    "note": "",
+    "origin": "default_net-origin-mac_address.txt"
+  },
+  {
+    "name": "hwcodec",
+    "commit": "ec38ebaf2454269d4c5668a57e3813c6e5541be7",
+    "address": "https://github.com/rustdesk-org/hwcodec",
+    "note": "One setting in cpp/common/util.cpp cites a line of Sunshine (https://github.com/LizardByte/Sunshine, GPL-3.0) as its source.",
+    "origin": "hwcodec-origin-ffmpeg-examples.txt"
+  },
+  {
+    "name": "impersonate_system",
+    "commit": "2f429010a5a10b1fe5eceb553c6672fd53d20167",
+    "address": "https://github.com/rustdesk-org/impersonate-system",
+    "note": "Its history begins as Auto-Elevate by FULLSHADE (https://github.com/FULLSHADE/Auto-Elevate), for which no licence statement was found either.",
+    "origin": ""
+  }
+]

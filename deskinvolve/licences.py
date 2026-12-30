@@ -9,8 +9,9 @@ VCPKG_ROOT. It reads only what is already there and the app itself; it downloads
 without a licence text is an error: nothing is written and the exit code is 1.
 
 Where a library ships no text, deskinvolve/licence-texts/ holds it: <name>-<version>.txt is the file
-of the library's own repository (see SOURCES.txt there), and Apache-2.0, MPL-2.0 and BSL-1.0 are the
-standard texts, for libraries that declare one of them and name no other notice."""
+of the library's own repository (see SOURCES.txt there). A library that declares Apache-2.0, MPL-2.0,
+BSL-1.0 or MIT and has no file anywhere gets the standard text, with the authors it names. One that
+declares nothing passes only if EXCEPTIONS.json names it at exactly that commit, after a review."""
 import argparse
 import gzip
 import json
@@ -174,7 +175,29 @@ def crate(package, windows):
         if "copyright" in header.lower() and is_licence(header):
             add(component, header)
             return
+    if "MIT" in declared.split() and not re.search(r" AND | WITH ", declared):
+        authors = ", ".join(package.get("authors") or [])
+        add(component, f"The published package of {name} ships no licence file. It declares the MIT licence"
+                       + (f", authors: {authors}" if authors else " and names no authors") + ".")
+        add(component, read(TEXTS / "MIT.txt"))
+        return
+    if not declared and exception(component, package):
+        return
     errors.append(f"Rust {name} {version}: no licence text (declared: {declared or 'nothing'})")
+
+
+def exception(component, package):
+    """A reviewed entry for a library without any licence statement, good for one commit only."""
+    commit = (package["source"] or "").partition("#")[2]
+    for entry in json.loads(read(TEXTS / "EXCEPTIONS.json")):
+        if entry["name"] == package["name"] and entry["commit"] == commit:
+            add(component, f"No licence statement was found for {entry['name']}. It is published by the RustDesk "
+                           "project and used in its AGPL-3.0 app.\n"
+                           f"Source: {entry['address']}, commit {commit}\n{entry['note']}")
+            if entry["origin"]:
+                add(component, read(TEXTS / entry["origin"]))
+            return True
+    return False
 
 
 def hwcodec_externals(component, folder):
