@@ -1,13 +1,26 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter_hbb/deskinvolve/app.dart';
 import 'package:flutter_hbb/deskinvolve/window.dart';
 import 'package:flutter_hbb/deskinvolve/connection_view.dart';
 import 'package:flutter_hbb/deskinvolve/look.dart';
+import 'package:flutter_hbb/deskinvolve/words.dart';
+import 'package:flutter_hbb/generated_bridge.dart';
+import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'screens.dart';
+
+class _Core extends Fake implements RustdeskImpl {
+  var oldApp = 'no';
+
+  @override
+  Future<String> mainGetCommon({required String key, dynamic hint}) async =>
+      key == 'old-app' ? oldApp : '';
+}
 
 void main() {
   setUpAll(loadFonts);
@@ -59,6 +72,74 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Please restart this computer.'), findsOneWidget);
     expect(find.textContaining('Accept once more'), findsNothing);
+  });
+
+  testWidgets('no Accept beside the old app, but Reject always works',
+      (tester) async {
+    final core = _Core();
+    platformFFI.setBindingForTesting(core);
+    const old = 'The old DeskInvolveSupport app is still running.';
+    const unknown = 'DeskInvolve cannot check this computer right now.';
+    for (final hindi in [false, true]) {
+      final words = Words(hindi);
+      for (final scale in [1.0, 2.0]) {
+        for (final (answer, sentence) in [
+          (old, words.oldApp(mac: Platform.isMacOS)),
+          (unknown, words.session(unknown)!),
+          ('', words.failed),
+          ('no', null),
+        ]) {
+          calls.clear();
+          core.oldApp = answer;
+          await tester.pumpWidget(const SizedBox());
+          await show(
+            tester,
+            AcceptView(
+              name: 'Ravi Kumar',
+              id: '987654321',
+              kind: 'screen',
+              onAccept: () async {
+                final here = await acceptedHere(7, clicked: (_) async => true);
+                if (here) calls.add('accept');
+                return here;
+              },
+              refused: (words) => pressRefused(words, accept: true),
+              onReject: () => calls.add('reject'),
+            ),
+            size: const Size(300, 490),
+            hindi: hindi,
+            textScale: scale,
+          );
+          await tester.tap(find.byKey(const Key('accept')));
+          await tester.pumpAndSettle();
+          expect(calls, sentence == null ? ['accept'] : isEmpty);
+          if (sentence != null) {
+            final said = find.text(sentence);
+            expect(said, findsOneWidget);
+            final scroll = tester.getRect(find.byType(SingleChildScrollView));
+            expect(tester.getRect(said).top, greaterThanOrEqualTo(scroll.top));
+            expect(
+              tester.getRect(said).bottom,
+              lessThanOrEqualTo(scroll.bottom),
+              reason: '$hindi $scale $answer',
+            );
+          }
+          if (answer == old) {
+            await shot(tester,
+                'accept-old-app-${hindi ? 'hi' : 'en'}-${scale.round()}');
+          }
+          calls.clear();
+          await tester.tap(find.byKey(const Key('reject')));
+          expect(calls, ['reject'], reason: answer);
+        }
+      }
+    }
+    // An old answer does not explain a later press that a caller made.
+    core.oldApp = old;
+    expect(await acceptedHere(7, clicked: (_) async => true), isFalse);
+    expect(await acceptedHere(7, clicked: (_) async => false), isFalse);
+    expect(
+        pressRefused(Words.english, accept: true), Words.english.acceptAgain);
   });
 
   const question = Size(300, 490);

@@ -60,6 +60,7 @@ class _AcceptViewState extends State<AcceptView> {
           _checking = false;
           _again = !accepted;
         });
+        if (_again && _scroll.hasClients) _scroll.jumpTo(0);
       }
     }
   }
@@ -110,10 +111,21 @@ class _AcceptViewState extends State<AcceptView> {
                   child: SingleChildScrollView(
                     controller: _scroll,
                     // Beside the bar that shows when there is more.
-                    padding: EdgeInsets.only(right: large ? 12 : 0),
+                    padding: EdgeInsets.only(right: large || _again ? 12 : 0),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
+                        // First, so that it shows however long it is.
+                        if (_again)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 14),
+                            child: Text(
+                              widget.refused(words),
+                              key: const Key('accept-again'),
+                              style: Look.body
+                                  .copyWith(fontWeight: FontWeight.w600),
+                            ),
+                          ),
                         if (widget.showLogo && !large) ...const [
                           Align(
                             alignment: Alignment.centerLeft,
@@ -168,15 +180,6 @@ class _AcceptViewState extends State<AcceptView> {
                   ),
                 ),
               ),
-              if (_again)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Text(
-                    widget.refused(words),
-                    key: const Key('accept-again'),
-                    style: Look.body.copyWith(fontWeight: FontWeight.w600),
-                  ),
-                ),
               Row(
                 children: [
                   Expanded(

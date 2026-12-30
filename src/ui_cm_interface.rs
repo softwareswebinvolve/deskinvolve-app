@@ -456,6 +456,13 @@ pub fn get_click_time() -> i64 {
 #[inline]
 #[cfg(not(any(target_os = "ios")))]
 pub fn authorize(id: i32) {
+    // The window asks as well and says why. Nobody is let in while a caller of the old app could
+    // press Accept, nor when that cannot be found out.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if let Some(why) = crate::other_servers::old_app().refusal() {
+        log::warn!("Nobody is let in. {why}");
+        return;
+    }
     if let Some(client) = CLIENTS.write().unwrap().get_mut(&id) {
         client.authorized = true;
         allow_err!(client.tx.send(Data::Authorize));
@@ -1941,6 +1948,55 @@ mod tests {
     use base::message_proto::{FileDirectory, Message};
     use hbb_common::tokio::{runtime::Runtime, sync::mpsc::unbounded_channel};
     use std::fs;
+
+    #[test]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn nobody_is_accepted_beside_the_old_app_but_no_always_works() {
+        use crate::other_servers::{tests::OLD_APP_IS, OldApp};
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (tx, mut rx) = unbounded_channel();
+        let id = 987_001;
+        let client = Client {
+            id,
+            authorized: false,
+            disconnected: false,
+            is_file_transfer: false,
+            is_view_camera: false,
+            is_terminal: false,
+            port_forward: String::new(),
+            name: String::new(),
+            avatar: String::new(),
+            peer_id: String::new(),
+            keyboard: false,
+            clipboard: false,
+            audio: false,
+            file: false,
+            restart: false,
+            recording: false,
+            block_input: false,
+            privacy_mode: false,
+            from_switch: false,
+            in_voice_call: false,
+            incoming_voice_call: false,
+            tx,
+        };
+        CLIENTS.write().unwrap().insert(id, client);
+        for is in [OldApp::Runs, OldApp::Unknown] {
+            *OLD_APP_IS.lock().unwrap() = Some(is);
+            authorize(id);
+            assert!(rx.try_recv().is_err(), "{is:?}");
+            assert!(!CLIENTS.read().unwrap()[&id].authorized);
+            close(id);
+            assert!(matches!(rx.try_recv(), Ok(Data::Close)), "{is:?}");
+        }
+        *OLD_APP_IS.lock().unwrap() = Some(OldApp::Gone);
+        authorize(id);
+        assert!(matches!(rx.try_recv(), Ok(Data::Authorize)));
+        *OLD_APP_IS.lock().unwrap() = None;
+        CLIENTS.write().unwrap().remove(&id);
+    }
 
     #[test]
     fn only_the_answer_to_this_very_question_counts() {

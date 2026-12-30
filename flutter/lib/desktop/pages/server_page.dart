@@ -4,7 +4,7 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/deskinvolve/app.dart' show clickedHere, currentWords, pressRefused;
+import 'package:flutter_hbb/deskinvolve/app.dart' show acceptedHere, clickedHere, currentWords, pressRefused;
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/deskinvolve/connection_screen.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
@@ -1024,11 +1024,11 @@ class _CmControlPanel extends StatelessWidget {
         onTap: () {
           if (onClick == null) return;
           // A click that ends something is never held up, whoever made it.
-          stops ? onClick() : checkClickTime(client.id, onClick);
+          stops ? onClick() : checkClickTime(client.id, onClick, accept: true);
         },
         onTapDown: (details) {
           if (onTapDown == null) return;
-          checkClickTime(client.id, () {
+          checkClickTime(client.id, accept: true, () {
             onTapDown.call(details);
           });
         },
@@ -1074,11 +1074,13 @@ class _CmControlPanel extends StatelessWidget {
 }
 
 /// Runs [callback] only if the person here clicked, not a caller through a running session.
-Future<void> checkClickTime(int id, Function() callback) async {
-  if (await clickedHere(id)) {
+/// [accept] for a button that lets a caller in or gives them more.
+Future<void> checkClickTime(int id, Function() callback,
+    {bool accept = false}) async {
+  if (await (accept ? acceptedHere(id) : clickedHere(id))) {
     callback();
   } else {
-    showToast(pressRefused(currentWords()));
+    showToast(pressRefused(currentWords(), accept: accept));
   }
 }
 

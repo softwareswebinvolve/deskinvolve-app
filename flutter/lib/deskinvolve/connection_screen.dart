@@ -228,7 +228,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                     showLogo: state.connected.isEmpty,
                     // A click made through a running session does not count.
                     onAccept: () async {
-                      if (!await clickedHere(waiting.id)) return false;
+                      if (!await acceptedHere(waiting.id)) return false;
                       gFFI.serverModel.sendLoginResponse(waiting, true);
                       return true;
                     },

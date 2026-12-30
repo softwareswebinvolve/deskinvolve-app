@@ -70,6 +70,22 @@ OwnClick _ownClick(Duration apart) => OwnClick(
 Future<bool> clickedHere(int connection) =>
     _madeHere(const Duration(seconds: 2), connection);
 
+/// The same for Accept and what gives a caller more. Not while the old app for getting help runs:
+/// a click of somebody who came in through it looks like one of the person here. Reject and
+/// Disconnect never ask.
+Future<bool> acceptedHere(
+  int connection, {
+  Future<bool> Function(int connection) clicked = clickedHere,
+}) async {
+  _oldApp = 'no';
+  if (!await clicked(connection)) return false;
+  _oldApp = await bind.mainGetCommon(key: 'old-app');
+  return _oldApp == 'no';
+}
+
+/// The core's answer at the latest [acceptedHere].
+var _oldApp = 'no';
+
 Future<bool> _madeHere(Duration apart, int? connection) async {
   final click = _ownClick(apart);
   final here = await click.madeHere(connection);
@@ -83,7 +99,7 @@ var _restartNeeded = false;
 String pressRefused(Words words, {bool accept = false}) => _restartNeeded
     ? words.restartComputer
     : accept
-        ? words.acceptAgain
+        ? oldAppProblem(words, _oldApp) ?? words.acceptAgain
         : words.pressAgain;
 
 /// Our own guard cannot see somebody who came in through the old app for getting help. [answer] is
