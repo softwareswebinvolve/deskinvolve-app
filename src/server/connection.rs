@@ -9174,6 +9174,8 @@ mod test {
         std::fs::remove_file(&file).ok();
         crate::policy::app_window(false);
         listener.abort();
+        // Or Windows keeps the pipe, and the next test cannot open its window.
+        listener.await.ok();
     }
 
     /// With a real shell, whatever the caller asks for.
@@ -9256,8 +9258,16 @@ mod test {
         send_last(&mut served, &why).await.unwrap();
         assert!(caller.next_timeout(1_000).await.is_some());
         // The caller reads nothing more, and the line is full.
-        let much = vec![7u8; 32 << 20].into();
-        assert!(timeout(500, served.send_bytes(much)).await.is_err());
+        let much = bytes::Bytes::from(vec![7u8; 32 << 20]);
+        // Windows takes the first block whole, however big it is.
+        let mut full = false;
+        for _ in 0..4 {
+            full = timeout(500, served.send_bytes(much.clone())).await.is_err();
+            if full {
+                break;
+            }
+        }
+        assert!(full, "the line is never full");
         let start = Instant::now();
         assert!(timeout(5_000, send_last(&mut served, &why)).await.unwrap().is_err());
         assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
