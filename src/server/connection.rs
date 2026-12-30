@@ -8442,6 +8442,11 @@ mod test {
         let _alone = crate::click_clock::ONE_AT_A_TIME
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        let file = std::env::temp_dir().join(format!("stuck-{}", std::process::id()));
+        // Random, because zeros are compressed to almost nothing. Before anybody calls: it takes a
+        // debug build on a busy computer longer than the 30 s after which a silent caller is dropped.
+        let bytes: Vec<u8> = (0..32 << 20).map(|_| hbb_common::rand::random()).collect();
+        std::fs::write(&file, bytes).unwrap();
         // The name decides where the window listens, so it must not change on the way.
         crate::trusted_devices::tests::initialize_config();
         // An earlier run may have left it in the settings.
@@ -8496,10 +8501,6 @@ mod test {
         raii::AuthedConnID::update_or_insert_session(key(2), Some(pw.clone()), None, now);
         let (mut second, error) = call(&server, 9006, 1, &pw).await;
         assert_eq!(error, "", "it came back beside the first");
-        let file = std::env::temp_dir().join(format!("stuck-{}", std::process::id()));
-        // Random, because zeros are compressed to almost nothing.
-        let bytes: Vec<u8> = (0..32 << 20).map(|_| hbb_common::rand::random()).collect();
-        std::fs::write(&file, bytes).unwrap();
         let mut action = FileAction::new();
         action.set_send(FileTransferSendRequest {
             id: 1,
