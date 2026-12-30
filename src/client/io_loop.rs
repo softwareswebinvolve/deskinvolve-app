@@ -156,7 +156,13 @@ impl<T: InvokeUiSession> Remote<T> {
         }
     }
 
-    pub async fn io_loop(&mut self, key: &str, token: &str, round: u32) {
+    pub async fn io_loop(
+        &mut self,
+        key: &str,
+        token: &str,
+        round: u32,
+        giving: &crate::give_help::Giving,
+    ) {
         #[cfg(target_os = "windows")]
         let _file_clip_context_holder = {
             // `is_port_forward()` will not reach here, but we still check it for clarity.
@@ -196,6 +202,7 @@ impl<T: InvokeUiSession> Remote<T> {
             token,
             conn_type,
             self.handler.clone(),
+            giving,
         )
         .await
         {
@@ -285,6 +292,10 @@ impl<T: InvokeUiSession> Remote<T> {
 
                 loop {
                     tokio::select! {
+                        _ = giving.lost() => {
+                            self.handler.msgbox("error", "Connection Error", crate::give_help::LOST, "");
+                            break;
+                        }
                         res = peer.next() => {
                             if let Some(res) = res {
                                 match res {
@@ -450,6 +461,12 @@ impl<T: InvokeUiSession> Remote<T> {
                 );
             }
         }
+    }
+
+    /// For a session that never began, or that hung and was cut off.
+    pub fn end(&self, error: &str, round: u32) {
+        self.handler.msgbox("error", "Connection Error", error, "");
+        self.handle_disconnected(round);
     }
 
     fn handle_disconnected(&self, round: u32) {

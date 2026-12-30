@@ -137,8 +137,9 @@ impl Lease {
     }
 
     pub fn holds(&self, now: Instant) -> bool {
-        self.asked
-            .map_or(false, |asked| now.saturating_duration_since(asked) < GIVE_UP)
+        self.asked.map_or(false, |asked| {
+            now.saturating_duration_since(asked) < GIVE_UP
+        })
     }
 }
 
@@ -160,7 +161,11 @@ mod tests {
         assert!(lock.get(2, at(10_000)).is_ok());
         assert_eq!(lock.give(7, at(11_000)), Err(No::GettingHelp));
         lock.got(1, at(12_000));
-        assert_eq!(lock.give(7, at(30_000)), Err(No::GettingHelp), "one is left");
+        assert_eq!(
+            lock.give(7, at(30_000)),
+            Err(No::GettingHelp),
+            "one is left"
+        );
         lock.got(2, at(40_000));
         assert_eq!(lock.give(7, at(44_999)), Err(No::Wait));
         // One that never came as far as a question changes nothing.

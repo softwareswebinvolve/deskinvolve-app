@@ -2023,7 +2023,15 @@ pub async fn io_loop<T: InvokeUiSession>(handler: Session<T>, round: u32) {
         return;
     }
     let mut remote = Remote::new(handler, receiver, sender);
-    remote.io_loop(&key, &token, round).await;
+    match crate::give_help::begin().await {
+        Ok(giving) => {
+            let session = remote.io_loop(&key, &token, round, &giving);
+            if giving.cut_off(session).await.is_none() {
+                remote.end(crate::give_help::LOST, round);
+            }
+        }
+        Err(err) => remote.end(&err.to_string(), round),
+    }
     let _ = remote.sync_jobs_status_to_local().await;
 }
 
@@ -2037,7 +2045,12 @@ async fn start_one_port_forward<T: InvokeUiSession>(
     key: &str,
     token: &str,
 ) {
-    if let Err(err) = crate::port_forward::listen(
+    // For as long as it listens: any program here can use it at any moment.
+    let giving = match crate::give_help::begin().await {
+        Ok(giving) => giving,
+        Err(err) => return handler.on_error(&err.to_string()),
+    };
+    let listen = crate::port_forward::listen(
         handler.get_id(),
         handler.password.clone(),
         port,
@@ -2048,10 +2061,13 @@ async fn start_one_port_forward<T: InvokeUiSession>(
         handler.lc.clone(),
         remote_host,
         remote_port,
-    )
-    .await
-    {
-        handler.on_error(&format!("Failed to listen on {}: {}", port, err));
+        &giving,
+    );
+    tokio::select! {
+        result = listen => if let Err(err) = result {
+            handler.on_error(&format!("Failed to listen on {}: {}", port, err));
+        },
+        _ = giving.lost() => handler.on_error(crate::give_help::LOST),
     }
     log::info!("port forward (:{}) exit", port);
 }

@@ -377,6 +377,7 @@ impl Client {
         token: &str,
         conn_type: ConnType,
         interface: impl Interface,
+        giving: &crate::give_help::Giving,
     ) -> ResultType<(
         (
             Stream,
@@ -388,6 +389,9 @@ impl Client {
         (i32, String),
     )> {
         debug_assert!(peer == interface.get_id());
+        if !giving.holds() {
+            bail!(crate::give_help::LOST);
+        }
         interface.update_direct(None);
         interface.update_received(false);
         match Self::_start(peer, key, token, conn_type, interface.clone()).await {
@@ -4939,6 +4943,7 @@ lazy_static::lazy_static! {
 pub fn check_if_retry(msgtype: &str, title: &str, text: &str, retry_for_relay: bool) -> bool {
     msgtype == "error"
         && title == "Connection Error"
+        && !crate::give_help::refused(text)
         && ((text.contains("10054") || text.contains("104")) && retry_for_relay
             || (!text.to_lowercase().contains("offline")
                 && !text.to_lowercase().contains("not exist")
@@ -5235,8 +5240,12 @@ pub mod peer_online {
         #[tokio::test]
         async fn connects_only_from_team_and_only_to_a_number() {
             use crate::client::{ConnType, Interface};
+            use crate::give_help::{tests as role, Giving};
             type Session = crate::ui_session_interface::Session<crate::flutter::FlutterHandler>;
-            let connect = |id: &'static str| async move {
+            let _alone = crate::click_clock::ONE_AT_A_TIME
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let connect_with = |id: &'static str, giving: Giving| async move {
                 let session = Session::default();
                 session.get_lch().write().unwrap().initialize(
                     id.to_owned(),
@@ -5249,11 +5258,15 @@ pub mod peer_online {
                     "",
                 );
                 let peer = session.get_id();
-                match Client::start(&peer, "", "", ConnType::DEFAULT_CONN, session).await {
+                match Client::start(&peer, "", "", ConnType::DEFAULT_CONN, session, &giving).await {
                     Ok(_) => panic!("connected to {id}"),
                     Err(err) => err.to_string(),
                 }
             };
+            // Rule 5: whatever else is wrong with it, first of all the permission.
+            let err = connect_with("123456789", role::lost()).await;
+            assert_eq!(err, crate::give_help::LOST);
+            let connect = |id| connect_with(id, role::held());
             for id in [
                 "127.0.0.1",
                 "127.0.0.1:21118",
