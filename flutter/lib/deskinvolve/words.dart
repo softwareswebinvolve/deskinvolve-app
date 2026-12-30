@@ -633,6 +633,7 @@ class Words {
   String get fullScreen => _('Full screen', 'पूरी स्क्रीन');
   String get leaveFullScreen =>
       _('Leave full screen', 'पूरी स्क्रीन से बाहर आएं');
+  String get watchOnly => _('Watch only', 'सिर्फ़ देखें');
   String get ctrlAltDel => _('Ctrl+Alt+Del', 'Ctrl+Alt+Del');
   String get askAdmin =>
       _('Ask for administrator rights', 'एडमिन की अनुमति मांगें');

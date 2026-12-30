@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
@@ -18,8 +20,13 @@ import 'quality.dart';
 import 'session_bar_view.dart';
 import 'words.dart';
 
-/// From this delay on, in milliseconds, the connection is called slow.
+/// From this delay on, in milliseconds, the connection is called slow, once it has lasted
+/// [slowAfter]: the word must not flicker.
 const slowDelay = 300;
+const slowAfter = Duration(seconds: 3);
+
+/// Where the bar was dragged to, kept for every later session.
+const _placeOption = 'session-bar-place';
 
 /// The bar of one session. It only asks and calls what the app's menus always did.
 class SessionBar extends StatefulWidget {
@@ -47,6 +54,12 @@ class SessionBar extends StatefulWidget {
 class _SessionBarState extends State<SessionBar> {
   late final _status = ValueNotifier(_read());
   late final Worker _hidden;
+  late final Worker _hide;
+  Timer? _slowing;
+  var _slow = false;
+  late final _place =
+      double.tryParse(bind.getLocalFlutterOption(k: _placeOption))
+          ?.clamp(0.0, 1.0);
 
   FFI get ffi => widget.ffi;
   String get id => widget.id;
@@ -56,6 +69,10 @@ class _SessionBarState extends State<SessionBar> {
     super.initState();
     ffi.qualityMonitorModel.addListener(_update);
     _hidden = ever(ffi.ffiModel.picture.hidden, (_) => _update());
+    // "Hide Toolbar" leaves the small tab, so that End stays in sight.
+    _hide = ever(widget.state.hide, (bool hide) {
+      hide ? widget.memory.shrink() : widget.memory.open();
+    });
     widget.state.init(ffi.sessionId);
   }
 
@@ -63,6 +80,8 @@ class _SessionBarState extends State<SessionBar> {
   void dispose() {
     ffi.qualityMonitorModel.removeListener(_update);
     _hidden.dispose();
+    _hide.dispose();
+    _slowing?.cancel();
     _status.dispose();
     super.dispose();
   }
@@ -73,13 +92,26 @@ class _SessionBarState extends State<SessionBar> {
     final words = widget.words ?? currentWords();
     // Covered from the end of a connection until the first picture of the next.
     if (ffi.ffiModel.picture.hidden.value) {
+      _slowing?.cancel();
+      _slowing = null;
+      _slow = false;
       return const PeerStatus(PeerState.reconnecting);
     }
     final data = ffi.qualityMonitorModel.data;
     final delay = int.tryParse(data.delay ?? '');
     final codec = data.codecFormat;
+    if (delay != null && delay >= slowDelay) {
+      _slowing ??= Timer(slowAfter, () {
+        _slow = true;
+        _update();
+      });
+    } else {
+      _slowing?.cancel();
+      _slowing = null;
+      _slow = false;
+    }
     return PeerStatus(
-      delay != null && delay >= slowDelay ? PeerState.slow : PeerState.good,
+      _slow ? PeerState.slow : PeerState.good,
       [
         if (delay != null) words.delay('$delay'),
         if (codec != null) words.codec(codec),
@@ -99,9 +131,7 @@ class _SessionBarState extends State<SessionBar> {
   @override
   Widget build(BuildContext context) => Obx(() {
         final pi = ffi.ffiModel.pi;
-        if (!widget.state.initialized.value ||
-            widget.state.hide.value ||
-            pi.isSet.isFalse) {
+        if (!widget.state.initialized.value || pi.isSet.isFalse) {
           return const SizedBox.shrink();
         }
         return OurScreen(
@@ -128,8 +158,10 @@ class _SessionBarState extends State<SessionBar> {
       name: _name,
       status: _status,
       memory: widget.memory,
-      startShrunk: widget.state.collapse.value,
-      pinned: widget.state.pin,
+      startShrunk: widget.state.hide.value || widget.state.collapse.value,
+      place: _place ?? 0.5,
+      onPlaced: (place) =>
+          bind.setLocalFlutterOption(k: _placeOption, v: '$place'),
       screens: _screens(words),
       onFiles: files,
       onChat: _chat,
@@ -234,6 +266,35 @@ class _SessionBarState extends State<SessionBar> {
     ];
   }
 
+  /// "View Mode" of the keyboard menu, with what that menu asks for.
+  BarChoice? _watch(Words words) {
+    final model = ffi.ffiModel;
+    if (ffi.connType != ConnType.defaultConn ||
+        !model.keyboard ||
+        versionCmp(model.pi.version, '1.2.0') < 0 ||
+        bind.mainGetBuildinOption(key: kOptionHideToolbarKeyboardSettings) ==
+            'Y') {
+      return null;
+    }
+    return BarChoice(
+      key: 'watch-only',
+      label: words.watchOnly,
+      selected: model.viewOnly,
+      onTap: () async {
+        final sessionId = ffi.sessionId;
+        final wanted = !model.viewOnly;
+        await bind.sessionToggleOption(
+            sessionId: sessionId, value: kOptionToggleViewOnly);
+        final viewOnly = await bind.sessionGetToggleOption(
+            sessionId: sessionId, arg: kOptionToggleViewOnly);
+        model.setViewOnly(id, viewOnly ?? wanted);
+        final cursor = await bind.sessionGetToggleOption(
+            sessionId: sessionId, arg: kOptionToggleShowMyCursor);
+        model.setShowMyCursor(cursor ?? wanted);
+      },
+    );
+  }
+
   List<BarChoice> _more(BuildContext context, Words words) {
     final menu = toolbarControls(context, id, ffi);
     final full = stateGlobal.fullscreen.value;
@@ -256,6 +317,7 @@ class _SessionBarState extends State<SessionBar> {
         label: full ? words.leaveFullScreen : words.fullScreen,
         onTap: () => stateGlobal.setFullscreen(!full),
       ),
+      if (_watch(words) case final watch?) watch,
       ...[
         of(kShortcutActionSendCtrlAltDel, 'ctrl-alt-del', words.ctrlAltDel),
         of('elevate', 'elevate', words.askAdmin),

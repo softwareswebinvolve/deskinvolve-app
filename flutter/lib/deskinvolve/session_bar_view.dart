@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -34,7 +35,7 @@ class BarChoice {
     required this.key,
     required this.label,
     required this.onTap,
-    this.selected = false,
+    this.selected,
     this.question,
     this.yes,
   });
@@ -42,7 +43,9 @@ class BarChoice {
   final String key;
   final String label;
   final VoidCallback onTap;
-  final bool selected;
+
+  /// Ticked or not; null where there is nothing to tick.
+  final bool? selected;
 
   /// Asked once before [onTap]; [yes] is the button that then does it.
   final String? question;
@@ -55,6 +58,12 @@ class SessionBarMemory {
   static const openFor = Duration(minutes: 1);
 
   final shrunk = ValueNotifier(false);
+
+  /// Shrunk by choice, so at once, also under the pointer.
+  var now = false;
+
+  /// Where along the top edge it was dragged: 0 left, 1 right.
+  double? place;
   Timer? _timer;
   var _started = false;
 
@@ -65,8 +74,17 @@ class SessionBarMemory {
     if (!shrunk) _count();
   }
 
+  void shrink() {
+    _timer?.cancel();
+    now = true;
+    // Also tells the bar when it was shrunk already.
+    shrunk.value = false;
+    shrunk.value = true;
+  }
+
   /// Open for another [openFor].
   void open() {
+    now = false;
     shrunk.value = false;
     _count();
   }
@@ -96,8 +114,26 @@ const _nameStyle = TextStyle(
   fontWeight: FontWeight.w700,
   color: Look.heading,
 );
+const _stateStyle = TextStyle(
+  fontFamily: Look.font,
+  fontFamilyFallback: Look.fallback,
+  fontSize: 12,
+  height: 1.25,
+  fontWeight: FontWeight.w600,
+);
 const _iconSize = 18.0;
 const _iconButton = 36.0;
+const _panelWidth = 250.0;
+
+/// A press with an unsteady mouse is still a press: dragging starts a little later than usual.
+class _BarDrag extends HorizontalDragGestureRecognizer {
+  @override
+  bool hasSufficientGlobalDistanceToAccept(
+    PointerDeviceKind pointerDeviceKind,
+    double? deviceTouchSlop,
+  ) =>
+      globalDistanceMoved.abs() > 6;
+}
 
 /// An entry that is null is not shown.
 class SessionBarView extends StatefulWidget {
@@ -108,7 +144,8 @@ class SessionBarView extends StatefulWidget {
     required this.memory,
     required this.onEnd,
     this.startShrunk = false,
-    this.pinned = false,
+    this.place = 0.5,
+    this.onPlaced,
     this.screens,
     this.onFiles,
     this.onChat,
@@ -122,8 +159,9 @@ class SessionBarView extends StatefulWidget {
   final SessionBarMemory memory;
   final bool startShrunk;
 
-  /// Never shrinks by itself.
-  final bool pinned;
+  /// Where it was left the last time, and told after each drag.
+  final double place;
+  final ValueChanged<double>? onPlaced;
   final List<BarChoice>? screens;
   final VoidCallback? onFiles;
 
@@ -145,6 +183,13 @@ class _SessionBarViewState extends State<SessionBarView> {
   final _buttons = {for (final panel in _Panel.values) panel: FocusNode()};
   final _firstInPanel = FocusNode();
   final _chatKey = GlobalKey();
+  final _areaKey = GlobalKey();
+  final _cardKey = GlobalKey();
+  final _anchors = {for (final panel in _Panel.values) panel: GlobalKey()};
+
+  /// The middle of the button whose list is open, and where the list starts.
+  var _below = Offset.zero;
+  var _dragging = false;
   _Panel? _panel;
   String? _asking;
   List<List<BarChoice>> _pictureChoices = const [];
@@ -179,8 +224,48 @@ class _SessionBarViewState extends State<SessionBarView> {
   /// An open bar stays open while it is in use. A tab opens only when it is pressed.
   bool get _shrinks =>
       widget.memory.shrunk.value &&
-      !widget.pinned &&
-      (_tab || !(_panel != null || _hover || _scope.hasFocus));
+      (_tab ||
+          widget.memory.now ||
+          !(_panel != null || _hover || _dragging || _scope.hasFocus));
+
+  double get _place => widget.memory.place ?? widget.place;
+
+  Offset? _measure(_Panel panel) {
+    final area = _areaKey.currentContext?.findRenderObject() as RenderBox?;
+    final button =
+        _anchors[panel]!.currentContext?.findRenderObject() as RenderBox?;
+    final card = _cardKey.currentContext?.findRenderObject() as RenderBox?;
+    if (area == null || button == null || card == null) return null;
+    return Offset(
+      button.localToGlobal(button.size.center(Offset.zero), ancestor: area).dx,
+      card.localToGlobal(Offset(0, card.size.height), ancestor: area).dy + 6,
+    );
+  }
+
+  /// The window or the bar may change under an open list.
+  void _follow() => WidgetsBinding.instance.addPostFrameCallback((_) {
+        final panel = _panel;
+        if (!mounted || panel == null) return;
+        final below = _measure(panel);
+        if (below != null && below != _below) setState(() => _below = below);
+      });
+
+  void _drag(double by) {
+    final area = _areaKey.currentContext?.findRenderObject() as RenderBox?;
+    final card = _cardKey.currentContext?.findRenderObject() as RenderBox?;
+    if (area == null || card == null) return;
+    final travel = area.size.width - card.size.width;
+    if (travel <= 0) return;
+    setState(
+      () => widget.memory.place = (_place + by / travel).clamp(0.0, 1.0),
+    );
+  }
+
+  void _dragEnd() {
+    if (!_dragging) return;
+    setState(() => _dragging = false);
+    widget.onPlaced?.call(_place);
+  }
 
   Future<void> _toggle(_Panel panel) async {
     if (_panel == panel) return _close();
@@ -189,9 +274,11 @@ class _SessionBarViewState extends State<SessionBarView> {
       if (!mounted) return;
       _pictureChoices = choices;
     }
+    final below = _measure(panel);
     setState(() {
       _panel = panel;
       _asking = null;
+      if (below != null) _below = below;
     });
     _focusPanel();
   }
@@ -238,43 +325,71 @@ class _SessionBarViewState extends State<SessionBarView> {
   @override
   Widget build(BuildContext context) {
     final words = Words.of(context);
+    // Chosen: whatever is open closes with it.
+    if (widget.memory.now && widget.memory.shrunk.value) _panel = null;
     _tab = _shrinks;
-    return LayoutBuilder(
-      builder: (context, constraints) => Align(
-        alignment: Alignment.topCenter,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(8, 6, 8, 0),
-          child: CallbackShortcuts(
-            bindings: {
-              const SingleActivator(LogicalKeyboardKey.escape): _close,
-            },
-            child: FocusScope(
-              node: _scope,
-              child: TapRegion(
-                onTapOutside: (_) => _close(),
-                child: MouseRegion(
-                  onEnter: (_) => setState(() => _hover = true),
-                  onExit: (_) => setState(() => _hover = false),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      _card(
-                        key: Key(_tab ? 'session-tab' : 'session-bar'),
-                        child: _tab
-                            ? _tabRow(words, constraints.maxWidth - 16)
-                            : _row(context, words, constraints.maxWidth - 16),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 6, 8, 0),
+      child: CallbackShortcuts(
+        bindings: {const SingleActivator(LogicalKeyboardKey.escape): _close},
+        child: FocusScope(
+          node: _scope,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              // Here, not above: a change of the window's size runs only this.
+              if (_panel != null) _follow();
+              return Stack(
+                key: _areaKey,
+                fit: StackFit.expand,
+                children: [
+                  Align(
+                    alignment: Alignment(_place * 2 - 1, -1),
+                    child: TapRegion(
+                      groupId: this,
+                      onTapOutside: (_) => _close(),
+                      child: MouseRegion(
+                        onEnter: (_) => setState(() => _hover = true),
+                        onExit: (_) => setState(() => _hover = false),
+                        child: _draggable(
+                          _card(
+                            key: Key(_tab ? 'session-tab' : 'session-bar'),
+                            child: _tab
+                                ? _tabRow(words, constraints.maxWidth)
+                                : _row(context, words, constraints.maxWidth),
+                          ),
+                        ),
                       ),
-                      if (!_tab) ..._opened(words, constraints.maxHeight),
-                    ],
+                    ),
                   ),
-                ),
-              ),
-            ),
+                  if (!_tab) ..._opened(words, constraints.biggest),
+                ],
+              );
+            },
           ),
         ),
       ),
     );
   }
+
+  Widget _draggable(Widget card) => RawGestureDetector(
+        key: _cardKey,
+        gestures: {
+          _BarDrag: GestureRecognizerFactoryWithHandlers<_BarDrag>(
+            _BarDrag.new,
+            (drag) => drag
+              // From where the button went down, so the bar stays under the pointer.
+              ..dragStartBehavior = DragStartBehavior.down
+              ..onStart = (_) {
+                _close();
+                setState(() => _dragging = true);
+              }
+              ..onUpdate = ((update) => _drag(update.delta.dx))
+              ..onEnd = ((_) => _dragEnd())
+              ..onCancel = _dragEnd,
+          ),
+        },
+        child: card,
+      );
 
   Widget _card({Key? key, required Widget child, double padding = 5}) =>
       Container(
@@ -320,10 +435,10 @@ class _SessionBarViewState extends State<SessionBarView> {
           final color =
               status.state == PeerState.good ? Look.green : Look.amberText;
           final block = Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            // Centred, so the name stays put when the word under it changes.
             child: Column(
               mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   widget.name,
@@ -343,9 +458,11 @@ class _SessionBarViewState extends State<SessionBarView> {
                         key: const Key('peer-state'),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: _labelStyle.copyWith(
-                          color: color,
-                          fontSize: 12,
+                        style: _stateStyle.copyWith(color: color),
+                        // One height for all three words, in every script.
+                        strutStyle: StrutStyle.fromTextStyle(
+                          _stateStyle,
+                          forceStrutHeight: true,
                         ),
                       ),
                     ),
@@ -360,16 +477,17 @@ class _SessionBarViewState extends State<SessionBarView> {
         },
       );
 
-  /// What the name and the longest of the three words need, so the bar does not jump.
+  /// The room for the name, and at least for the longest of the three words, so that nothing
+  /// moves when the word changes.
   double _nameWidth(BuildContext context, Words words) {
     var width = _textWidth(context, widget.name, _nameStyle);
     for (final state in PeerState.values) {
       width = max(
         width,
-        14 + _textWidth(context, _stateWord(words, state), _labelStyle),
+        14 + _textWidth(context, _stateWord(words, state), _stateStyle),
       );
     }
-    return min(width, 170) + 16;
+    return min(width, 170) + 12;
   }
 
   Widget _row(BuildContext context, Words words, double available) {
@@ -418,12 +536,15 @@ class _SessionBarViewState extends State<SessionBarView> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 for (final entry in entries)
-                  _button(
-                    panel: entry.$1,
-                    name: entry.$2,
-                    icon: entry.$3,
-                    label: entry.$4,
-                    showWord: showWords,
+                  KeyedSubtree(
+                    key: entry.$1 == null ? null : _anchors[entry.$1],
+                    child: _button(
+                      panel: entry.$1,
+                      name: entry.$2,
+                      icon: entry.$3,
+                      label: entry.$4,
+                      showWord: showWords,
+                    ),
                   ),
               ],
             ),
@@ -570,7 +691,8 @@ class _SessionBarViewState extends State<SessionBarView> {
         ],
       );
 
-  List<Widget> _opened(Words words, double height) {
+  /// Under its button, and inside the window.
+  List<Widget> _opened(Words words, Size area) {
     final content = switch (_panel) {
       null => null,
       _Panel.screens => widget.screens == null ? null : _screens(),
@@ -578,14 +700,23 @@ class _SessionBarViewState extends State<SessionBarView> {
       _Panel.more => widget.more == null ? null : _moreRows(words),
     };
     if (content == null) return const [];
+    // With the padding and border of the card.
+    final width = min(_panelWidth + 12, area.width);
     return [
-      const SizedBox(height: 6),
-      ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: max(80, height - 76)),
-        child: _card(
-          key: const Key('session-panel'),
-          child: SingleChildScrollView(
-            child: SizedBox(width: 250, child: content),
+      Positioned(
+        left: (_below.dx - width / 2).clamp(0.0, area.width - width),
+        top: _below.dy,
+        width: width,
+        child: TapRegion(
+          groupId: this,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: max(80, area.height - _below.dy - 8),
+            ),
+            child: _card(
+              key: const Key('session-panel'),
+              child: SingleChildScrollView(child: content),
+            ),
           ),
         ),
       ),
@@ -602,8 +733,10 @@ class _SessionBarViewState extends State<SessionBarView> {
               key: Key(choice.key),
               focusNode: i == 0 ? _firstInPanel : null,
               style: TextButton.styleFrom(
-                foregroundColor: choice.selected ? Colors.white : Look.heading,
-                backgroundColor: choice.selected ? Look.blue : Look.section,
+                foregroundColor:
+                    choice.selected == true ? Colors.white : Look.heading,
+                backgroundColor:
+                    choice.selected == true ? Look.blue : Look.section,
                 textStyle: _labelStyle,
                 minimumSize: const Size(44, _iconButton),
                 visualDensity: VisualDensity.standard,
@@ -651,7 +784,11 @@ class _SessionBarViewState extends State<SessionBarView> {
         for (final (g, group) in _pictureChoices.indexed) ...[
           if (g > 0) const Divider(height: 9, color: Look.line),
           for (final (i, choice) in group.indexed)
-            _rowOf(choice, first: g == 0 && i == 0, ticked: choice.selected),
+            _rowOf(
+              choice,
+              first: g == 0 && i == 0,
+              ticked: choice.selected == true,
+            ),
         ],
       ],
     );
@@ -685,11 +822,17 @@ class _SessionBarViewState extends State<SessionBarView> {
         ),
       );
     }
+    // With one tick in the list, every row leaves room for it.
+    final ticks = choices.any((choice) => choice.selected != null);
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         for (final (i, choice) in choices.indexed)
-          _rowOf(choice, first: i == 0),
+          _rowOf(
+            choice,
+            first: i == 0,
+            ticked: ticks ? choice.selected == true : null,
+          ),
       ],
     );
   }

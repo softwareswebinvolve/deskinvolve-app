@@ -33,7 +33,11 @@ class _Core extends Fake implements RustdeskImpl {
   var alias = '';
   var quality = 'balanced';
   var view = 'adaptive';
+  final local = <String, String>{};
 
+  @override
+  int versionToNumber({required String v, dynamic hint}) =>
+      v.split('.').fold(0, (number, part) => number * 1000 + int.parse(part));
   @override
   String mainGetBuildinOption({required String key, dynamic hint}) =>
       builtIn[key] ?? '';
@@ -59,7 +63,25 @@ class _Core extends Fake implements RustdeskImpl {
   }) =>
       name;
   @override
-  String getLocalFlutterOption({required String k, dynamic hint}) => '';
+  String getLocalFlutterOption({required String k, dynamic hint}) =>
+      local[k] ?? '';
+  @override
+  Future<void> setLocalFlutterOption({
+    required String k,
+    required String v,
+    dynamic hint,
+  }) async =>
+      local[k] = v;
+  @override
+  Future<void> sessionToggleOption({
+    required UuidValue sessionId,
+    required String value,
+    dynamic hint,
+  }) async {
+    calls.add('toggle $value');
+    if (!toggles.remove(value)) toggles.add(value);
+  }
+
   @override
   String mainGetLocalOption({required String key, dynamic hint}) => '';
   @override
@@ -161,6 +183,14 @@ class _Model extends Fake with ChangeNotifier implements FfiModel {
   @override
   bool get keyboard => permissions['keyboard'] != false;
   @override
+  void setViewOnly(String id, bool value) {
+    viewOnly = value;
+    notifyListeners();
+  }
+
+  @override
+  void setShowMyCursor(bool value) {}
+  @override
   late final picture = PictureGuard(() {});
   @override
   int? lastUserDisplay;
@@ -235,7 +265,18 @@ class _Session extends Fake implements FFI {
 
 /// The bar with every button, without a session behind it.
 class _Bar extends StatelessWidget {
-  const _Bar(this.calls, this.memory, {this.name = 'Asha'});
+  const _Bar(
+    this.calls,
+    this.memory, {
+    this.name = 'Asha',
+    this.status,
+    this.place = 0.5,
+    this.onPlaced,
+  });
+
+  final ValueNotifier<PeerStatus>? status;
+  final double place;
+  final ValueChanged<double>? onPlaced;
 
   final List<String> calls;
   final SessionBarMemory memory;
@@ -244,8 +285,7 @@ class _Bar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final words = Words.of(context);
-    BarChoice choice(String key, String label, {bool chosen = false}) =>
-        BarChoice(
+    BarChoice choice(String key, String label, {bool? chosen}) => BarChoice(
           key: key,
           label: label,
           selected: chosen,
@@ -253,25 +293,29 @@ class _Bar extends StatelessWidget {
         );
     return SessionBarView(
       name: name,
-      status: ValueNotifier(
-          const PeerStatus(PeerState.good, 'Delay: 34 ms\nCodec: H265')),
+      status: status ??
+          ValueNotifier(
+              const PeerStatus(PeerState.good, 'Delay: 34 ms\nCodec: H265')),
       memory: memory,
+      place: place,
+      onPlaced: onPlaced,
       screens: [choice('screen-0', '1'), choice('screen-1', '2')],
       onFiles: () => calls.add('files'),
       onChat: (_) => calls.add('chat'),
       picture: () async => [
         [
-          choice('quality-smooth', words.smooth),
+          choice('quality-smooth', words.smooth, chosen: false),
           choice('quality-balanced', words.balanced, chosen: true),
-          choice('quality-sharp', words.sharp),
+          choice('quality-sharp', words.sharp, chosen: false),
         ],
         [
           choice('view-adaptive', words.fit, chosen: true),
-          choice('view-original', words.actualSize),
+          choice('view-original', words.actualSize, chosen: false),
         ],
       ],
       more: () => [
         choice('fullscreen', words.fullScreen),
+        choice('watch-only', words.watchOnly, chosen: true),
         choice('ctrl-alt-del', words.ctrlAltDel),
         choice('elevate', words.askAdmin),
         choice('paste', words.pasteTyping),
@@ -317,10 +361,20 @@ void main() {
     bool hindi = false,
     double textScale = 1,
     String name = 'Asha',
+    ValueNotifier<PeerStatus>? status,
+    double place = 0.5,
+    ValueChanged<double>? onPlaced,
   }) =>
       show(
         tester,
-        _Bar(calls, memory, name: name),
+        _Bar(
+          calls,
+          memory,
+          name: name,
+          status: status,
+          place: place,
+          onPlaced: onPlaced,
+        ),
         size: Size(width, 700),
         hindi: hindi,
         textScale: textScale,
@@ -582,6 +636,142 @@ void main() {
     expect(find.byType(Dialog), findsNothing);
   });
 
+  barTest('a list opens under its button, and stays inside the window',
+      (tester) async {
+    for (final width in [1280.0, 1000.0, 400.0]) {
+      for (final place in [0.0, 0.5, 1.0]) {
+        await tester.pumpWidget(const SizedBox());
+        memory.dispose();
+        memory = SessionBarMemory();
+        await bar(tester, width: width, place: place);
+        for (final name in ['screens', 'picture', 'more']) {
+          await tester.tap(_byKey('bar-$name'));
+          await tester.pump();
+          final reason = '$width at $place: $name';
+          final panel = tester.getRect(_byKey('session-panel'));
+          final button = tester.getRect(_byKey('bar-$name'));
+          expect(panel.left, greaterThanOrEqualTo(8), reason: reason);
+          expect(panel.right, lessThanOrEqualTo(width - 8), reason: reason);
+          expect(panel.top, greaterThan(button.bottom), reason: reason);
+          final half = panel.width / 2;
+          final middle =
+              button.center.dx.clamp(8 + half, width - 8 - half).toDouble();
+          expect(panel.center.dx, closeTo(middle, 1), reason: reason);
+          await tester.tap(_byKey('bar-$name'));
+          await tester.pump();
+        }
+      }
+    }
+  });
+
+  barTest('an open list follows when the window changes', (tester) async {
+    await bar(tester);
+    await tester.tap(_byKey('bar-picture'));
+    await tester.pump();
+    tester.view.physicalSize = const Size(900, 700) * 2;
+    await tester.pump();
+    await tester.pump();
+    expect(
+      tester.getCenter(_byKey('session-panel')).dx,
+      closeTo(tester.getCenter(_byKey('bar-picture')).dx, 1),
+    );
+  });
+
+  for (final hindi in [false, true]) {
+    barTest('${hindi ? 'Hindi' : 'English'}: nothing moves with the word',
+        (tester) async {
+      final status = ValueNotifier(const PeerStatus(PeerState.good));
+      await bar(tester, status: status, hindi: hindi);
+      List<Rect> places() => [
+            tester.getRect(_byKey('session-bar')),
+            tester.getRect(_byKey('peer-name')),
+            for (final name in _buttons) tester.getRect(_byKey('bar-$name')),
+          ];
+      final good = places();
+      for (final state in PeerState.values) {
+        status.value = PeerStatus(state);
+        await tester.pump();
+        expect(places(), good, reason: '$state');
+      }
+    });
+  }
+
+  barTest('the name takes the room it needs, up to a most', (tester) async {
+    Future<double> width(String name) async {
+      await tester.pumpWidget(const SizedBox());
+      await bar(tester, name: name);
+      return tester.getSize(_byKey('session-bar')).width;
+    }
+
+    final short = await width('Asha');
+    final long = await width('Reception desk PC');
+    final longer = await width('Reception desk computer on the second floor');
+    final longest =
+        await width('Reception desk computer on the second floor ' * 3);
+    expect(long, greaterThan(short));
+    expect(longest, longer);
+  });
+
+  /// As a hand does it: down, along in small steps, up.
+  Future<void> drag(WidgetTester tester, Finder from, double by) async {
+    final mouse = await tester.startGesture(
+      tester.getCenter(from),
+      kind: PointerDeviceKind.mouse,
+    );
+    for (var i = 0; i < 10; i++) {
+      await mouse.moveBy(Offset(by / 10, 0));
+      await tester.pump();
+    }
+    await mouse.up();
+    await tester.pump();
+  }
+
+  barTest('dragged along the top edge, never outside, and no press',
+      (tester) async {
+    final saved = <double>[];
+    await bar(tester, onPlaced: saved.add);
+    final start = tester.getRect(_byKey('session-bar'));
+    await drag(tester, _byKey('bar-files'), 100);
+    var now = tester.getRect(_byKey('session-bar'));
+    expect(now.left, closeTo(start.left + 100, 1));
+    expect(now.top, start.top);
+    await drag(tester, _byKey('bar-end'), -3000);
+    expect(tester.getRect(_byKey('session-bar')).left, 8);
+    await drag(tester, _byKey('peer-name'), 3000);
+    expect(tester.getRect(_byKey('session-bar')).right, 1272);
+    await drag(tester, _byKey('bar-more'), -200);
+    expect(calls, isEmpty);
+    expect(_byKey('session-panel'), findsNothing);
+    expect(saved, hasLength(4));
+    expect(saved[1], 0);
+    expect(saved[2], 1);
+    // An unsteady hand still presses.
+    await drag(tester, _byKey('bar-files'), 4);
+    expect(calls, ['files']);
+    expect(saved, hasLength(4));
+  });
+
+  barTest('the tab keeps the place, can be dragged, and so can the bar after',
+      (tester) async {
+    final saved = <double>[];
+    await bar(tester, place: 1, onPlaced: saved.add);
+    await tester.pump(SessionBarMemory.openFor);
+    expect(tester.getRect(_byKey('session-tab')).right, 1272);
+    await drag(tester, _byKey('open-bar'), -3000);
+    expect(_byKey('session-tab'), findsOneWidget);
+    expect(tester.getRect(_byKey('session-tab')).left, 8);
+    await drag(tester, _byKey('bar-end'), 0);
+    expect(calls, ['end']);
+    expect(saved, [0]);
+    await tester.tap(_byKey('open-bar'));
+    await tester.pump();
+    expect(tester.getRect(_byKey('session-bar')).left, 8);
+    // Built anew, the page still has it where it was left.
+    await tester.pumpWidget(const SizedBox());
+    await bar(tester, place: 0.5);
+    expect(tester.getRect(_byKey('session-bar')).left, 8);
+  });
+
   // Pictures, when DESKINVOLVE_SHOTS names a folder.
   for (final hindi in [false, true]) {
     final language = hindi ? 'hi' : 'en';
@@ -621,10 +811,16 @@ void main() {
       await picture('2-bar-800', width: 800, height: 120);
       await picture('3-bar-400', width: 400, height: 120);
       await picture('4-tab', height: 120, shrunk: true);
-      await picture('5-screens', height: 220, taps: ['bar-screens']);
-      await picture('6-picture', taps: ['bar-picture']);
-      await picture('7-more', height: 420, taps: ['bar-more']);
-      await picture('8-restart', taps: ['bar-more', 'restart']);
+      for (final (width, at) in [(1000.0, ''), (400.0, '-400')]) {
+        await picture('5-screens$at',
+            width: width, height: 220, taps: ['bar-screens']);
+        await picture('6-picture$at',
+            width: width, height: 320, taps: ['bar-picture']);
+        await picture('7-more$at',
+            width: width, height: 420, taps: ['bar-more']);
+        await picture('8-restart$at',
+            width: width, height: 320, taps: ['bar-more', 'restart']);
+      }
     });
   }
 
@@ -645,6 +841,7 @@ void main() {
       WidgetTester tester, {
       bool hindi = false,
       Size size = const Size(1280, 700),
+      ToolbarState? state,
     }) async {
       await tester.pumpWidget(const SizedBox());
       await show(
@@ -652,7 +849,7 @@ void main() {
         SessionBar(
           id: _id,
           ffi: session,
-          state: ToolbarState(),
+          state: state ?? ToolbarState(),
           memory: memory,
           words: Words(hindi),
         ),
@@ -668,6 +865,7 @@ void main() {
       final shown = [
         for (final key in [
           'fullscreen',
+          'watch-only',
           'ctrl-alt-del',
           'elevate',
           'paste',
@@ -683,6 +881,7 @@ void main() {
 
     const all = [
       'fullscreen',
+      'watch-only',
       'ctrl-alt-del',
       'paste',
       'refresh',
@@ -695,12 +894,19 @@ void main() {
 
       session.peer(sas: false);
       await open(tester);
-      expect(await more(tester),
-          ['fullscreen', 'elevate', 'paste', 'refresh', 'restart']);
+      expect(await more(tester), [
+        'fullscreen',
+        'watch-only',
+        'elevate',
+        'paste',
+        'refresh',
+        'restart'
+      ]);
 
       session.peer(platform: kPeerPlatformMacOS, sas: false);
       await open(tester);
-      expect(await more(tester), ['fullscreen', 'paste', 'refresh', 'restart']);
+      expect(await more(tester),
+          ['fullscreen', 'watch-only', 'paste', 'refresh', 'restart']);
 
       session.peer(platform: kPeerPlatformLinux, sas: false);
       await open(tester);
@@ -708,13 +914,13 @@ void main() {
 
       session.peer(platform: kPeerPlatformAndroid, sas: false);
       await open(tester);
-      expect(await more(tester), ['fullscreen', 'refresh']);
+      expect(await more(tester), ['fullscreen', 'watch-only', 'refresh']);
 
       session.peer();
       session.ffiModel.permissions['restart'] = false;
       await open(tester);
       expect(await more(tester),
-          ['fullscreen', 'ctrl-alt-del', 'paste', 'refresh']);
+          ['fullscreen', 'watch-only', 'ctrl-alt-del', 'paste', 'refresh']);
 
       session.ffiModel.permissions
         ..clear()
@@ -727,13 +933,14 @@ void main() {
       session.ffiModel.viewOnly = true;
       session.peer();
       await open(tester);
-      expect(await more(tester), ['fullscreen', 'refresh', 'restart']);
+      expect(await more(tester),
+          ['fullscreen', 'watch-only', 'refresh', 'restart']);
 
       session.ffiModel.viewOnly = false;
       core.builtIn[kOptionHideToolbarSendClipboardKeystrokes] = 'Y';
       await open(tester);
       expect(await more(tester),
-          ['fullscreen', 'ctrl-alt-del', 'refresh', 'restart']);
+          ['fullscreen', 'watch-only', 'ctrl-alt-del', 'refresh', 'restart']);
     });
 
     barTest('a permission taken back in the middle goes at once',
@@ -833,6 +1040,46 @@ void main() {
       stateGlobal.fullscreen.value = false;
     });
 
+    barTest('the other computer gets every press beside the bar',
+        (tester) async {
+      var presses = 0;
+      await show(
+        tester,
+        Stack(
+          fit: StackFit.expand,
+          children: [
+            // In place of the other computer's picture.
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => presses++,
+            ),
+            SessionBar(
+              id: _id,
+              ffi: session,
+              state: ToolbarState(),
+              memory: memory,
+              words: Words.english,
+            ),
+          ],
+        ),
+        size: const Size(1280, 700),
+      );
+      await tester.pump();
+      expect(_byKey('session-bar'), findsOneWidget);
+      for (final place in [
+        const Offset(30, 600),
+        const Offset(640, 350),
+        const Offset(20, 20),
+        const Offset(1260, 20),
+      ]) {
+        await tester.tapAt(place);
+      }
+      expect(presses, 4);
+      await tester.tap(_byKey('bar-more'));
+      await tester.pump();
+      expect(presses, 4);
+    });
+
     barTest('End closes this session', (tester) async {
       final tabs = DesktopTabController(tabType: DesktopTabType.remoteScreen);
       Get.put<DesktopTabController>(tabs);
@@ -851,13 +1098,30 @@ void main() {
       await open(tester);
       expect(find.text('Asha-PC'), findsOneWidget);
       expect(find.text('Good'), findsOneWidget);
-      session.qualityMonitorModel
-          .updateQualityStatus({'delay': '$slowDelay', 'codec_format': 'H264'});
-      await tester.pump();
-      expect(find.text('Slow'), findsOneWidget);
-      session.qualityMonitorModel.updateQualityStatus({'delay': '20'});
-      await tester.pump();
+      Future<void> delay(int ms) async {
+        session.qualityMonitorModel.updateQualityStatus({'delay': '$ms'});
+        await tester.pump();
+      }
+
+      // A short hiccup, however often, changes nothing.
+      for (var time = 0; time < 3; time++) {
+        await delay(slowDelay + 200);
+        await tester.pump(const Duration(seconds: 2));
+        expect(find.text('Good'), findsOneWidget);
+        await delay(20);
+        await tester.pump(const Duration(seconds: 2));
+        expect(find.text('Slow'), findsNothing);
+      }
+      await delay(slowDelay);
+      await tester.pump(const Duration(seconds: 1));
+      await delay(slowDelay + 50);
+      await tester.pump(const Duration(milliseconds: 1900));
       expect(find.text('Good'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.text('Slow'), findsOneWidget);
+      await delay(20);
+      expect(find.text('Good'), findsOneWidget);
+
       session.ffiModel.picture.sessionOver();
       await tester.pump();
       expect(find.text('Reconnecting'), findsOneWidget);
@@ -871,17 +1135,101 @@ void main() {
       expect(find.text('Front desk'), findsOneWidget);
     });
 
-    barTest('a hidden or collapsed toolbar stays the way it was chosen',
-        (tester) async {
-      core.toggles.add(kOptionCollapseToolbar);
-      await open(tester);
+    barTest('"Hide Toolbar" shrinks to the tab, so End stays', (tester) async {
+      final state = ToolbarState();
+      await open(tester, state: state);
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      // Also at once under the pointer, with a list open.
+      await mouse.addPointer(location: const Offset(30, 600));
+      await mouse.moveTo(tester.getCenter(_byKey('bar-more')));
+      await tester.tap(_byKey('bar-more'));
+      await tester.pump();
+      await state.switchHide(session.sessionId);
+      await tester.pump();
       expect(_byKey('session-tab'), findsOneWidget);
-      core.toggles.add(kOptionHideToolbar);
+      expect(_byKey('session-panel'), findsNothing);
+      expect(_byKey('bar-end').hitTestable(), findsOneWidget);
+      // It can still be opened from there, and hidden again.
+      await tester.tap(_byKey('open-bar'));
+      await tester.pump();
+      expect(_byKey('session-bar'), findsOneWidget);
+      await state.switchHide(session.sessionId);
+      await tester.pump();
+      expect(_byKey('session-bar'), findsOneWidget);
+      await state.switchHide(session.sessionId);
+      await tester.pump();
+      expect(_byKey('session-tab'), findsOneWidget);
+    });
+
+    barTest('a hidden or collapsed toolbar starts as the tab', (tester) async {
+      for (final option in [kOptionCollapseToolbar, kOptionHideToolbar]) {
+        core.toggles
+          ..clear()
+          ..add(option);
+        memory.dispose();
+        memory = SessionBarMemory();
+        await open(tester);
+        expect(_byKey('session-tab'), findsOneWidget, reason: option);
+        expect(_byKey('bar-end'), findsOneWidget, reason: option);
+      }
+    });
+
+    barTest('an old pin does not keep the bar open', (tester) async {
+      core.local[kOptionRemoteMenubarState] = '{"pin":true}';
+      await open(tester);
+      await tester.pump(SessionBarMemory.openFor);
+      expect(_byKey('session-tab'), findsOneWidget);
+    });
+
+    barTest('the place is kept for the next session', (tester) async {
+      await open(tester);
+      final start = tester.getRect(_byKey('session-bar'));
+      await drag(tester, _byKey('bar-files'), -200);
+      final left = tester.getRect(_byKey('session-bar')).left;
+      expect(left, closeTo(start.left - 200, 1));
+      expect(core.calls, isEmpty);
       memory.dispose();
       memory = SessionBarMemory();
       await open(tester);
-      expect(_byKey('session-tab'), findsNothing);
-      expect(_byKey('session-bar'), findsNothing);
+      expect(tester.getRect(_byKey('session-bar')).left, closeTo(left, 1));
+    });
+
+    barTest('"Watch only": the view-only option, ticked, and its checks',
+        (tester) async {
+      await open(tester);
+      Future<void> tap(String key) async {
+        await tester.tap(_byKey(key));
+        await tester.pump();
+        await tester.pump();
+      }
+
+      await tap('bar-more');
+      expect(_byKey('watch-only'), findsOneWidget);
+      expect(_byKey('watch-only-chosen'), findsNothing);
+      await tap('watch-only');
+      expect(core.calls, ['toggle $kOptionToggleViewOnly']);
+      expect(session.ffiModel.viewOnly, isTrue);
+      await tap('bar-more');
+      expect(_byKey('watch-only-chosen'), findsOneWidget);
+      expect(_byKey('paste'), findsNothing);
+      await tap('watch-only');
+      expect(session.ffiModel.viewOnly, isFalse);
+
+      for (final block in <void Function()>[
+        () => session.ffiModel.permissions['keyboard'] = false,
+        () => session.ffiModel.pi.version = '1.1.9',
+        () => core.builtIn[kOptionHideToolbarKeyboardSettings] = 'Y',
+      ]) {
+        session.ffiModel.permissions.clear();
+        session.peer();
+        core.builtIn.clear();
+        block();
+        await open(tester);
+        await tap('bar-more');
+        expect(_byKey('watch-only'), findsNothing);
+        await tap('bar-more');
+      }
     });
   });
 }
