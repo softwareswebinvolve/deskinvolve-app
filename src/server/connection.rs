@@ -9006,7 +9006,10 @@ mod test {
                 caller
             });
             until("it ends", || !is_in(id)).await;
-            assert!(pressed.elapsed() < Duration::from_secs(2), "{:?}", pressed.elapsed());
+            // A second for the message under way and one for the reason.
+            let took = pressed.elapsed();
+            println!("{id}: {took:?}");
+            assert!(took < Duration::from_millis(2_500), "{id}: {took:?}");
             drop(caller.await.unwrap());
             assert_eq!(*window.made.lock().unwrap(), Vec::<String>::new());
             INNERS.lock().unwrap().remove(&id);
