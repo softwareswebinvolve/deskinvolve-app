@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart' show isTest;
-import 'package:flutter_hbb/deskinvolve/app.dart';
+import 'package:flutter_hbb/deskinvolve/app.dart' hide mayTurnOff;
+import 'package:flutter_hbb/deskinvolve/app.dart' as app;
 import 'package:flutter_hbb/deskinvolve/support_screen.dart';
 import 'package:flutter_hbb/deskinvolve/support_view.dart';
 import 'package:flutter_hbb/deskinvolve/words.dart';
@@ -16,7 +18,8 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'screens.dart';
 
-const supportSize = Size(400, 690);
+/// Of the part below the logo and "Back".
+const supportSize = Size(400, 640);
 
 /// The core, which gives no password while it hides it.
 class _Core extends Fake implements RustdeskImpl {
@@ -35,6 +38,25 @@ class _Core extends Fake implements RustdeskImpl {
 
   @override
   Future<String> mainGetOption({required String key, dynamic hint}) async => '';
+
+  @override
+  String mainGetLocalOption({required String key, dynamic hint}) => '';
+
+  /// Answers to `mainGetCommon`, and what was done.
+  final answers = <String, String>{};
+  final did = <String>[];
+
+  @override
+  Future<String> mainGetCommon({required String key, dynamic hint}) async =>
+      answers[key.split(':').first]!;
+
+  @override
+  Future<void> mainSetCommon({
+    required String key,
+    required String value,
+    dynamic hint,
+  }) async =>
+      did.add(key);
 }
 
 class _Session extends Fake implements FFI {}
@@ -44,9 +66,11 @@ void main() {
 
   final calls = <String>[];
   Future<bool> Function() here = () async => true;
+  Future<bool> Function() mayTurnOff = () async => true;
   setUp(() {
     calls.clear();
     here = () async => true;
+    mayTurnOff = () async => true;
   });
 
   SupportHomeView home({
@@ -54,7 +78,7 @@ void main() {
     String password = 'k7m2qp',
     Help help = Help.idle,
     Reach reach = Reach.ready,
-    bool hindi = false,
+    NoPassword noPassword = NoPassword.notYet,
     Permanent permanent = Permanent.off,
     bool updateReady = false,
   }) =>
@@ -63,7 +87,7 @@ void main() {
         password: password,
         help: help,
         reach: reach,
-        hindi: hindi,
+        noPassword: noPassword,
         permanent: permanent,
         updateReady: updateReady,
         pressedHere: () => here(),
@@ -71,7 +95,6 @@ void main() {
         onCancelHelp: () => calls.add('cancel'),
         onNewPassword: () => calls.add('new'),
         onCopy: (text) => calls.add('copy:$text'),
-        onLanguage: (hindi) => calls.add('hindi:$hindi'),
         onFix: () => calls.add('fix'),
         onPermanent: () => calls.add('permanent'),
         onAbout: () => calls.add('about'),
@@ -146,8 +169,8 @@ void main() {
   ) async {
     await show(tester, home(help: Help.waiting));
     await shot(tester, 'support-waiting');
-    expect(find.text('Waiting for Webinvolve'), findsOneWidget);
-    expect(find.textContaining('+91 78894 02820'), findsOneWidget);
+    expect(find.textContaining("We've got your request"), findsOneWidget);
+    expect(find.textContaining(Words.phone), findsOneWidget);
     expect(find.text('123 456 789'), findsOneWidget);
     await tester.tap(find.text('Cancel'));
     expect(calls, ['cancel']);
@@ -159,10 +182,10 @@ void main() {
     for (final entry in {
       Help.sending: 'Telling Webinvolve',
       Help.connecting: 'Webinvolve is about to connect',
-      Help.missed: 'Not connected yet. Call +91 78894 02820',
-      Help.offline: 'We could not send your request. Call +91 78894 02820',
-      Help.busy: 'Too many requests',
-      Help.ended: 'Nobody could take your request',
+      Help.missed: "we didn't get through. Ask again, or call ${Words.phone}",
+      Help.offline: "Your request didn't reach us. Please call ${Words.phone}",
+      Help.busy: 'Many people are asking',
+      Help.ended: 'nobody was free in time',
     }.entries) {
       await show(tester, home(help: entry.key));
       expect(find.textContaining(entry.value), findsOneWidget);
@@ -178,28 +201,31 @@ void main() {
     (tester) async {
       for (final entry in {
         Reach.noServer: 'Check your internet',
-        Reach.unreadable: 'cannot read its settings',
-        Reach.paused: 'turned off',
-        Reach.needsPermission: 'allow two things on your Mac',
+        Reach.unreadable: "can't read its settings",
+        Reach.paused: 'DeskInvolve is turned off.',
+        Reach.needsPermission: 'Your Mac needs your OK for two things',
       }.entries) {
+        final help = find.byKey(const Key('get-help'));
         for (final hindi in [false, true]) {
           await show(tester, home(reach: entry.key), hindi: hindi);
-          await tester.tap(
-            find.byKey(const Key('get-help')),
-            warnIfMissed: false,
-          );
+          if (entry.key == Reach.needsPermission) {
+            expect(help, findsNothing, reason: 'one thing at a time');
+          } else {
+            await tester.tap(help, warnIfMissed: false);
+          }
           await tester.tap(find.byKey(const Key('copy')), warnIfMissed: false);
           expect(calls, isEmpty);
-          expect(find.byKey(const Key('help-note')), findsOneWidget);
-          expect(find.byKey(const Key('known-note')), findsOneWidget);
         }
         await show(tester, home(reach: entry.key));
         expect(find.textContaining(entry.value), findsOneWidget);
+        final usable = tester
+            .widgetList<ElevatedButton>(find.byType(ElevatedButton))
+            .where((button) => button.enabled);
         expect(
-          find.byType(ElevatedButton),
-          entry.key == Reach.noServer || entry.key == Reach.unreadable
-              ? findsNothing
-              : findsOneWidget,
+          usable,
+          hasLength(entry.key == Reach.noServer || entry.key == Reach.unreadable
+              ? 0
+              : 1),
         );
       }
       await show(tester, home(reach: Reach.noServer));
@@ -242,56 +268,233 @@ void main() {
       findsOneWidget,
       reason: 'only the button of the second way',
     );
-    expect(
-      find.text('Share these only with someone you trust.'),
-      findsOneWidget,
-    );
   });
 
-  testWidgets('everything fits without scrolling in both languages', (
+  testWidgets('says why there is no password', (tester) async {
+    final copy = find.byKey(const Key('copy'));
+    for (final hindi in [false, true]) {
+      final words = Words(hindi);
+      Future<void> without(NoPassword why) => show(
+            tester,
+            home(password: '', noPassword: why),
+            hindi: hindi,
+            size: supportSize,
+          );
+      await without(NoPassword.connected);
+      expect(find.text(words.connected), findsOneWidget);
+      expect(find.text(words.passwordLater), findsOneWidget);
+      expect(find.text(words.ready), findsNothing);
+      for (final (why, said) in [
+        (NoPassword.notYet, null),
+        (NoPassword.helping, words.endHelpFirst),
+        (NoPassword.slow, words.slow),
+      ]) {
+        await without(why);
+        expect(find.text(words.starting), findsOneWidget, reason: '$why');
+        expect(find.text(words.ready), findsNothing, reason: 'nobody can come');
+        final note = find.byKey(const Key('known-note'));
+        expect(note, said == null ? findsNothing : findsOneWidget);
+        if (said != null) expect(find.text(said), findsOneWidget);
+        await tester.tap(
+          find.byKey(const Key('get-help')),
+          warnIfMissed: false,
+        );
+        await tester.tap(copy, warnIfMissed: false);
+        expect(calls, isEmpty);
+      }
+    }
+    await show(tester, home(noPassword: NoPassword.helping));
+    expect(find.text('Ready'), findsOneWidget, reason: 'there is one again');
+  });
+
+  testWidgets('the old app is named instead of the ID, until it is gone',
+      (tester) async {
+    for (final hindi in [false, true]) {
+      final words = Words(hindi);
+      for (final (why, said) in [
+        (NoPassword.oldApp, words.oldApp(mac: Platform.isMacOS, here: true)),
+        (NoPassword.notChecked, words.cannotCheck),
+      ]) {
+        // Without permanent access the server is not reached meanwhile.
+        for (final reach in [Reach.ready, Reach.starting, Reach.noServer]) {
+          await show(
+            tester,
+            home(password: '', noPassword: why, reach: reach),
+            hindi: hindi,
+            size: supportSize,
+          );
+          expect(find.text(said), findsOneWidget);
+          for (final key in ['id', 'password', 'copy', 'get-help', 'reach']) {
+            expect(find.byKey(Key(key)), findsNothing, reason: key);
+          }
+          expect(find.byKey(const Key('permanent-allow')), findsOneWidget);
+        }
+        await show(tester, home(noPassword: why), hindi: hindi);
+        expect(find.byKey(const Key('blocked')), findsNothing);
+        expect(find.text('k7m2qp'), findsOneWidget);
+      }
+    }
+  });
+
+  testWidgets('permanent access can be turned off while somebody is connected',
+      (tester) async {
+    var on = true;
+    Widget view(Permanent state) => PermanentAccessView(
+          key: ValueKey(state),
+          connected: true,
+          state: state,
+          needsInstall: false,
+          onMac: false,
+          pressedHere: () async => throw 'turning off has its own check',
+          mayTurnOff: () async => true,
+          makePassword: () async => throw 'no new password',
+          turnOff: () async {
+            on = false;
+            return true;
+          },
+          onInstall: () {},
+          onCopy: (_) {},
+          onClose: () {},
+        );
+    await show(tester, view(Permanent.on), padded: true);
+    await tester.tap(find.byKey(const Key('permanent-off')));
+    await tester.pumpAndSettle();
+    expect(on, isFalse);
+    expect(find.byKey(const Key('permanent-busy')), findsOneWidget);
+    await show(tester, view(Permanent.off), padded: true);
+    expect(find.byKey(const Key('permanent-busy')), findsOneWidget);
+    expect(find.byKey(const Key('permanent-off')), findsNothing);
+    expect(find.byType(ElevatedButton), findsNothing);
+  });
+
+  test('the person here can always turn permanent access off', () async {
+    final core = _Core();
+    platformFFI.setBindingForTesting(core);
+    core.answers['old-app'] = 'The old DeskInvolveSupport app is running.';
+    for (final (number, answer) in [
+      ('1', 'nobody'),
+      ('1', '60000'),
+      ('1', 'old-server'),
+      ('', ''),
+    ]) {
+      core.answers['click-ask'] = number;
+      core.answers['click-answer'] = answer;
+      expect(
+        await app.mayTurnOff(connected: true, say: (_) => throw 'said'),
+        isTrue,
+        reason: '$number $answer',
+      );
+    }
+    // Not when a caller has just clicked. It says what helps.
+    core.answers['click-ask'] = '1';
+    core.answers['click-answer'] = '100';
+    for (final (connected, text) in [
+      (true, Words.english.disconnectFirst),
+      (false, Words.english.pressAgain),
+    ]) {
+      final said = <String>[];
+      expect(
+        await app.mayTurnOff(connected: connected, say: said.add),
+        isFalse,
+      );
+      expect(said, [text]);
+    }
+  });
+
+  test('a request ends when they are in or the old app was really found',
+      () async {
+    final core = _Core();
+    platformFFI.setBindingForTesting(core);
+    const old = 'The old DeskInvolveSupport app is still running.';
+    const unknown = 'DeskInvolve cannot check this computer right now.';
+    for (final (sessions, answer, help, ends) in [
+      (0, 'no', 'waiting', false),
+      (0, old, 'waiting', true),
+      (0, unknown, 'waiting', false),
+      (0, '', 'waiting', false),
+      (0, old, 'idle', false),
+      (1, 'no', 'waiting', true),
+    ]) {
+      core.did.clear();
+      core.answers['old-app'] = answer;
+      final said = await whatIsInTheWay(
+        sessions: sessions,
+        password: '',
+        help: help,
+      );
+      expect(said, answer);
+      expect(core.did, ends ? ['help-request-cancel'] : isEmpty,
+          reason: '$sessions $answer $help');
+    }
+  });
+
+  test('a missing password has a reason only when there is one', () {
+    NoPassword why(int seconds, {int sessions = 0, bool gives = false}) =>
+        noPasswordReason(
+          sessions: sessions,
+          without: Duration(seconds: seconds),
+          givesHelp: gives,
+        );
+    for (final gives in [false, true]) {
+      for (final seconds in [0, 3, 5, 7]) {
+        expect(why(seconds, gives: gives), NoPassword.notYet);
+      }
+      expect(why(60, sessions: 1, gives: gives), NoPassword.connected);
+    }
+    expect(why(8), NoPassword.notYet, reason: 'nobody gives help here');
+    expect(why(8, gives: true), NoPassword.helping);
+    expect(why(60, gives: true), NoPassword.helping);
+    expect(why(19), NoPassword.notYet);
+    expect(why(20), NoPassword.slow);
+    for (final (answer, reason) in [
+      ('The old DeskInvolveSupport app is still running.', NoPassword.oldApp),
+      ('DeskInvolve cannot check this computer.', NoPassword.notChecked),
+      ('', NoPassword.notChecked),
+    ]) {
+      for (final seconds in [0, 60]) {
+        NoPassword beside(int sessions) => noPasswordReason(
+              sessions: sessions,
+              without: Duration(seconds: seconds),
+              givesHelp: true,
+              oldApp: answer,
+            );
+        expect(beside(0), reason, reason: answer);
+        expect(beside(1), NoPassword.connected);
+      }
+    }
+  });
+
+  testWidgets('no lecture, and no warning colour when all is well', (
     tester,
   ) async {
     for (final hindi in [false, true]) {
-      await show(
-        tester,
-        home(hindi: hindi),
-        hindi: hindi,
-        size: supportSize,
-      );
-      expect(
-        tester.getRect(find.byKey(const Key('scam'))).bottom,
-        lessThan(supportSize.height - 40),
-        reason: 'hindi: $hindi',
-      );
+      await show(tester, home(), hindi: hindi, size: supportSize);
+      for (final word in ['OTP', 'bank', 'trust', 'unexpected', 'भरोसा']) {
+        expect(find.textContaining(word), findsNothing, reason: word);
+      }
+      expect(find.byIcon(Icons.warning_amber_rounded), findsNothing);
     }
-    await shot(tester, 'support-home-hindi');
-    await tester.tap(find.text('English'));
-    expect(calls, ['hindi:false']);
-  });
-
-  testWidgets('with permanent access the warning does not promise safety', (
-    tester,
-  ) async {
-    await show(tester, home(permanent: Permanent.on));
-    expect(find.text('Permanent access is on'), findsOneWidget);
-    expect(
-      find.textContaining('nobody can connect while it is closed'),
-      findsNothing,
-    );
-    expect(find.textContaining('does not keep people out'), findsOneWidget);
   });
 
   testWidgets('without an answer permanent access is never shown as off', (
     tester,
   ) async {
-    for (final state in [Permanent.checking, Permanent.unknown]) {
-      await show(tester, home(permanent: state));
-      expect(find.textContaining('nobody can connect'), findsNothing);
-      expect(find.textContaining('may not keep people out'), findsOneWidget);
-    }
+    final line = find.byKey(const Key('permanent-line'));
+    final allow = find.text('Allow permanent access');
+    await show(tester, home(permanent: Permanent.checking));
+    expect(allow.hitTestable(), findsNothing, reason: 'not known yet');
+    expect(line, findsNothing);
+    expect(find.byKey(const Key('permanent')), findsNothing);
+    await tester.tap(
+      find.byKey(const Key('permanent-allow')),
+      warnIfMissed: false,
+    );
+    expect(calls, isEmpty);
+
+    await show(tester, home(permanent: Permanent.unknown));
     await shot(tester, 'support-permanent-unknown');
     expect(find.text('Cannot check permanent access now'), findsOneWidget);
-    expect(find.text('Allow permanent access'), findsNothing);
+    expect(allow.hitTestable(), findsNothing);
     await tester.tap(find.byKey(const Key('permanent')));
     expect(calls, ['permanent']);
 
@@ -316,6 +519,7 @@ void main() {
           needsInstall: needsInstall,
           onMac: onMac,
           pressedHere: () => here(),
+          mayTurnOff: () => mayTurnOff(),
           makePassword: () async {
             calls.add('make');
             return made;
@@ -405,7 +609,7 @@ void main() {
       expect(find.textContaining('onto Applications'), findsOneWidget);
     });
 
-    testWidgets('a caller cannot switch it on, install or copy, only off', (
+    testWidgets('a caller cannot switch it on, install, copy or turn it off', (
       tester,
     ) async {
       var answer = Completer<bool>();
@@ -438,13 +642,21 @@ void main() {
       await tester.pumpAndSettle();
       expect(calls, isEmpty);
 
-      // Off never asks, so nothing can hold it up.
+      // Off has its own question, which lets the person here through in the end.
       here = () => throw 'asked';
+      mayTurnOff = () async => false;
       await tester.pumpWidget(const SizedBox());
       await show(tester, view(state: Permanent.on), padded: true);
-      await tester.tap(find.byKey(const Key('permanent-off')));
-      expect(calls, ['off']);
+      final off = find.byKey(const Key('permanent-off'));
+      await tester.tap(off);
       await tester.pumpAndSettle();
+      expect(calls, isEmpty);
+      expect(find.text(Words.english.permanentIsOn), findsOneWidget);
+      expect(find.text(Words.english.permanentOffFailed), findsNothing);
+      mayTurnOff = () async => true;
+      await tester.tap(off);
+      await tester.pumpAndSettle();
+      expect(calls, ['off']);
       await tester.tap(find.text(Words.english.close));
       expect(calls, ['off', 'close']);
     });
@@ -471,22 +683,7 @@ void main() {
         Future<void> press() async {
           if (byKey) {
             // As a person does it: Tab until the button has the focus, then Enter.
-            bool reached() {
-              var found = false;
-              final element = tester.element(button);
-              FocusManager.instance.primaryFocus?.context
-                  ?.visitAncestorElements((parent) {
-                found = parent == element;
-                return !found;
-              });
-              return found;
-            }
-
-            for (var i = 0; i < 30 && !reached(); i++) {
-              await tester.sendKeyEvent(LogicalKeyboardKey.tab);
-              await tester.pump();
-            }
-            expect(reached(), isTrue, reason: entry.key);
+            await tabTo(tester, button);
             await tester.sendKeyEvent(LogicalKeyboardKey.enter);
           } else {
             await tester.tap(button);

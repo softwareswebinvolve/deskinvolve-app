@@ -2023,7 +2023,15 @@ pub async fn io_loop<T: InvokeUiSession>(handler: Session<T>, round: u32) {
         return;
     }
     let mut remote = Remote::new(handler, receiver, sender);
-    remote.io_loop(&key, &token, round).await;
+    match crate::give_help::begin().await {
+        Ok(giving) => {
+            let session = remote.io_loop(&key, &token, round, &giving);
+            if giving.cut_off(session).await.is_none() {
+                remote.end(crate::give_help::why_lost(), round);
+            }
+        }
+        Err(err) => remote.end(&err.to_string(), round),
+    }
     let _ = remote.sync_jobs_status_to_local().await;
 }
 
@@ -2037,7 +2045,12 @@ async fn start_one_port_forward<T: InvokeUiSession>(
     key: &str,
     token: &str,
 ) {
-    if let Err(err) = crate::port_forward::listen(
+    // For as long as it listens: any program here can use it at any moment.
+    let giving = match crate::give_help::begin().await {
+        Ok(giving) => giving,
+        Err(err) => return handler.on_error(&err.to_string()),
+    };
+    let listen = crate::port_forward::listen(
         handler.get_id(),
         handler.password.clone(),
         port,
@@ -2048,10 +2061,13 @@ async fn start_one_port_forward<T: InvokeUiSession>(
         handler.lc.clone(),
         remote_host,
         remote_port,
-    )
-    .await
-    {
-        handler.on_error(&format!("Failed to listen on {}: {}", port, err));
+        &giving,
+    );
+    tokio::select! {
+        result = listen => if let Err(err) = result {
+            handler.on_error(&format!("Failed to listen on {}: {}", port, err));
+        },
+        _ = giving.lost() => handler.on_error(crate::give_help::why_lost()),
     }
     log::info!("port forward (:{}) exit", port);
 }
@@ -2060,4 +2076,168 @@ async fn start_one_port_forward<T: InvokeUiSession>(
 async fn send_note(url: String, id: String, sid: u64, note: String) {
     let body = serde_json::json!({ "id": id, "session_id": sid, "note": note });
     allow_err!(crate::post_request(url, body.to_string(), "").await);
+}
+
+#[cfg(all(test, feature = "flutter", not(any(target_os = "android", target_os = "ios"))))]
+mod role_tests {
+    use super::*;
+    use crate::client::MediaData;
+    use crate::give_help::{
+        tests::{self as role, Server, BROUGHT_BACK, DECODERS, STARTED},
+        Giving,
+    };
+    use std::{
+        sync::atomic::Ordering,
+        time::{Duration, Instant},
+    };
+    use crate::flutter::FlutterHandler;
+
+    /// With an ID that is refused only after the role was asked for, so nothing leaves this
+    /// computer.
+    fn session(conn_type: ConnType) -> Session<FlutterHandler> {
+        let session = Session::<FlutterHandler>::default();
+        session.lc.write().unwrap().initialize(
+            "abcdef".to_owned(),
+            conn_type,
+            None,
+            false,
+            None,
+            None,
+            None,
+            "",
+        );
+        session
+    }
+
+    /// How often it went on to connect.
+    async fn connects(session: &Session<FlutterHandler>, round: u32) -> usize {
+        let before = STARTED.load(Ordering::SeqCst);
+        let session = session.clone();
+        tokio::task::spawn_blocking(move || io_loop(session, round))
+            .await
+            .unwrap();
+        STARTED.load(Ordering::SeqCst) - before
+    }
+
+    fn tunnel(port: u16) -> impl std::future::Future<Output = ()> {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        async move {
+            let session = session(ConnType::PORT_FORWARD);
+            let host = "localhost".to_owned();
+            start_one_port_forward(session, port as _, host, 80, receiver, "", "").await;
+            drop(sender);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rule_10_sessions_reconnects_and_tunnels_need_the_role() {
+        crate::click_clock::alone();
+        crate::trusted_devices::tests::initialize_config();
+        crate::server::reset_role_lock();
+        let server = Server::real().await;
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let listens = || std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
+        let sessions = [
+            ConnType::DEFAULT_CONN,
+            ConnType::FILE_TRANSFER,
+            ConnType::VIEW_CAMERA,
+            ConnType::TERMINAL,
+        ]
+        .map(session);
+
+        let question = crate::server::question_for_test(9401);
+        for (round, session) in sessions.iter().enumerate() {
+            assert_eq!(connects(session, round as u32).await, 0);
+        }
+        tokio::time::timeout(Duration::from_secs(2), tunnel(port))
+            .await
+            .expect("it listens");
+        // The question has gone, and a caller's clicks may still be on their way.
+        drop(question);
+        assert_eq!(connects(&sessions[0], 7).await, 0);
+
+        // Otherwise all of them connect, and the same ones again after that.
+        crate::server::reset_role_lock();
+        for round in 8..10 {
+            for session in &sessions {
+                let late = BROUGHT_BACK.load(Ordering::SeqCst);
+                let connected = connects(session, round).await;
+                let late = BROUGHT_BACK.load(Ordering::SeqCst) - late;
+                assert_eq!(connected, 1, "the server did not answer in time: {late}");
+            }
+        }
+        let run = tokio::spawn(tunnel(port));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!run.is_finished() && crate::server::gives_help());
+        // Whoever knows the way in has to wait until the tunnel is gone, not only its connections.
+        crate::server::new_role_lock();
+        let start = Instant::now();
+        tokio::time::timeout(Duration::from_secs(2), run)
+            .await
+            .expect("it listens on")
+            .unwrap();
+        assert!(!listens(), "{:?}", start.elapsed());
+        drop(server);
+    }
+
+    /// One key frame, and what the thread of the screen does with it.
+    fn show_a_frame(giving: Giving) -> (crate::client::MediaSender, impl Fn() -> bool) {
+        use base::message_proto::{EncodedVideoFrame, EncodedVideoFrames, VideoFrame};
+        let mut frames = EncodedVideoFrames::new();
+        frames.frames.push(EncodedVideoFrame {
+            data: vec![1, 2, 3].into(),
+            key: true,
+            ..Default::default()
+        });
+        let mut frame = VideoFrame::new();
+        frame.set_vp9s(frames);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        // Dropped together with the thread.
+        let alive = std::sync::Arc::new(());
+        let thread = std::sync::Arc::downgrade(&alive);
+        crate::client::start_video_thread(
+            giving,
+            session(ConnType::DEFAULT_CONN),
+            0,
+            receiver,
+            Arc::new(RwLock::new(crossbeam_queue::ArrayQueue::new(1))),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            move |_, _, _, _| {
+                let _ = &alive;
+            },
+        );
+        sender.send(MediaData::VideoFrame(Box::new(frame))).unwrap();
+        (sender, move || thread.upgrade().is_some())
+    }
+
+    #[test]
+    fn rule_13_no_video_decoder_without_the_role() {
+        crate::click_clock::alone();
+        let wait_for = |what: &dyn Fn() -> bool| {
+            let start = Instant::now();
+            while !what() && start.elapsed() < Duration::from_secs(6) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            what()
+        };
+        let made = || DECODERS.load(Ordering::SeqCst);
+        let before = made();
+        let (_sender, runs) = show_a_frame(role::lost());
+        assert!(wait_for(&|| !runs()), "the thread goes on without the role");
+        assert_eq!(made(), before);
+
+        // While it holds there is one, and it goes when the role goes.
+        let giving = role::held();
+        let (sender, runs) = show_a_frame(giving.clone());
+        assert!(wait_for(&|| made() == before + 1));
+        assert!(runs());
+        assert!(wait_for(&|| !giving.holds()));
+        sender.send(MediaData::Reset).unwrap();
+        assert!(wait_for(&|| !runs()));
+        assert_eq!(made(), before + 1);
+    }
 }

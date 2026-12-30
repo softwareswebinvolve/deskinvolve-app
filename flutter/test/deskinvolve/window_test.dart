@@ -19,9 +19,12 @@ const freeAreasOf = {
   'small MacBook, largest text': Size(1024, 540),
 };
 
-/// The whole Support window and what the frame and the title bar take of it.
+/// A narrow window and what the frame and the title bar take of it.
 const supportWindow = Size(411, 728);
 const frame = Size(11, 38);
+
+/// The logo, "Back" and the language above every side.
+const top = 60;
 
 void main() {
   setUpAll(loadFonts);
@@ -55,34 +58,34 @@ void main() {
     );
   });
 
+  Widget getHelp(Permanent permanent) => SupportHomeView(
+        id: '123456789',
+        password: 'k7m2qp',
+        help: Help.idle,
+        reach: Reach.ready,
+        permanent: permanent,
+        updateReady: false,
+        pressedHere: () async => true,
+        onHelp: (_) {},
+        onCancelHelp: () {},
+        onNewPassword: () {},
+        onCopy: (_) {},
+        onFix: () {},
+        onPermanent: () {},
+        onAbout: () {},
+        onUpdate: () {},
+      );
+
   for (final entry in freeAreasOf.entries) {
     for (final hindi in [false, true]) {
       testWidgets(
         'ID, password and Get help show without scrolling: ${entry.key} $hindi',
         (tester) async {
           final height = entry.value.height.clamp(0, supportWindow.height);
-          final size = Size(400, height - frame.height);
+          final size = Size(400, height - frame.height - top);
           await show(
             tester,
-            SupportHomeView(
-              id: '123456789',
-              password: 'k7m2qp',
-              help: Help.idle,
-              reach: Reach.ready,
-              hindi: hindi,
-              permanent: Permanent.off,
-              updateReady: false,
-              pressedHere: () async => true,
-              onHelp: (_) {},
-              onCancelHelp: () {},
-              onNewPassword: () {},
-              onCopy: (_) {},
-              onLanguage: (_) {},
-              onFix: () {},
-              onPermanent: () {},
-              onAbout: () {},
-              onUpdate: () {},
-            ),
+            getHelp(Permanent.off),
             size: size,
             hindi: hindi,
           );
@@ -91,6 +94,21 @@ void main() {
             final bottom = tester.getBottomLeft(find.byKey(Key(key))).dy;
             debugPrint('${entry.key} $hindi: $key ends at $bottom of $size');
             expect(bottom, lessThanOrEqualTo(size.height), reason: key);
+          }
+          for (final state in [Permanent.on, Permanent.unknown]) {
+            await show(tester, getHelp(state), size: size, hindi: hindi);
+            for (final key in [
+              'id',
+              'password',
+              'copy',
+              'permanent-line',
+              'permanent',
+            ]) {
+              expect(find.byKey(Key(key)).hitTestable(), findsOneWidget,
+                  reason: '$state $key');
+            }
+            final line = find.byKey(const Key('permanent-line'));
+            expect(tester.getRect(line).bottom, lessThanOrEqualTo(size.height));
           }
         },
       );

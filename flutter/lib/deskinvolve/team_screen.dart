@@ -9,11 +9,13 @@ import 'package:get/get.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'app.dart';
+import 'home.dart' show Side, openSide;
 import 'links.dart';
 import 'look.dart';
 import 'mac_permissions.dart';
 import 'quality.dart';
 import 'team_view.dart';
+import 'words.dart';
 
 /// Shown to the customer when connecting (`src/client.rs`).
 const _staffName = 'staff-name';
@@ -29,6 +31,10 @@ class TeamScreen extends StatefulWidget {
 class _TeamScreenState extends State<TeamScreen> with WindowListener {
   late final Timer _timer;
   var _allowed = <MacPermission, bool>{};
+  var _starting = false;
+
+  /// As the core says it, or empty.
+  var _refusal = '';
 
   @override
   void initState() {
@@ -67,6 +73,29 @@ class _TeamScreenState extends State<TeamScreen> with WindowListener {
     }
   }
 
+  /// Asks first, so that the answer stands beside the button and not in another window. The core
+  /// asks again before every connection (`src/give_help.rs`), so this is no guard.
+  Future<void> _go(Future<void> Function() connect) async {
+    setState(() => _refusal = '');
+    var refusal = '';
+    try {
+      refusal = await whyNotGiveHelp(
+        () => bind.mainGetCommon(key: 'why-not-give-help'),
+        onStarting: () {
+          if (mounted) setState(() => _starting = true);
+        },
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _starting = false;
+          _refusal = refusal;
+        });
+      }
+    }
+    if (mounted && refusal.isEmpty) await connect();
+  }
+
   List<RecentComputer> _recent() => gFFI.recentPeersModel.peers
       .where((peer) => typedComputerId(peer.id) != null)
       .map(
@@ -97,47 +126,63 @@ class _TeamScreenState extends State<TeamScreen> with WindowListener {
 
   @override
   Widget build(BuildContext context) {
-    final words = currentWords();
-    return OurScreen(
-      words: words,
-      child: AnimatedBuilder(
-        animation: gFFI.recentPeersModel,
-        builder: (_, __) => Obx(
-          () => TeamHomeView(
-            recent: _recent(),
-            quality: Quality.fromImageQuality(
-              bind.mainGetUserDefaultOption(key: 'image_quality'),
-            ),
-            staffName: bind.mainGetLocalOption(key: _staffName),
-            hindi: words.hindi,
-            updateReady: stateGlobal.updateUrl.value.isNotEmpty,
-            needsPermission: _allowed.values.contains(false),
-            onConnect: (id) => connect(context, id),
-            onFiles: (id) => connect(context, id, isFileTransfer: true),
-            onRemove: _remove,
-            nameAllowed: nameAllowed,
-            onQuality: (quality) async {
-              for (final option in quality.options.entries) {
-                await bind.mainSetUserDefaultOption(
-                  key: option.key,
-                  value: option.value,
-                );
-              }
-              if (mounted) setState(() {});
-            },
-            onStaffName: (name) =>
-                bind.mainSetLocalOption(key: _staffName, value: name),
-            onLanguage: (hindi) async {
-              await chooseLanguage(hindi);
-              if (mounted) setState(() {});
-            },
-            onFixPermission: () => showMacPermissions(context, support: false),
-            onAbout: () => showAbout(context),
-            onUpdate: () => openUrl(stateGlobal.updateUrl.value),
+    // Of the frame around this screen, so that a new language shows at once.
+    final words = Words.of(context);
+    return AnimatedBuilder(
+      animation: gFFI.recentPeersModel,
+      builder: (_, __) => Obx(
+        () => TeamHomeView(
+          recent: _recent(),
+          quality: Quality.fromImageQuality(
+            bind.mainGetUserDefaultOption(key: 'image_quality'),
           ),
+          staffName: bind.mainGetLocalOption(key: _staffName),
+          starting: _starting,
+          refusal:
+              _refusal.isEmpty ? null : words.session(_refusal) ?? words.failed,
+          updateReady: stateGlobal.updateUrl.value.isNotEmpty,
+          needsPermission: _allowed.values.contains(false),
+          onConnect: (id) => _go(() async => connect(context, id)),
+          onPassword: (id) => _go(() async {
+            await askPasswordFirst();
+            if (mounted) await connect(context, id);
+          }),
+          onFiles: (id) =>
+              _go(() async => connect(context, id, isFileTransfer: true)),
+          onRemove: _remove,
+          nameAllowed: nameAllowed,
+          onQuality: (quality) async {
+            for (final option in quality.options.entries) {
+              await bind.mainSetUserDefaultOption(
+                key: option.key,
+                value: option.value,
+              );
+            }
+            if (mounted) setState(() {});
+          },
+          onStaffName: (name) =>
+              bind.mainSetLocalOption(key: _staffName, value: name),
+          onFixPermission: () => showMacPermissions(context, support: false),
+          onAbout: () => showAbout(context),
+          onUpdate: () => openUrl(stateGlobal.updateUrl.value),
         ),
       ),
     );
+  }
+}
+
+/// Empty when this computer may connect now. While the app still starts, asks again for as long as
+/// that can take.
+Future<String> whyNotGiveHelp(
+  Future<String> Function() ask, {
+  required void Function() onStarting,
+  Duration every = const Duration(milliseconds: 500),
+}) async {
+  for (var left = 20;; left--) {
+    final refusal = await ask();
+    if (left == 0 || !Words.stillStarting(refusal)) return refusal;
+    onStarting();
+    await Future.delayed(every);
   }
 }
 
@@ -147,14 +192,28 @@ bool nameAllowed(String name) =>
 
 var _asking = false;
 
+/// While somebody can come in or is in, a link could be theirs.
+bool linksWelcome(Side side, int sessions) =>
+    side != Side.getHelp && sessions == 0;
+
 /// For links: nothing happens until the person using this app chooses how to connect. A
-/// password never comes from the link; it is typed in the session window.
-Future<void> askToConnect(String id) async {
-  final context = globalKey.currentContext;
-  if (context == null || _asking) return;
+/// password never comes from the link; it is typed in the session window. [toFront] brings the
+/// window up when there is something to ask.
+Future<void> askToConnect(
+  String id, {
+  required Future<void> Function() toFront,
+}) async {
+  if (_asking) return;
   _asking = true;
   try {
-    final answer = await showOurDialog<LinkAnswer>(
+    final sessions = stateGlobal.videoConnCount;
+    Future<bool> welcome() async =>
+        linksWelcome(openSide.value, await readConnectStatus());
+    if (!await welcome()) return;
+    await toFront();
+    final context = globalKey.currentContext;
+    if (context == null || !context.mounted) return;
+    final answer = await showOurDialogUntil<LinkAnswer>(
       context,
       currentWords(),
       (context) => AskToConnectView(
@@ -168,12 +227,16 @@ Future<void> askToConnect(String id) async {
           if (context.mounted) Navigator.of(context).pop(answer);
         },
       ),
+      sessions: sessions,
+      over: (count) => count > 0,
     );
+    if (answer == null || answer == LinkAnswer.cancel) return;
+    if (!await welcome() || !context.mounted) return;
     if (answer == LinkAnswer.askThem) {
-      connect(context, id, loginMethod: 'request-approval');
+      await connect(context, id, loginMethod: 'request-approval');
     } else if (answer == LinkAnswer.password) {
       await askPasswordFirst();
-      connect(context, id);
+      if (context.mounted) await connect(context, id);
     }
   } finally {
     _asking = false;

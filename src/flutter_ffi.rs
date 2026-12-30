@@ -1828,6 +1828,11 @@ pub fn main_get_temporary_password() -> String {
 }
 
 pub fn main_set_permanent_password_with_result(password: String) -> bool {
+    // A caller must not lock the owner out. The person here can always do it in the end.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if crate::ui_interface::caller_pressed("turn off permanent access") {
+        return false;
+    }
     ui_interface::set_permanent_password_with_result(password)
 }
 
@@ -1853,11 +1858,6 @@ pub fn cm_get_clients_length() -> usize {
 
 pub fn main_init(app_dir: String, custom_client_config: String) {
     initialize(&app_dir, &custom_client_config);
-    // The Support app does this while its window is open.
-    #[cfg(target_os = "macos")]
-    if hbb_common::brand::IS_TEAM {
-        crate::platform::macos::stay_responsive(crate::platform::macos::Busy::Window, true);
-    }
     crate::keyboard::shortcuts::reload_from_config();
 }
 
@@ -2483,8 +2483,16 @@ pub fn install_run_without_install() {
     run_without_install();
 }
 
-pub fn install_install_me(options: String, path: String) {
-    install_me(options, path, false, false);
+/// Comes back only with an error. After a success the installed app takes over.
+pub fn install_install_me(options: String, path: String) -> hbb_common::anyhow::Result<()> {
+    if let Err(err) = install_me(options, path) {
+        log::error!("Installation failed: {err:#}");
+        return Err(err);
+    }
+    #[cfg(windows)]
+    std::process::exit(0);
+    #[cfg(not(windows))]
+    Ok(())
 }
 
 pub fn install_install_path() -> SyncReturn<String> {
@@ -2828,8 +2836,7 @@ fn deskinvolve_common(key: &str) -> String {
     use hbb_common::brand;
     match key {
         "deskinvolve-info" => serde_json::json!({
-            "support": brand::IS_SUPPORT,
-            "name": brand::DISPLAY_NAME,
+            "name": brand::APP_NAME,
             "version": crate::our_update::RELEASE,
             "basedOn": crate::VERSION,
             "website": brand::WEBSITE,
@@ -2842,13 +2849,23 @@ fn deskinvolve_common(key: &str) -> String {
             .to_owned(),
         // Makes a new random password, stores it and returns it this one time. It is never
         // logged and never sent anywhere. Empty when it could not be stored.
-        "new-permanent-password" if brand::IS_SUPPORT => {
+        "new-permanent-password" => {
             if crate::ui_interface::person_pressed("new permanent password") {
                 crate::ui_interface::new_permanent_password()
             } else {
                 String::new()
             }
         }
+        // For the button "Connect". Connections ask for themselves again.
+        "why-not-give-help" => crate::give_help::why_not(),
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        "gives-help" => crate::give_help::gives().to_string(),
+        // Before a guarded button: "no", or the sentence for the person.
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        "old-app" => crate::other_servers::old_app()
+            .refusal()
+            .unwrap_or("no")
+            .to_owned(),
         // See `own_click.dart`.
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         "click-ask:window" => crate::ui_interface::ask_click_time().to_string(),
@@ -2897,6 +2914,7 @@ pub fn main_set_common(_key: String, _value: String) {
     match _key.as_str() {
         "connection-window-shown" => return crate::ui_cm_interface::window_shown(_value == "Y"),
         "app-window-open" => return crate::ui_interface::app_window(&_value),
+        "end-sessions" => return crate::ui_interface::end_sessions(),
         "help-request-start" => return crate::help_request::start(&_value),
         "help-request-cancel" => {
             return crate::help_request::cancel(std::time::Duration::from_secs(3))

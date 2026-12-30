@@ -10,7 +10,6 @@ class AskInView extends StatefulWidget {
     super.key,
     required this.wrongPassword,
     required this.passwordFirst,
-    required this.remember,
     required this.onPassword,
     required this.onCancel,
   });
@@ -20,8 +19,7 @@ class AskInView extends StatefulWidget {
 
   /// "Use password" was chosen already.
   final bool passwordFirst;
-  final bool remember;
-  final void Function(String password, bool remember) onPassword;
+  final ValueChanged<String> onPassword;
   final VoidCallback onCancel;
 
   @override
@@ -31,7 +29,6 @@ class AskInView extends StatefulWidget {
 class _AskInViewState extends State<AskInView> {
   final _password = TextEditingController();
   late var _open = widget.wrongPassword || widget.passwordFirst;
-  late var _remember = widget.remember;
 
   @override
   void dispose() {
@@ -42,7 +39,7 @@ class _AskInViewState extends State<AskInView> {
   void _send() {
     // The one-time password is shown with wide letter spacing, so spaces may be typed too.
     final password = _password.text.replaceAll(' ', '');
-    if (password.isNotEmpty) widget.onPassword(password, _remember);
+    if (password.isNotEmpty) widget.onPassword(password);
   }
 
   @override
@@ -100,19 +97,10 @@ class _AskInViewState extends State<AskInView> {
             ),
             decoration: InputDecoration(
               labelText: words.theirPassword,
-              labelStyle: Look.label,
+              labelStyle: Look.label.copyWith(letterSpacing: 0),
             ),
           ),
-          Row(
-            children: [
-              Checkbox(
-                value: _remember,
-                activeColor: Look.blue,
-                onChanged: (on) => setState(() => _remember = on == true),
-              ),
-              Expanded(child: Text(words.remember)),
-            ],
-          ),
+          const SizedBox(height: 14),
           ElevatedButton(
             key: const Key('send-password'),
             onPressed: _send,

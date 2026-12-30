@@ -102,24 +102,17 @@ pub fn goto_install() {
     std::process::exit(0);
 }
 
-#[inline]
-pub fn install_me(_options: String, _path: String, _silent: bool, _debug: bool) {
+/// Waits until it is installed. An error means that it is not, also when the person said no to the
+/// question of Windows.
+pub fn install_me(_options: String, _path: String) -> hbb_common::ResultType<()> {
+    // On a thread of its own, because the question needs one that nothing else has set up.
     #[cfg(windows)]
     std::thread::spawn(move || {
-        if let Err(err) = crate::platform::windows::install_me(&_options, _path, _silent, _debug) {
-            log::error!("Installation failed: {err:#}");
-            if !_silent
-                && !err
-                    .downcast_ref::<::windows::core::Error>()
-                    .is_some_and(|err| {
-                        err.code() == ::windows::Win32::Foundation::ERROR_CANCELLED.to_hresult()
-                    })
-            {
-                crate::platform::windows::message_box(&format!("Installation failed:\n{err:#}!"));
-            }
-        }
-        std::process::exit(0);
-    });
+        crate::platform::windows::install_me(&_options, _path, false, false)
+    })
+    .join()
+    .map_err(|_| hbb_common::anyhow::anyhow!("the installation crashed"))??;
+    Ok(())
 }
 
 #[inline]
@@ -759,23 +752,46 @@ fn window_answer(answer: Option<LastClick>, own: LastClick, just_lost: bool) -> 
 /// sensitive buttons do nothing. What a caller did last may be carried out late.
 const AFTER_CALLER: i64 = 5_000;
 
-/// Asked by the core itself before what a caller must not do in Support's own window. The buttons
+/// Asked by the core itself before what a caller must not do in the app's own window. The buttons
 /// ask as well, and tell the person to press again. Waits, so never on the window's own thread.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn person_pressed(what: &str) -> bool {
-    if !hbb_common::brand::IS_SUPPORT {
-        return true;
+    // Clicks of somebody who came in through the old app are in no clock of ours. Looked for before
+    // and after the question, because it can end or start meanwhile.
+    if let Some(why) = crate::other_servers::old_app().refusal() {
+        log::warn!("Refused: {what}. {why}");
+        return false;
     }
-    let number = ask_click_time();
-    let answer = (0..150).find_map(|_| {
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        click_answer(number)
-    });
-    let ok = long_after_caller(answer);
-    if !ok {
+    if !long_after_caller(last_click()) {
+        log::warn!("Refused, a caller may have pressed it: {what}");
+        return false;
+    }
+    if let Some(why) = crate::other_servers::old_app().refusal() {
+        log::warn!("Refused: {what}. {why}");
+        return false;
+    }
+    true
+}
+
+/// The other way round, for what only takes something away from a caller: a clear answer that a
+/// caller has just clicked says yes, and nothing else does. The person here must be able to do it
+/// also beside the old Support app, or when no server answers. Waits as well.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn caller_pressed(what: &str) -> bool {
+    let caller = matches!(last_click(), Some(LastClick::Before(ms)) if ms <= AFTER_CALLER);
+    if caller {
         log::warn!("Refused, a caller may have pressed it: {what}");
     }
-    ok
+    caller
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn last_click() -> Option<LastClick> {
+    let number = ask_click_time();
+    (0..150).find_map(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        click_answer(number)
+    })
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -865,25 +881,72 @@ mod click_question_tests {
     /// Nothing listens in the tests.
     #[test]
     fn no_server_gives_no_answer_about_permanent_access() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         assert_eq!(ipc::permanent_password_answer(), None);
+    }
+
+    /// As the button does it, with a real server.
+    #[tokio::test(flavor = "multi_thread")]
+    #[cfg(feature = "flutter")]
+    async fn a_caller_cannot_turn_permanent_access_off_and_the_person_can() {
+        use crate::click_clock::{alone, clicked, forget_clicks};
+        use hbb_common::config::Config;
+        alone();
+        crate::trusted_devices::tests::initialize_config();
+        forget_clicks();
+        let password = hbb_common::brand::generate_permanent_password();
+        assert!(Config::set_permanent_password(&password));
+        let incoming = ipc::new_listener("").await.unwrap();
+        let server = tokio::spawn(ipc::start_with_listener("", incoming));
+        let press = || async {
+            tokio::task::spawn_blocking(|| {
+                crate::flutter_ffi::main_set_permanent_password_with_result("".to_owned())
+            })
+            .await
+            .unwrap()
+        };
+        clicked();
+        assert!(!press().await);
+        assert!(Config::has_local_permanent_password(), "still on");
+        forget_clicks();
+        assert!(press().await);
+        assert!(!Config::has_local_permanent_password());
+        server.abort();
     }
 
     /// The first press on "Install", with the real thread that looks for a server.
     #[test]
     fn on_a_fresh_computer_the_first_press_counts_at_once() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         crate::click_clock::forget_clicks();
+        use crate::other_servers::{tests::old_app_is, OldApp};
+        // The server of another test may have ended just now.
+        ask_click_time();
+        let start = std::time::Instant::now();
+        while !SERVER_SEEN.lock().unwrap().missing {
+            assert!(start.elapsed().as_secs() < 5, "no server listens");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        SERVER_SEEN.lock().unwrap().lost = None;
+        for (is, counts) in [
+            (OldApp::Runs, false),
+            (OldApp::Unknown, false),
+            (OldApp::Gone, true),
+        ] {
+            old_app_is(is);
+            assert_eq!(person_pressed("test"), counts, "{is:?}");
+            assert!(!caller_pressed("test"), "turning off always works: {is:?}");
+        }
         let start = std::time::Instant::now();
         assert!(person_pressed("test"));
         assert!(start.elapsed().as_millis() < 2_000, "{:?}", start.elapsed());
         // This process carried out a caller's click itself.
         crate::click_clock::clicked();
-        assert!(hbb_common::brand::IS_TEAM || !person_pressed("test"));
+        assert!(!person_pressed("test"));
+        for is in [OldApp::Runs, OldApp::Gone] {
+            old_app_is(is);
+            assert!(caller_pressed("test"), "{is:?}");
+        }
         crate::click_clock::forget_clicks();
     }
 
@@ -954,6 +1017,12 @@ impl HelpScreen {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 lazy_static::lazy_static! {
     static ref HELP_SCREEN: Mutex<HelpScreen> = Default::default();
+}
+
+/// "End and go back" on the "Get help" screen.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn end_sessions() {
+    SENDER.lock().unwrap().send(ipc::Data::EndSessions).ok();
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

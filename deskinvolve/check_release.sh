@@ -35,13 +35,9 @@ for target in "$@"; do
       codesign -d --entitlements - "$target" 2>/dev/null | grep -qaF device.audio-input; then
       echo "MICROPHONE right in $target"; bad=1
     fi
-    # Support opens no links; the connecting app only its own.
+    # Only our own links, and always those.
     links=$(plutil -extract CFBundleURLTypes json -o - "$target/Contents/Info.plist" 2>/dev/null || true)
-    case "$(basename "$target")" in
-      *Support.app) [[ "$links" != *CFBundleURLSchemes* ]] || { echo "LINK TYPE in $target"; bad=1; } ;;
-      *) [[ "$links" == *'"deskinvolve"'* && "$links" != *rustdesk* ]] ||
-           { echo "WRONG LINK TYPE in $target"; bad=1; } ;;
-    esac
+    [[ "$links" == *'"deskinvolve"'* && "$links" != *rustdesk* ]] || { echo "WRONG LINK TYPE in $target"; bad=1; }
   fi
   # A cached build of the hwcodec crate would keep an older library, perhaps for one chip only.
   if [[ "$target" == *.app ]]; then

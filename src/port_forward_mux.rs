@@ -415,6 +415,7 @@ pub use tunnel::{Claim, Tunnel};
 mod tunnel {
     use super::*;
     use crate::client::Interface;
+    use crate::give_help::Giving;
     use hbb_common::{
         config::READ_TIMEOUT,
         protobuf::Message as _,
@@ -474,7 +475,7 @@ mod tunnel {
             }
         }
 
-        pub fn set_muxed(&self, mut stream: Stream, kcp: Option<crate::kcp_stream::KcpStream>, interface: impl Interface) -> Arc<TunnelHandle> {
+        pub fn set_muxed(&self, mut stream: Stream, kcp: Option<crate::kcp_stream::KcpStream>, interface: impl Interface, giving: Giving) -> Arc<TunnelHandle> {
             cap_packet_size(&mut stream);
             let (data_tx, data_rx) = mpsc::channel(DATA_QUEUE_FRAMES);
             let (control_tx, control_rx) = mpsc::unbounded_channel();
@@ -490,16 +491,24 @@ mod tunnel {
             // state, a later publish here would pin it at Muxed with a dead
             // handle and the listener could never re-establish.
             self.state.send_replace(TunnelState::Muxed(handle.clone()));
-            tokio::spawn(tunnel_loop(
-                stream,
-                kcp,
-                handle.clone(),
-                data_rx,
-                control_rx,
-                interface,
-                state,
-                self.lifetime.subscribe(),
-            ));
+            let tunnel = handle.clone();
+            let lifetime = self.lifetime.subscribe();
+            tokio::spawn(async move {
+                let run = tunnel_loop(
+                    stream,
+                    kcp,
+                    tunnel.clone(),
+                    data_rx,
+                    control_rx,
+                    interface,
+                    lifetime,
+                    &giving,
+                );
+                let err = giving.cut_off(run).await;
+                log::info!("port forward tunnel ended: {}", err.as_deref().unwrap_or("cut off"));
+                tunnel.close_all();
+                state.send_replace(TunnelState::Unset);
+            });
             handle
         }
 
@@ -520,7 +529,7 @@ mod tunnel {
     }
 
     pub struct TunnelHandle {
-        sink: FrameSink,
+        pub(super) sink: FrameSink,
         channels: Mutex<HashMap<i32, ChannelEntry>>,
         next_id: AtomicI32,
         reported: Mutex<HashMap<String, Instant>>,
@@ -703,10 +712,10 @@ mod tunnel {
         mut data_rx: mpsc::Receiver<Message>,
         mut control_rx: mpsc::UnboundedReceiver<Message>,
         interface: impl Interface,
-        state: watch::Sender<TunnelState>,
         mut lifetime: watch::Receiver<()>,
-    ) {
-        let err = loop {
+        giving: &Giving,
+    ) -> String {
+        loop {
             tokio::select! {
                 Some(msg) = control_rx.recv() => {
                     if let Err(e) = stream.send(&msg).await {
@@ -741,6 +750,7 @@ mod tunnel {
                         break format!("send failed: {}", e);
                     }
                 }
+                _ = giving.lost() => break "no permission any more".to_owned(),
                 _ = lifetime.changed() => {
                     if kcp.is_some() {
                         send_kcp_close_reason(&mut stream).await;
@@ -748,10 +758,7 @@ mod tunnel {
                     break "window closed".to_owned()
                 }
             }
-        };
-        log::info!("port forward tunnel ended: {}", err);
-        handle.close_all();
-        state.send_replace(TunnelState::Unset);
+        }
     }
 
     /// The same flush wait the remote session gives its close reason
@@ -1022,7 +1029,7 @@ mod tests {
                 let addr = ours.peer_addr().unwrap();
                 let t = Tunnel::new();
                 t.claim();
-                let _h = t.set_muxed(Stream::Tcp(FramedStream::from(ours, addr)), None, NoUi::default());
+                let _h = t.set_muxed(Stream::Tcp(FramedStream::from(ours, addr)), None, NoUi::default(), crate::give_help::tests::always());
                 assert!(matches!(t.claim(), Claim::Muxed(_)));
                 // The codec's three-byte header form, declaring one byte more
                 // than the cap, and nothing behind it: an uncapped codec waits
@@ -1037,13 +1044,46 @@ mod tests {
             });
         }
 
+        /// Rule 9, with a peer that does not read.
+        #[test]
+        fn a_stuck_tunnel_ends_with_the_permission() {
+            crate::click_clock::alone();
+            rt().block_on(async {
+                use std::time::{Duration, Instant};
+                let (ours, _peer) = stream_pair().await;
+                let t = Tunnel::new();
+                t.claim();
+                let start = Instant::now();
+                let giving = crate::give_help::tests::held();
+                let h = t.set_muxed(ours, None, NoUi::default(), giving);
+                let FrameSink::Queued { data, .. } = &h.sink else {
+                    panic!("not a queue");
+                };
+                let mut msg = Message::new();
+                let mut ch = PortForwardChannel::new();
+                ch.set_data(PortForwardData { data: vec![0; MAX_FRAME].into(), ..Default::default() });
+                msg.set_port_forward_channel(ch);
+                while let Ok(sent) =
+                    tokio::time::timeout(Duration::from_millis(500), data.send(msg.clone())).await
+                {
+                    sent.unwrap();
+                }
+                assert!(matches!(t.claim(), Claim::Muxed(_)));
+                while !matches!(t.claim(), Claim::Claimed) {
+                    assert!(start.elapsed() < Duration::from_millis(4_300), "it hangs");
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                assert!(start.elapsed() > Duration::from_millis(3_900), "it was stuck");
+            });
+        }
+
         #[test]
         fn open_sends_open_then_pipelined_data_and_relays_replies() {
             rt().block_on(async {
                 let (ours, mut peer) = stream_pair().await;
                 let t = Tunnel::new();
                 assert!(matches!(t.claim(), Claim::Claimed));
-                let h = t.set_muxed(ours, None, NoUi::default());
+                let h = t.set_muxed(ours, None, NoUi::default(), crate::give_help::tests::always());
                 let (mut app, sock) = local_pair().await;
                 h.open("localhost", 80, sock, b"GET / HTTP/1.0\r\n\r\n".to_vec()).unwrap();
                 let open = recv_frame(&mut peer).await;
@@ -1075,7 +1115,7 @@ mod tests {
                 let (ours, mut peer) = stream_pair().await;
                 let t = Tunnel::new();
                 assert!(matches!(t.claim(), Claim::Claimed));
-                let h = t.set_muxed(ours, None, NoUi::default());
+                let h = t.set_muxed(ours, None, NoUi::default(), crate::give_help::tests::always());
                 let (app, sock) = local_pair().await;
                 h.open("localhost", 80, sock, Vec::new()).unwrap();
                 let id = match recv_frame(&mut peer).await.union {
@@ -1104,7 +1144,7 @@ mod tests {
                 let t = Tunnel::new();
                 assert!(matches!(t.claim(), Claim::Claimed));
                 let ui = NoUi::default();
-                let h = t.set_muxed(ours, None, ui.clone());
+                let h = t.set_muxed(ours, None, ui.clone(), crate::give_help::tests::always());
                 for reason in ["unreachable", "unreachable", "no permission"] {
                     let (mut app, sock) = local_pair().await;
                     h.open("localhost", 1, sock, vec![]).unwrap();
@@ -1131,7 +1171,7 @@ mod tests {
                 let (ours, mut peer) = stream_pair().await;
                 let t = Tunnel::new();
                 t.claim();
-                let h = t.set_muxed(ours, None, NoUi::default());
+                let h = t.set_muxed(ours, None, NoUi::default(), crate::give_help::tests::always());
                 let (_app, sock) = local_pair().await;
                 h.open("localhost", 1, sock, vec![]).unwrap();
                 let id = match recv_frame(&mut peer).await.union {
@@ -1159,7 +1199,7 @@ mod tests {
                 let (ours, peer) = stream_pair().await;
                 let t = Tunnel::new();
                 t.claim();
-                let h = t.set_muxed(ours, None, NoUi::default());
+                let h = t.set_muxed(ours, None, NoUi::default(), crate::give_help::tests::always());
                 let (mut app_a, sock_a) = local_pair().await;
                 let (mut app_b, sock_b) = local_pair().await;
                 h.open("localhost", 1, sock_a, vec![]).unwrap();
@@ -1174,7 +1214,7 @@ mod tests {
                 // The next accept establishes again on the same `Tunnel`.
                 assert!(matches!(t.claim(), Claim::Claimed));
                 let (ours, mut peer) = stream_pair().await;
-                let h = t.set_muxed(ours, None, NoUi::default());
+                let h = t.set_muxed(ours, None, NoUi::default(), crate::give_help::tests::always());
                 let (_app_c, sock_c) = local_pair().await;
                 h.open("localhost", 1, sock_c, vec![]).unwrap();
                 assert!(matches!(
@@ -1206,7 +1246,7 @@ mod tests {
                 let (kcp, ours) = ours.unwrap();
                 let t = Tunnel::new();
                 t.claim();
-                let h = t.set_muxed(ours, Some(kcp), NoUi::default());
+                let h = t.set_muxed(ours, Some(kcp), NoUi::default(), crate::give_help::tests::always());
                 let (_app, sock) = local_pair().await;
                 h.open("localhost", 22, sock, vec![]).unwrap();
                 let frame = tokio::time::timeout(Duration::from_secs(5), recv_frame(&mut peer))
@@ -1326,7 +1366,7 @@ mod tests {
             fake_controlled(theirs, format!("127.0.0.1:{}", port));
             let t = Tunnel::new();
             t.claim();
-            let h = t.set_muxed(ours, None, NoUi::default());
+            let h = t.set_muxed(ours, None, NoUi::default(), crate::give_help::tests::always());
             (t, h, port)
         }
 

@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
-import 'package:flutter_hbb/deskinvolve/window.dart';
+import 'package:flutter_hbb/deskinvolve/app.dart';
+import 'package:flutter_hbb/deskinvolve/home.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
@@ -19,8 +20,17 @@ class DesktopTabPage extends StatefulWidget {
   @override
   State<DesktopTabPage> createState() => _DesktopTabPageState();
 
+  static void closeSetting() {
+    if (!Get.isRegistered<DesktopTabController>()) return;
+    final controller = Get.find<DesktopTabController>();
+    // Does nothing for -1.
+    controller.remove(controller.state.value.tabs
+        .indexWhere((tab) => tab.key == kTabLabelSettingPage));
+  }
+
   static void onAddSetting(
       {SettingsTabKey initialPage = SettingsTabKey.general}) {
+    if (openSide.value != Side.giveHelp) return;
     try {
       DesktopTabController tabController = Get.find<DesktopTabController>();
       tabController.add(TabInfo(
@@ -53,17 +63,6 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
         page: DesktopHomePage(
           key: const ValueKey(kTabLabelHomePage),
         )));
-    if (bind.isIncomingOnly()) {
-      tabController.onSelected = (key) {
-        if (key == kTabLabelHomePage) {
-          fitMainWindow(wanted: getIncomingOnlyHomeSize());
-          setResizable(false);
-        } else {
-          fitMainWindow(wanted: getIncomingOnlySettingsSize());
-          setResizable(true);
-        }
-      };
-    }
   }
 
   @override
@@ -97,15 +96,19 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
             backgroundColor: Theme.of(context).colorScheme.background,
             body: DesktopTab(
               controller: tabController,
-              tail: Offstage(
-                offstage: bind.isIncomingOnly() || bind.isDisableSettings(),
+              tail: Obx(() => Offstage(
+                offstage: openSide.value != Side.giveHelp ||
+                    bind.isDisableSettings(),
                 child: ActionIcon(
                   message: 'Settings',
                   icon: IconFont.menu,
-                  onTap: DesktopTabPage.onAddSetting,
+                  // Not for a caller who controls this computer.
+                  onTap: () async {
+                    if (await pressedHere()) DesktopTabPage.onAddSetting();
+                  },
                   isClose: false,
                 ),
-              ),
+              )),
             )));
     return isMacOS || kUseCompatibleUiMode
         ? tabWidget

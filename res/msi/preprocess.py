@@ -78,7 +78,7 @@ def make_parser():
         "--conn-type",
         type=str,
         default="",
-        help='Connection type, e.g. "incoming", "outgoing". Default is empty, means incoming-outgoing',
+        help='Connection type: "incoming", "outgoing", or "both" for DeskInvolve. Default is empty: upstream\'s app for both directions, with its printer and a folder of one\'s choice',
     )
     parser.add_argument(
         "--app-name", type=str, default="RustDesk", help="The app name."
@@ -253,8 +253,8 @@ def gen_pre_vars(args, dist_dir):
             f'{indent}<?define Description="{args.app_name} Installer" ?>\n',
             f'{indent}<?define ProductLower="{args.app_name.lower()}" ?>\n',
             f'{indent}<?define HasPrinter="{"no" if args.conn_type else "yes"}" ?>\n',
-            # Support runs as SYSTEM, so its folder must not be open to every user.
-            f'{indent}<?define FixedFolder="{"yes" if args.conn_type == "incoming" else "no"}" ?>\n',
+            # DeskInvolve's service runs as SYSTEM, so its folder must not be open to every user.
+            f'{indent}<?define FixedFolder="{"yes" if args.conn_type in ("incoming", "both") else "no"}" ?>\n',
             f'{indent}<?define RegisterLinks="{"no" if args.conn_type == "incoming" else "yes"}" ?>\n',
             f'{indent}<?define RegKeyRoot=".$(var.ProductLower)" ?>\n',
             f'{indent}<?define RegKeyInstall="$(var.RegKeyRoot)\\Install" ?>\n',
@@ -416,6 +416,16 @@ def gen_custom_ARPSYSTEMCOMPONENT(args, _dist_dir):
         return False
     return gen_install_state_values()
 
+def conn_type_problem(app_name, conn_type):
+    """Before anything is written: without it DeskInvolve would get upstream's printer and a
+    folder that other users may be able to write to, with a service in it that runs as SYSTEM."""
+    if conn_type not in ("", "incoming", "outgoing", "both"):
+        return f"--conn-type {conn_type} is not known"
+    if app_name.lower().startswith("deskinvolve") and conn_type != "both":
+        return f"{app_name} needs --conn-type both"
+    return None
+
+
 def gen_conn_type(args):
     def func(lines, index_start):
         indent = g_indent_unit * 3
@@ -522,6 +532,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     app_name = args.app_name
+    problem = conn_type_problem(app_name, args.conn_type)
+    if problem:
+        parser.error(problem)
     dist_dir = Path(sys.argv[0]).parent.joinpath(args.dist_dir).resolve()
 
     if not prepare_resources():

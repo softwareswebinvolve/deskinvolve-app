@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Gives the build tree the names of one DeskInvolve app, so it sits beside RustDesk and beside
-the other DeskInvolve app.
+"""Gives the build tree the names of DeskInvolve, so it sits beside RustDesk.
 
-    DESKINVOLVE_FLAVOUR=support python3 deskinvolve/identity.py [--root <build tree>]
+    python3 deskinvolve/identity.py [--root <build tree>]
 
 The changes are for the build only: never commit them. Upstream's files stay as they are in the
 repository, so its updates merge easily. Every text to replace must be found exactly as often as
@@ -10,16 +9,12 @@ written below; if upstream changes a file, this stops instead of shipping a wron
 """
 
 import argparse
-import os
 import shutil
 import sys
 from pathlib import Path
 
 # The same names as in libs/hbb_common/src/brand.rs.
-APPS = {
-    "support": {"name": "DeskInvolveSupport", "display": "DeskInvolve Support"},
-    "team": {"name": "DeskInvolve", "display": "DeskInvolve"},
-}
+NAME = "DeskInvolve"
 PUBLISHER = "Webinvolve"
 ORG = "com.webinvolve"
 
@@ -41,37 +36,20 @@ URL_TYPES = """	<key>CFBundleURLTypes</key>
 """
 
 
-def flavour():
-    value = os.environ.get("DESKINVOLVE_FLAVOUR", "")
-    if value not in APPS:
-        sys.exit("Set DESKINVOLVE_FLAVOUR to support or team.")
-    return value
-
-
-def app_name():
-    return APPS[flavour()]["name"]
-
-
-def replacements(which):
-    name = APPS[which]["name"]
-    display = APPS[which]["display"]
+def replacements():
+    name = NAME
     bundle_id = f"{ORG}.{name.lower()}"
     owner = "Copyright © 2026 Purslane Tech Pte. Ltd. All rights reserved."
     # Our changes are ours; upstream's notice stays.
     owners = "Copyright © 2026 Webinvolve. Based on RustDesk, copyright © 2026 Purslane Tech Pte. Ltd."
     winres = [
         (f'LegalCopyright = "{owner}"', f'LegalCopyright = "{owners}"', 1),
-        ('ProductName = "RustDesk"', f'ProductName = "{display}"', 1),
-        ('FileDescription = "RustDesk Remote Desktop"', f'FileDescription = "{display}"', 1),
+        ('ProductName = "RustDesk"', f'ProductName = "{name}"', 1),
+        ('FileDescription = "RustDesk Remote Desktop"', f'FileDescription = "{name}"', 1),
         ('OriginalFilename = "rustdesk.exe"', f'OriginalFilename = "{name}.exe"', 1),
     ]
-    # The Support app has no links at all; the Team app opens deskinvolve:// links.
-    url_types = (
-        URL_TYPES.replace("com.carriez.rustdesk", bundle_id).replace(
-            "<string>rustdesk</string>", "<string>deskinvolve</string>")
-        if which == "team"
-        else ""
-    )
+    url_types = URL_TYPES.replace("com.carriez.rustdesk", bundle_id).replace(
+        "<string>rustdesk</string>", "<string>deskinvolve</string>")
     return {
         "Cargo.toml": winres + [
             ('name = "RustDesk"', f'name = "{name}"', 1),
@@ -90,7 +68,7 @@ def replacements(which):
         "flutter/macos/Runner/Info.plist": [
             (URL_TYPES, url_types, 1),
             ("	<key>CFBundleName</key>\n",
-             f"	<key>CFBundleDisplayName</key>\n	<string>{display}</string>\n"
+             f"	<key>CFBundleDisplayName</key>\n	<string>{name}</string>\n"
              "	<key>CFBundleName</key>\n", 1),
         ],
         "flutter/macos/Runner.xcodeproj/project.pbxproj": [
@@ -112,35 +90,35 @@ def replacements(which):
         ],
         "flutter/windows/runner/Runner.rc": [
             ('"CompanyName", "Purslane Tech Pte. Ltd."', f'"CompanyName", "{PUBLISHER}"', 1),
-            ('"FileDescription", "RustDesk Remote Desktop"', f'"FileDescription", "{display}"', 1),
+            ('"FileDescription", "RustDesk Remote Desktop"', f'"FileDescription", "{name}"', 1),
             ('"InternalName", "rustdesk"', f'"InternalName", "{name}"', 1),
             (f'"LegalCopyright", "{owner}"', f'"LegalCopyright", "{owners}"', 1),
             ('"OriginalFilename", "rustdesk.exe"', f'"OriginalFilename", "{name}.exe"', 1),
-            ('"ProductName", "RustDesk"', f'"ProductName", "{display}"', 1),
+            ('"ProductName", "RustDesk"', f'"ProductName", "{name}"', 1),
         ],
     }
 
 
-# In deskinvolve/icons/<flavour>/, made by deskinvolve/icons.py from one SVG.
+# In deskinvolve/icons/, made by deskinvolve/icons.py from one SVG.
 ICONS = {
     "AppIcon.icns": ["flutter/macos/Runner/AppIcon.icns"],
     "icon.ico": ["res/icon.ico", "flutter/windows/runner/resources/app_icon.ico"],
     "icon.png": ["res/icon.png", "res/mac-icon.png"],
 }
 
-# Which app a tree was prepared for. Names of one app are never written over the other's.
+# Says that a tree is prepared already.
 MARKER = ".deskinvolve-identity"
 
 
-def apply(root, which):
+def apply(root):
     marker = root / MARKER
     if marker.exists():
         done = marker.read_text().strip()
-        if done != which:
-            sys.exit(f"{root} was prepared for '{done}'. Use a clean checkout for '{which}'.")
+        if done != NAME:
+            sys.exit(f"{root} was prepared for '{done}'. Use a clean checkout.")
         return
     changed = {}
-    for file, pairs in replacements(which).items():
+    for file, pairs in replacements().items():
         text = (root / file).read_bytes().decode("utf-8")
         crlf = "\r\n" in text
         text = text.replace("\r\n", "\n")
@@ -152,15 +130,15 @@ def apply(root, which):
         changed[file] = text.replace("\n", "\r\n") if crlf else text
     for file, text in changed.items():
         (root / file).write_bytes(text.encode("utf-8"))
-    icons = Path(__file__).resolve().parent / "icons" / which
+    icons = Path(__file__).resolve().parent / "icons"
     for icon, targets in ICONS.items():
         for target in targets:
             shutil.copyfile(icons / icon, root / target)
-    marker.write_text(which + "\n")
-    print(f"Prepared {root} for {APPS[which]['display']}.")
+    marker.write_text(NAME + "\n")
+    print(f"Prepared {root} for {NAME}.")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", default=Path(__file__).resolve().parent.parent, type=Path)
-    apply(parser.parse_args().root, flavour())
+    apply(parser.parse_args().root)

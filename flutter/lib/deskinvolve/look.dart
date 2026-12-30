@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:get/get.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
@@ -14,10 +15,16 @@ class Look {
   static const muted = Color(0xFF6B7280);
   static const section = Color(0xFFF5F8FF);
   static const line = Color(0xFFD9E1F2);
+  static const off = Color(0xFFE8ECF4);
+  static const edge = Color(0xFFB9C6E6);
   static const green = Color(0xFF15803D);
   static const amberText = Color(0xFF7A4B00);
   static const amberTint = Color(0xFFFFF6E0);
   static const red = Color(0xFFC62828);
+
+  /// The dot of the logo. On our screens, as on the website, it is the person who helps.
+  static const purple = Color(0xFF6F3DFF);
+  static const purpleTint = Color(0xFFF1ECFF);
 
   static const font = 'PlusJakartaSans';
 
@@ -30,6 +37,7 @@ class Look {
 
   static final theme = ThemeData(
     useMaterial3: false,
+    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
     brightness: Brightness.light,
     fontFamily: font,
     fontFamilyFallback: fallback,
@@ -39,10 +47,13 @@ class Look {
     elevatedButtonTheme: ElevatedButtonThemeData(
       style: ButtonStyle(
         elevation: WidgetStateProperty.all(0),
-        foregroundColor: WidgetStateProperty.all(Colors.white),
+        foregroundColor: WidgetStateProperty.resolveWith(
+          (states) =>
+              states.contains(WidgetState.disabled) ? text : Colors.white,
+        ),
         backgroundColor: WidgetStateProperty.resolveWith(
           (states) => states.contains(WidgetState.disabled)
-              ? muted
+              ? off
               : states.contains(WidgetState.hovered)
                   ? blueHover
                   : blue,
@@ -58,6 +69,7 @@ class Look {
         padding: WidgetStateProperty.all(
           const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
         ),
+        side: _focusRing(Colors.transparent),
         shape: WidgetStateProperty.all(
           RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
         ),
@@ -65,8 +77,8 @@ class Look {
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
-        foregroundColor: blue,
-        side: const BorderSide(color: blue),
+        foregroundColor: blueHover,
+        backgroundColor: Colors.white,
         textStyle: const TextStyle(
           fontFamily: font,
           fontFamilyFallback: fallback,
@@ -75,7 +87,7 @@ class Look {
         ),
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-      ),
+      ).copyWith(side: _focusRing(edge)),
     ),
     textButtonTheme: TextButtonThemeData(
       style: TextButton.styleFrom(
@@ -86,8 +98,13 @@ class Look {
           fontSize: 13.5,
           fontWeight: FontWeight.w600,
         ),
-      ),
+      ).copyWith(side: _focusRing(Colors.transparent)),
     ),
+    iconButtonTheme: IconButtonThemeData(
+      style: ButtonStyle(side: _focusRing(Colors.transparent)),
+    ),
+    // Used by an icon button without Material 3.
+    focusColor: const Color(0x332962FF),
     inputDecorationTheme: InputDecorationTheme(
       isDense: true,
       filled: true,
@@ -99,6 +116,14 @@ class Look {
       focusedBorder: _border(blue),
     ),
   );
+
+  /// Anybody who uses the keyboard has to see where they are.
+  static WidgetStateProperty<BorderSide> _focusRing(Color otherwise) =>
+      WidgetStateProperty.resolveWith(
+        (states) => states.contains(WidgetState.focused)
+            ? const BorderSide(color: heading, width: 2.5)
+            : BorderSide(color: otherwise),
+      );
 
   static OutlineInputBorder _border(Color color) => OutlineInputBorder(
         borderRadius: BorderRadius.circular(10),
@@ -147,33 +172,43 @@ class OurScreen extends StatelessWidget {
   final Color background;
 
   @override
-  Widget build(BuildContext context) => Theme(
-        data: Look.theme,
-        child: WordsScope(
-          words: words,
-          child: Material(
-            color: background,
-            textStyle: Look.body.copyWith(
-              fontFamily: Look.font,
-              fontFamilyFallback: Look.fallback,
+  Widget build(BuildContext context) => MediaQuery(
+        // The rest of the app keeps its size. Our screens follow the size of text that the person
+        // has chosen for the computer.
+        data: MediaQuery.of(context).copyWith(
+          textScaler: TextScaler.linear(
+            View.of(context).platformDispatcher.textScaleFactor.clamp(1, 2),
+          ),
+        ),
+        child: Theme(
+          data: Look.theme,
+          child: WordsScope(
+            words: words,
+            child: Material(
+              // A see-through screen must not swallow presses meant for what is behind it.
+              type: background == Colors.transparent
+                  ? MaterialType.transparency
+                  : MaterialType.canvas,
+              color: background,
+              textStyle: Look.body.copyWith(
+                fontFamily: Look.font,
+                fontFamilyFallback: Look.fallback,
+              ),
+              child: child,
             ),
-            child: child,
           ),
         ),
       );
 }
 
 class Logo extends StatelessWidget {
-  const Logo({super.key, this.height = 38, this.under});
+  const Logo({super.key, this.height = 38});
 
   final double height;
 
-  /// "Support" or "Team"
-  final String? under;
-
   @override
   Widget build(BuildContext context) => Semantics(
-        label: 'DeskInvolve ${under ?? ''}',
+        label: 'DeskInvolve',
         excludeSemantics: true,
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -190,6 +225,7 @@ class Logo extends StatelessWidget {
               children: [
                 Text(
                   'Desk',
+                  textScaler: TextScaler.noScaling,
                   style: TextStyle(
                     fontSize: height * 0.44,
                     height: 1.08,
@@ -199,6 +235,7 @@ class Logo extends StatelessWidget {
                 ),
                 Text(
                   'Involve',
+                  textScaler: TextScaler.noScaling,
                   style: TextStyle(
                     fontSize: height * 0.44,
                     height: 1.08,
@@ -208,24 +245,6 @@ class Logo extends StatelessWidget {
                 ),
               ],
             ),
-            if (under != null) ...[
-              const SizedBox(width: 10),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: Look.tint,
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  under!,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: Look.blueHover,
-                  ),
-                ),
-              ),
-            ],
           ],
         ),
       );
@@ -248,31 +267,36 @@ class LanguageSwitch extends StatelessWidget {
       return Semantics(
         button: true,
         selected: on,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(7),
-          onTap: () => onChanged(value),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(
-              color: on ? Look.tint : Colors.transparent,
-              borderRadius: BorderRadius.circular(7),
+        child: TextButton(
+          style: ButtonStyle(
+            foregroundColor: WidgetStateProperty.all(
+              on ? Look.blueHover : Look.text,
             ),
-            child: Text(
-              label,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color: on ? Look.blueHover : Look.muted,
-              ),
+            backgroundColor: WidgetStateProperty.all(
+              on ? Colors.white : Colors.transparent,
             ),
+            padding: WidgetStateProperty.all(
+              const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            ),
+            minimumSize: WidgetStateProperty.all(const Size(0, 32)),
+            shape: WidgetStateProperty.all(const StadiumBorder()),
           ),
+          onPressed: () => onChanged(value),
+          child: Text(label),
         ),
       );
     }
 
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [side('English', false), side('हिन्दी', true)],
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: const ShapeDecoration(
+        color: Look.tint,
+        shape: StadiumBorder(),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [side('English', false), side('हिन्दी', true)],
+      ),
     );
   }
 }
@@ -288,6 +312,119 @@ class Dot extends StatelessWidget {
         height: 9,
         decoration: BoxDecoration(color: color, shape: BoxShape.circle),
       );
+}
+
+/// The white card that holds what a screen is about.
+class Sheet extends StatelessWidget {
+  const Sheet({
+    super.key,
+    required this.child,
+    this.padding = const EdgeInsets.all(20),
+  });
+
+  final Widget child;
+  final EdgeInsets padding;
+
+  static final decoration = BoxDecoration(
+    color: Colors.white,
+    borderRadius: BorderRadius.circular(18),
+    border: Border.all(color: Look.line),
+    boxShadow: const [
+      BoxShadow(
+        color: Color(0x242962FF),
+        blurRadius: 32,
+        spreadRadius: -12,
+        offset: Offset(0, 14),
+      ),
+    ],
+  );
+
+  @override
+  Widget build(BuildContext context) => Container(
+        width: double.infinity,
+        padding: padding,
+        decoration: decoration,
+        child: child,
+      );
+}
+
+/// Their desk and the person who helps, as in the logo: on the way in, or already pointing.
+class DeskPicture extends StatelessWidget {
+  const DeskPicture({super.key, required this.helping, this.width = 84});
+
+  final bool helping;
+  final double width;
+
+  @override
+  Widget build(BuildContext context) => ExcludeSemantics(
+        child: CustomPaint(
+          size: Size(width, width * 0.75),
+          painter: _DeskPainter(helping),
+        ),
+      );
+}
+
+class _DeskPainter extends CustomPainter {
+  const _DeskPainter(this.helping);
+
+  final bool helping;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.scale(size.width / 84);
+    final screen = RRect.fromRectAndRadius(
+      const Rect.fromLTWH(4, 5, 62, 42),
+      const Radius.circular(8),
+    );
+    canvas.drawRRect(
+      screen,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF1FD4F5), Look.blue, Look.purple],
+          stops: [0, 0.55, 1.3],
+        ).createShader(screen.outerRect),
+    );
+    final stand = Paint()
+      ..color = Look.blue
+      ..strokeWidth = 4
+      ..strokeCap = StrokeCap.round;
+    canvas.drawLine(const Offset(35, 47), const Offset(35, 55), stand);
+    canvas.drawLine(const Offset(23, 57), const Offset(47, 57), stand);
+    final white = Paint()..color = Colors.white;
+    final purple = Paint()..color = Look.purple;
+    if (helping) {
+      final pointer = Path()
+        ..moveTo(28, 14)
+        ..lineTo(28, 38)
+        ..lineTo(34, 32.5)
+        ..lineTo(38.5, 41)
+        ..lineTo(43, 38.6)
+        ..lineTo(38.8, 30.6)
+        ..lineTo(46, 29.5)
+        ..close();
+      canvas.drawPath(pointer, white);
+      canvas.drawCircle(const Offset(70, 48), 13, white);
+      canvas.drawCircle(const Offset(70, 48), 10, purple);
+    } else {
+      // The ID, waiting to be read out.
+      for (final x in [15.0, 30.0, 45.0]) {
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromLTWH(x, 23, 11, 6),
+            const Radius.circular(3),
+          ),
+          white,
+        );
+      }
+      canvas.drawCircle(const Offset(66, 47), 9, white);
+      canvas.drawCircle(const Offset(66, 47), 6.5, purple);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DeskPainter old) => old.helping != helping;
 }
 
 class Panel extends StatelessWidget {
@@ -367,6 +504,29 @@ Future<T?> showOurDialog<T>(
         ),
       ),
     ));
+
+/// The same, but closes without an answer as soon as [sessions] is a number that [over] picks.
+Future<T?> showOurDialogUntil<T>(
+  BuildContext context,
+  Words words,
+  WidgetBuilder builder, {
+  required RxInt sessions,
+  required bool Function(int count) over,
+}) async {
+  BuildContext? inside;
+  final watch = ever(sessions, (count) {
+    final open = inside;
+    if (over(count) && open != null && open.mounted) Navigator.of(open).pop();
+  });
+  try {
+    return await showOurDialog<T>(context, words, (context) {
+      inside = context;
+      return builder(context);
+    });
+  } finally {
+    watch.dispose();
+  }
+}
 
 /// A window that comes back later starts without an old dialog.
 void closeDialogs(BuildContext context) =>

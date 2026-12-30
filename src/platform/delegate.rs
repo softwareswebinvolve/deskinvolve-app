@@ -195,7 +195,8 @@ extern "C" fn handle_open_urls(_self: &Object, _cmd: Sel, _: id, urls: id) -> ()
             let theurl = CStr::from_ptr(urls.objectAtIndex(i).absoluteString().UTF8String())
                 .to_string_lossy()
                 .into_owned();
-            log::debug!("URL received: {}", theurl);
+            // Not the link itself: it is not checked yet, and may hold a password.
+            log::debug!("A link was opened");
             std::thread::spawn(move || crate::handle_url_scheme(theurl));
         }
     }

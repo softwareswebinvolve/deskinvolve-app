@@ -77,6 +77,7 @@ pub mod display_service;
 #[cfg(windows)]
 pub mod portable_service;
 mod service;
+mod session_end;
 mod video_qos;
 pub mod video_service;
 
@@ -500,6 +501,7 @@ impl Server {
     pub fn close_connections(&mut self) {
         let conn_inners: Vec<_> = self.connections.values_mut().collect();
         for c in conn_inners {
+            session_end::end(c.id(), session_end::TURNED_OFF);
             let mut misc = Misc::new();
             misc.set_stop_service(true);
             let mut msg = Message::new();
@@ -676,6 +678,7 @@ pub async fn start_server(is_server: bool, no_server: bool) {
     });
 
     if is_server {
+        new_role_lock();
         crate::other_servers::watch();
         #[cfg(windows)]
         if !crate::is_server() {
@@ -741,6 +744,7 @@ pub async fn start_server(is_server: bool, no_server: bool) {
         scrap::hwcodec::start_check_process();
         crate::RendezvousMediator::start_all().await;
     } else {
+        NO_SERVER.store(no_server, std::sync::atomic::Ordering::SeqCst);
         match crate::ipc::connect(1000, "").await {
             Ok(mut conn) => {
                 Config::set_is_copy(true);
@@ -788,9 +792,38 @@ pub async fn start_server(is_server: bool, no_server: bool) {
     }
 }
 
+/// This window was told not to become the server.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+static NO_SERVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Nothing answers where our own server should be. Blocks.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn bring_back() {
+    #[cfg(windows)]
+    if crate::platform::is_self_service_running() {
+        // It starts the server again by itself.
+        return;
+    }
+    if crate::common::is_server_running() {
+        #[cfg(not(windows))]
+        listen_again();
+    } else if !NO_SERVER.load(std::sync::atomic::Ordering::SeqCst) {
+        start_server(false, false);
+    }
+}
+
+/// This process is the server, and its socket was deleted. Another one can have started meanwhile.
+#[cfg(not(any(windows, target_os = "android", target_os = "ios")))]
+pub fn listen_again() {
+    new_role_lock();
+    crate::other_servers::watch();
+    allow_err!(crate::ipc::start(""));
+}
+
 #[cfg(windows)]
 async fn start_gui_ipc() -> ResultType<()> {
     let incoming = crate::ipc::new_listener("").await?;
+    new_role_lock();
     tokio::spawn(crate::ipc::start_with_listener("", incoming));
     Ok(())
 }
@@ -1048,9 +1081,7 @@ mod windows_gui_startup_tests {
             std::process::exit(CHILD_SUCCESS_EXIT_CODE);
         }
 
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",

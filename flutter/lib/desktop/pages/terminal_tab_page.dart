@@ -506,7 +506,7 @@ class _TerminalTabPageState extends State<TerminalTabPage> {
 
     rustDeskWinManager.setMethodHandler((call, fromWindowId) async {
       print(
-          "[Remote Terminal] call ${call.method} with args ${call.arguments} from window $fromWindowId");
+          "[Remote Terminal] call ${call.method} from window $fromWindowId");
       if (call.method == kWindowEventNewTerminal) {
         final args = jsonDecode(call.arguments);
         final id = args['id'];
@@ -535,7 +535,7 @@ class _TerminalTabPageState extends State<TerminalTabPage> {
         }
         final currentTab = tabController.state.value.selectedTabInfo;
         assert(call.arguments is String,
-            "Expected String arguments for kWindowEventActiveSession, got ${call.arguments.runtimeType}");
+            "Expected String arguments for kWindowEventActiveSession, got something else");
         // Use lastIndexOf to handle peerIds containing underscores
         final lastUnderscore = currentTab.key.lastIndexOf('_');
         if (lastUnderscore > 0 &&

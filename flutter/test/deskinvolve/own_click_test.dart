@@ -43,6 +43,20 @@ void main() {
     }
   });
 
+  test('only a clear answer blames a caller', () async {
+    for (final (before, caller) in [
+      (1000000, false),
+      (3, true),
+      (null, false)
+    ]) {
+      final connection = _Connection();
+      final result = connection.guard.madeByCaller(null);
+      await Future.delayed(const Duration(milliseconds: 10));
+      if (before != null) connection.answered(1, before);
+      expect(await result, caller, reason: '$before');
+    }
+  });
+
   test('a late answer is waited for', () async {
     final connection = _Connection();
     final result = connection.guard.madeHere(1);
@@ -160,5 +174,13 @@ void main() {
     final page = File('lib/desktop/pages/server_page.dart').readAsStringSync();
     expect(page, contains('bool allowRemoteCMModification() => false;'));
     expect(page, isNot(contains('kOptionAllowRemoteCmModification')));
+  });
+
+  test('switches and Accept also ask for the old app, and nothing accepts more',
+      () {
+    final page = File('lib/desktop/pages/server_page.dart').readAsStringSync();
+    expect(page, isNot(contains('Accept and Elevate')));
+    final icon = page.substring(page.indexOf('? () => enabled'));
+    expect(icon.substring(0, icon.indexOf(': null')), contains('accept: true'));
   });
 }

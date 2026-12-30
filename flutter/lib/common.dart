@@ -580,11 +580,7 @@ class MyTheme {
 
   static ThemeMode getThemeModePreference() {
     // Our screens are made for one look, so nothing changes with the system's theme.
-    if (bind.isIncomingOnly()) return ThemeMode.light;
-    if (bind.mainGetLocalOption(key: kCommConfKeyTheme).isEmpty) {
-      return ThemeMode.light;
-    }
-    return themeModeFromString(bind.mainGetLocalOption(key: kCommConfKeyTheme));
+    return ThemeMode.light;
   }
 
   static Future<void> changeDarkMode(ThemeMode mode) async {
@@ -2161,13 +2157,12 @@ var webInitialLink = "";
 /// initUniLinks should only be used on macos/windows.
 /// we use dbus for linux currently.
 Future<bool> initUniLinks() async {
-  if (isLinux || bind.isIncomingOnly()) {
+  if (isLinux) {
     return false;
   }
   // check cold boot
   try {
     final initialLink = await getInitialLink();
-    print("initialLink: $initialLink");
     if (initialLink == null || initialLink.isEmpty) {
       return false;
     }
@@ -2178,41 +2173,41 @@ Future<bool> initUniLinks() async {
       return handleUriLink(uriString: initialLink);
     }
   } catch (err) {
-    debugPrintStack(label: "$err");
+    // The error can repeat the link, which may hold anything.
+    debugPrint("Failed to read the first link: ${err.runtimeType}");
     return false;
   }
 }
 
-/// Listen for links while the Team app is running. The Support app has no links.
+/// Listen for links while the app is running.
 ///
 /// Returns a [StreamSubscription] which can listen the uni links.
 StreamSubscription? listenUniLinks() {
-  if (isLinux || isWeb || bind.isIncomingOnly()) {
+  if (isLinux || isWeb) {
     return null;
   }
 
   final sub = uriLinkStream.listen((Uri? uri) {
     if (uri != null) handleUriLink(uri: uri);
   }, onError: (err) {
-    print("uni links error: $err");
+    debugPrint("Failed to read a link: ${err.runtimeType}");
   });
   return sub;
 }
 
-/// A link (or `--connect <id>`) can only name a computer. The Team app then asks before it
-/// connects; the Support app ignores links. See `deskinvolve/links.dart` for what is accepted.
+/// A link (or `--connect <id>`) can only name a computer. The app then asks before it
+/// connects. See `deskinvolve/links.dart` for what is accepted.
 bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
-  if (!bind.isOutgoingOnly()) return false;
   final id = uri != null
       ? linkComputerId(uri.toString())
       : uriString != null
           ? linkComputerId(uriString)
           : argumentsComputerId(cmdArgs ?? const []);
   if (id == null) return false;
-  Future.delayed(Duration.zero, () async {
-    await windowOnTop(null);
-    askToConnect(id);
-  });
+  Future.delayed(
+    Duration.zero,
+    () => askToConnect(id, toFront: () => windowOnTop(null)),
+  );
   return true;
 }
 
@@ -3634,6 +3629,9 @@ setResizable(bool resizable) {
 }
 
 isOptionFixed(String key) => bind.mainIsOptionFixed(key: key);
+
+bool isRecordingHidden() =>
+    bind.mainGetLocalOption(key: kOptionHideRecordingButton) == 'Y';
 
 bool isViewCameraMenuHidden() =>
     bind.mainGetBuildinOption(key: kOptionHideViewCameraMenu) == 'Y';

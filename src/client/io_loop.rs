@@ -8,6 +8,7 @@ use crate::{
         QualityStatus, MILLI1, SEC30,
     },
     common::get_default_sound_input,
+    give_help::Giving,
     ui_session_interface::{InvokeUiSession, Session},
 };
 
@@ -101,6 +102,8 @@ pub struct Remote<T: InvokeUiSession> {
     sent_close_reason: bool,
     cursor_dedupe: CursorDedupe,
     trusted_device: crate::trusted_devices::client::Session,
+    /// For the video threads. `None` before the connection starts.
+    giving: Option<Giving>,
 }
 
 #[derive(Default)]
@@ -153,10 +156,18 @@ impl<T: InvokeUiSession> Remote<T> {
             sent_close_reason: false,
             cursor_dedupe: Default::default(),
             trusted_device: Default::default(),
+            giving: None,
         }
     }
 
-    pub async fn io_loop(&mut self, key: &str, token: &str, round: u32) {
+    pub async fn io_loop(
+        &mut self,
+        key: &str,
+        token: &str,
+        round: u32,
+        giving: &Giving,
+    ) {
+        self.giving = Some(giving.clone());
         #[cfg(target_os = "windows")]
         let _file_clip_context_holder = {
             // `is_port_forward()` will not reach here, but we still check it for clarity.
@@ -196,6 +207,7 @@ impl<T: InvokeUiSession> Remote<T> {
             token,
             conn_type,
             self.handler.clone(),
+            giving,
         )
         .await
         {
@@ -285,6 +297,11 @@ impl<T: InvokeUiSession> Remote<T> {
 
                 loop {
                     tokio::select! {
+                        _ = giving.lost() => {
+                            let why = crate::give_help::why_lost();
+                            self.handler.msgbox("error", "Connection Error", why, "");
+                            break;
+                        }
                         res = peer.next() => {
                             if let Some(res) = res {
                                 match res {
@@ -450,6 +467,12 @@ impl<T: InvokeUiSession> Remote<T> {
                 );
             }
         }
+    }
+
+    /// For a session that never began, or that hung and was cut off.
+    pub fn end(&self, error: &str, round: u32) {
+        self.handler.msgbox("error", "Connection Error", error, "");
+        self.handle_disconnected(round);
     }
 
     fn handle_disconnected(&self, round: u32) {
@@ -2735,6 +2758,9 @@ impl<T: InvokeUiSession> Remote<T> {
     }
 
     fn new_video_thread(&mut self, display: usize) {
+        let Some(giving) = self.giving.clone() else {
+            return;
+        };
         let video_queue = Arc::new(RwLock::new(ArrayQueue::new(client::VIDEO_QUEUE_SIZE)));
         let (video_sender, video_receiver) = std::sync::mpsc::channel::<MediaData>();
         let decode_fps = Arc::new(RwLock::new(None));
@@ -2750,6 +2776,7 @@ impl<T: InvokeUiSession> Remote<T> {
         };
         let handler = self.handler.ui_handler.clone();
         crate::client::start_video_thread(
+            giving,
             self.handler.clone(),
             display,
             video_receiver,

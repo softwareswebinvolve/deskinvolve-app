@@ -13,6 +13,7 @@ use core_foundation::{
     dictionary::CFDictionaryRef,
     string::CFStringRef,
 };
+use core_foundation::{base::TCFType, boolean::CFBoolean, string::CFString};
 use core_graphics::{
     display::{kCGNullWindowID, kCGWindowListOptionOnScreenOnly, CGWindowListCopyWindowInfo},
     window::{kCGWindowName, kCGWindowOwnerPID},
@@ -67,6 +68,7 @@ extern "C" {
     fn CGWarpMouseCursorPosition(newCursorPosition: CGPoint) -> CGError;
     fn CGAssociateMouseAndMouseCursorPosition(connected: BooleanT) -> CGError;
     fn MacStayResponsive(slot: i32, on: bool);
+    fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
 }
 
 /// Why macOS must not slow this process down.
@@ -74,6 +76,8 @@ extern "C" {
 pub enum Busy {
     Window = 0,
     Session = 1,
+    /// Connected to another computer.
+    GivingHelp = 2,
 }
 
 pub fn stay_responsive(why: Busy, on: bool) {
@@ -202,11 +206,6 @@ pub fn is_installed_daemon(prompt: bool) -> bool {
             return false;
         }
         return true;
-    }
-
-    if let Err(err) = crate::policy::require_support("install a service") {
-        log::error!("{err}");
-        return false;
     }
 
     let Some(install_script) = PRIVILEGES_SCRIPTS_DIR.get_file("install.scpt") else {
@@ -620,6 +619,22 @@ pub fn is_locked() -> bool {
     }
 }
 
+/// Whether the screen shows the person who runs this process. Not after "fast user switching" to
+/// somebody else or to the login window; a locked screen counts as before. `false` when macOS does
+/// not tell.
+pub fn is_session_in_front() -> bool {
+    let session = unsafe { CGSessionCopyCurrentDictionary() };
+    if session.is_null() {
+        return false;
+    }
+    let session: core_foundation::dictionary::CFDictionary<CFString, core_foundation::base::CFType> =
+        unsafe { TCFType::wrap_under_create_rule(session) };
+    session
+        .find(CFString::from_static_string("kCGSSessionOnConsoleKey"))
+        .and_then(|on| on.downcast::<CFBoolean>())
+        .map_or(false, |on| on.into())
+}
+
 pub fn is_logon_screen() -> bool {
     is_prelogin() || is_locked()
 }
@@ -648,10 +663,6 @@ pub fn lock_screen() {
 
 /// Starts the macOS system service IPC listener.
 pub fn start_os_service() {
-    if let Err(err) = crate::policy::require_support("run a service") {
-        log::error!("{err}");
-        return;
-    }
     log::info!("Username: {}", crate::username());
     if let Err(err) = crate::ipc::start("_service") {
         log::error!("Failed to start ipc_service: {}", err);
@@ -995,9 +1006,7 @@ mod deskinvolve_tests {
 
     #[test]
     fn service_files_carry_our_names_only() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         // Some upstream tests leave another name behind. They get it back below, because under
         // our own name they would use the settings and the sockets of the real app.
         let name = std::mem::replace(
@@ -1013,13 +1022,5 @@ mod deskinvolve_tests {
         }
         *hbb_common::config::APP_NAME.write().unwrap() = name;
         assert!(PRIVILEGES_SCRIPTS_DIR.get_file("update.scpt").is_none());
-    }
-
-    #[test]
-    fn team_app_installs_no_service() {
-        if hbb_common::brand::IS_TEAM {
-            assert!(!is_installed_daemon(true));
-            assert!(!install_service());
-        }
     }
 }

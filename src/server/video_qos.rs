@@ -886,6 +886,39 @@ impl RttCalculator {
 mod tests {
     use super::*;
 
+    /// "Smooth" is for slow internet. It was the heaviest but one.
+    #[test]
+    fn smooth_needs_less_than_balanced_and_sharp_more() {
+        let presets = include_str!("../../flutter/lib/deskinvolve/quality.dart");
+        // As `LoginConfigHandler::get_option_message` sends it.
+        let sent = |preset: &str| {
+            let start = presets.find(&format!("  {preset}({{")).unwrap();
+            let options = presets[start..].split("})").next().unwrap();
+            let option = |key: &str| {
+                let value = options.split(&format!("'{key}': '")).nth(1).unwrap();
+                value.split('\'').next().unwrap()
+            };
+            match option("image_quality") {
+                "best" => ImageQuality::Best.value(),
+                "balanced" => ImageQuality::Balanced.value(),
+                "custom" => option("custom_image_quality").parse::<i32>().unwrap() << 8,
+                other => panic!("{other}"),
+            }
+        };
+        let ratio = |preset: &str| {
+            let mut qos = VideoQoS::default();
+            qos.users.insert(1, UserData::default());
+            qos.user_image_quality(1, sent(preset));
+            let ratio = qos.latest_quality().ratio();
+            println!("{preset}: {ratio}");
+            ratio
+        };
+        let (smooth, balanced, sharp) = (ratio("smooth"), ratio("balanced"), ratio("sharp"));
+        assert!(smooth < balanced && balanced < sharp);
+        // Not lighter than upstream's own lowest one, so that text stays readable.
+        assert!(smooth >= BR_SPEED);
+    }
+
     fn stable_qos() -> VideoQoS {
         let mut qos = VideoQoS::default();
         qos.advance_ms(2000);

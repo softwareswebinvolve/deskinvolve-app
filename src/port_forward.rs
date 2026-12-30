@@ -1,6 +1,7 @@
 use std::sync::{Arc, RwLock};
 
 use crate::client::*;
+use crate::give_help::Giving;
 use crate::port_forward_mux::{Claim, Tunnel, CHANNEL_WINDOW};
 use hbb_common::{
     allow_err, bail,
@@ -80,6 +81,7 @@ pub async fn listen(
     lc: Arc<RwLock<LoginConfigHandler>>,
     remote_host: String,
     remote_port: i32,
+    giving: &Giving,
 ) -> ResultType<()> {
     let listener = tcp::new_listener(format!("127.0.0.1:{}", port), true).await?;
     let addr = listener.local_addr()?;
@@ -109,7 +111,7 @@ pub async fn listen(
                         continue;
                     }
                     Claim::Claimed => {
-                        if establish_tunnel(&tunnel, &id, &password, &mut ui_receiver, &interface, forward, addr, key, token, is_rdp, &remote_host, remote_port).await {
+                        if establish_tunnel(&tunnel, &id, &password, &mut ui_receiver, &interface, forward, addr, key, token, is_rdp, &remote_host, remote_port, giving).await {
                             break;
                         }
                         continue;
@@ -120,12 +122,13 @@ pub async fn listen(
                 let password = password.clone();
                 let mut forward = Framed::new(forward, BytesCodec::new());
                 let mut close_port_forward = false;
-                match connect_and_login(&id, &password, &mut ui_receiver, interface.clone(), &mut forward, key, token, is_rdp, &mut close_port_forward, &remote_host, remote_port).await {
+                match connect_and_login(&id, &password, &mut ui_receiver, interface.clone(), &mut forward, key, token, is_rdp, &mut close_port_forward, &remote_host, remote_port, giving).await {
                     Ok(Some((stream, kcp))) => {
                         let interface = interface.clone();
+                        let giving = giving.clone();
                         tokio::spawn(async move {
                             let _kcp = kcp;
-                            if let Err(err) = run_forward(forward, stream).await {
+                            if let Err(err) = run_forward(forward, stream, vec![], giving).await {
                                 interface.msgbox("error", "Error", &err.to_string(), "");
                             }
                             log::info!("connection from {:?} closed", addr);
@@ -169,6 +172,7 @@ async fn connect_and_login(
     close_port_forward: &mut bool,
     remote_host: &str,
     remote_port: i32,
+    giving: &Giving,
 ) -> ResultType<Option<(Stream, Option<crate::kcp_stream::KcpStream>)>> {
     let conn_type = if is_rdp {
         ConnType::RDP
@@ -176,7 +180,7 @@ async fn connect_and_login(
         ConnType::PORT_FORWARD
     };
     let ((mut stream, direct, pk, kcp, _stream_type), (feedback, rendezvous_server)) =
-        Client::start(id, key, token, conn_type, interface.clone()).await?;
+        Client::start(id, key, token, conn_type, interface.clone(), giving).await?;
     let mut trust = crate::trusted_devices::client::Session::new(
         &interface.get_lch().read().unwrap(), stream.is_secured(), pk.as_deref())?;
     interface.update_direct(Some(direct));
@@ -369,12 +373,13 @@ async fn establish_tunnel(
     is_rdp: bool,
     remote_host: &str,
     remote_port: i32,
+    giving: &Giving,
 ) -> bool {
     let mut forward = Framed::new(forward, BytesCodec::new());
     let mut close_port_forward = false;
-    match connect_and_login_mux(id, password, ui_receiver, interface.clone(), &mut forward, key, token, is_rdp, &mut close_port_forward, remote_host, remote_port).await {
+    match connect_and_login_mux(id, password, ui_receiver, interface.clone(), &mut forward, key, token, is_rdp, &mut close_port_forward, remote_host, remote_port, giving).await {
         Ok(Some(outcome)) if outcome.mux => {
-            let handle = tunnel.set_muxed(outcome.stream, outcome.kcp, interface.clone());
+            let handle = tunnel.set_muxed(outcome.stream, outcome.kcp, interface.clone(), giving.clone());
             if !outcome.local_eof {
                 let (socket, prebuf) = take_socket(forward, outcome.prebuf);
                 if let Err(e) = handle.open(remote_host, remote_port, socket, prebuf) {
@@ -387,7 +392,7 @@ async fn establish_tunnel(
             if outcome.local_eof {
                 log::debug!("legacy peer and local {:?} already gone", addr);
             } else {
-                run_legacy(outcome, forward, addr, interface.clone());
+                run_legacy(outcome, forward, addr, interface.clone(), giving.clone());
             }
         }
         _ if close_port_forward => {
@@ -421,6 +426,7 @@ async fn connect_and_login_mux(
     close_port_forward: &mut bool,
     remote_host: &str,
     remote_port: i32,
+    giving: &Giving,
 ) -> ResultType<Option<LoginOutcome>> {
     let conn_type = if is_rdp {
         ConnType::RDP
@@ -428,7 +434,7 @@ async fn connect_and_login_mux(
         ConnType::PORT_FORWARD
     };
     let ((mut stream, direct, pk, kcp, _stream_type), (feedback, rendezvous_server)) =
-        Client::start(id, key, token, conn_type, interface.clone()).await?;
+        Client::start(id, key, token, conn_type, interface.clone(), giving).await?;
     let mut trust = crate::trusted_devices::client::Session::new(
         &interface.get_lch().read().unwrap(), stream.is_secured(), pk.as_deref())?;
     interface.update_direct(Some(direct));
@@ -537,6 +543,7 @@ fn run_legacy(
     forward: Framed<TcpStream, BytesCodec>,
     addr: std::net::SocketAddr,
     interface: impl Interface,
+    giving: Giving,
 ) {
     let mut stream = outcome.stream;
     let prebuf = outcome.prebuf;
@@ -544,10 +551,7 @@ fn run_legacy(
     tokio::spawn(async move {
         let _kcp = kcp;
         stream.set_raw();
-        if !prebuf.is_empty() {
-            allow_err!(stream.send_bytes(prebuf.into()).await);
-        }
-        if let Err(err) = run_forward(forward, stream).await {
+        if let Err(err) = run_forward(forward, stream, prebuf, giving).await {
             interface.msgbox("error", "Error", &err.to_string(), "");
         }
         log::info!("connection from {:?} closed", addr);
@@ -603,10 +607,34 @@ pub async fn wait_for_tunnel_close_reasons() {
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 }
 
-async fn run_forward(forward: Framed<TcpStream, BytesCodec>, stream: Stream) -> ResultType<()> {
+async fn run_forward(
+    forward: Framed<TcpStream, BytesCodec>,
+    stream: Stream,
+    prebuf: Vec<u8>,
+    giving: Giving,
+) -> ResultType<()> {
+    giving
+        .cut_off(async {
+            tokio::select! {
+                result = forward_bytes(forward, stream, prebuf) => result,
+                _ = giving.lost() => Ok(()),
+            }
+        })
+        .await
+        .unwrap_or(Ok(()))
+}
+
+async fn forward_bytes(
+    forward: Framed<TcpStream, BytesCodec>,
+    stream: Stream,
+    prebuf: Vec<u8>,
+) -> ResultType<()> {
     log::info!("new port forwarding connection started");
     let mut forward = forward;
     let mut stream = stream;
+    if !prebuf.is_empty() {
+        allow_err!(stream.send_bytes(prebuf.into()).await);
+    }
     loop {
         tokio::select! {
             res = forward.next() => {
@@ -626,6 +654,36 @@ async fn run_forward(forward: Framed<TcpStream, BytesCodec>, stream: Stream) -> 
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod role_tests {
+    use super::*;
+    use hbb_common::tcp::FramedStream;
+    use std::time::{Duration, Instant};
+
+    /// Rule 9, with bytes that never leave because the other side does not read.
+    #[tokio::test]
+    async fn a_stuck_connection_ends_with_the_permission() {
+        crate::click_clock::alone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut pairs = vec![];
+        for _ in 0..2 {
+            let near = TcpStream::connect(addr).await.unwrap();
+            pairs.push((near, listener.accept().await.unwrap().0));
+        }
+        let ((app, _app_end), (peer, _peer_end)) = (pairs.remove(0), pairs.remove(0));
+        let mut stream = Stream::Tcp(FramedStream::from(peer, addr));
+        stream.set_raw();
+        let start = Instant::now();
+        let giving = crate::give_help::tests::held();
+        let forward = Framed::new(app, BytesCodec::new());
+        let run = run_forward(forward, stream, vec![0; 64 << 20], giving);
+        let limit = Duration::from_millis(3_500);
+        tokio::time::timeout(limit, run).await.expect("it hangs").unwrap();
+        assert!(start.elapsed() > Duration::from_millis(2_900), "it was stuck");
+    }
 }
 
 #[cfg(test)]
@@ -740,9 +798,6 @@ mod login_tests {
 
     #[test]
     fn mappings_logging_in_at_once_each_carry_their_own_target() {
-        if hbb_common::brand::IS_SUPPORT {
-            return; // the Support app opens no connections, see `policy::require_team`
-        }
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -764,9 +819,6 @@ mod login_tests {
 
     #[test]
     fn a_mapping_answers_the_prompt_with_its_own_challenge() {
-        if hbb_common::brand::IS_SUPPORT {
-            return; // the Support app opens no connections, see `policy::require_team`
-        }
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -788,9 +840,6 @@ mod login_tests {
 
     #[test]
     fn a_probing_login_asks_for_the_tunnel() {
-        if hbb_common::brand::IS_SUPPORT {
-            return; // the Support app opens no connections, see `policy::require_team`
-        }
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

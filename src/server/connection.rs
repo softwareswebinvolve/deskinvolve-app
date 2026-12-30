@@ -1,7 +1,11 @@
 use super::login_failure_check::{
     evaluate_os_credential_policy, record_os_credential_failure, FailureScope,
 };
-use super::{input_service::*, *};
+use super::{
+    input_service::*,
+    session_end::{self, EndSignal},
+    *,
+};
 #[cfg(feature = "unix-file-copy-paste")]
 use crate::clipboard::try_empty_clipboard_files;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -18,7 +22,9 @@ use crate::{
     client::{
         new_voice_call_response, start_audio_thread, MediaData, MediaSender,
     },
-    display_service, ipc, privacy_mode, video_service, VERSION,
+    display_service, ipc, privacy_mode,
+    role_lock::{No, RoleLock},
+    video_service, VERSION,
 };
 #[cfg(any(target_os = "android", target_os = "ios"))]
 use crate::{common::DEVICE_NAME, flutter::connection_manager::start_channel};
@@ -197,7 +203,7 @@ lazy_static::lazy_static! {
     /// locked, so a login that was under way at that moment is noticed.
     static ref ENDED_HERE: Mutex<u64> = Default::default();
     static ref ALIVE_CONNS: Arc::<Mutex<Vec<i32>>> = Default::default();
-    pub static ref AUTHED_CONNS: Arc::<Mutex<Vec<AuthedConn>>> = Default::default();
+    pub static ref AUTHED_CONNS: Arc::<Mutex<Conns>> = Default::default();
     pub static ref CONTROL_PERMISSIONS_ARRAY: Arc::<Mutex<Vec<(i32, ControlPermissions)>>> = Default::default();
     static ref WAKELOCK_SENDER: Arc::<Mutex<std::sync::mpsc::Sender<(usize, usize)>>> = Arc::new(Mutex::new(start_wakelock_thread()));
     static ref WAKELOCK_KEEP_AWAKE_OPTION: Arc::<Mutex<Option<bool>>> = Default::default();
@@ -244,14 +250,14 @@ async fn wait_for_peer_close(stream: &mut Stream, timeout: Duration) {
 lazy_static::lazy_static! {
     static ref WALLPAPER_REMOVER: Arc<Mutex<Option<WallPaperRemover>>> = Default::default();
 }
-/// Neither app ever sends or takes a password of the operating system. A caller could guess them
+/// The app never sends or takes a password of the operating system. A caller could guess them
 /// here before anyone accepts, and an administrator's opened a terminal with all rights.
 fn refused_os_password(lr: &LoginRequest) -> Option<&'static str> {
     let login = &lr.os_login;
     if login.username.is_empty() && login.password.is_empty() {
         None
     } else {
-        Some("DeskInvolve Support does not accept a user name and password of the computer.")
+        Some("DeskInvolve does not accept a user name and password of the computer.")
     }
 }
 
@@ -262,7 +268,43 @@ fn refused_os_password(lr: &LoginRequest) -> Option<&'static str> {
 fn refused_elevation(request: &ElevationRequest) -> Option<&'static str> {
     match request.union {
         Some(elevation_request::Union::Direct(_)) => None,
-        _ => Some("DeskInvolve Support does not accept an administrator name and password. Ask the person at the other computer."),
+        _ => Some("DeskInvolve does not accept an administrator name and password. Ask the person at the other computer."),
+    }
+}
+
+/// What decides whether the helper with SYSTEM rights of the portable Windows app may start
+/// (`portable_service`). It serves the session of one caller and ends with it.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy)]
+struct HelperAsk {
+    /// The caller has been let in.
+    accepted: bool,
+    /// Sees and controls the screen: not files, the camera, a terminal or a tunnel.
+    controls_screen: bool,
+    keyboard: bool,
+    gives_help: bool,
+    /// Then the service has these rights already.
+    installed: bool,
+    running: bool,
+    /// Whether this app runs as administrator. `None` when Windows does not say.
+    administrator: Option<bool>,
+}
+
+#[cfg(any(windows, test))]
+impl HelperAsk {
+    /// Why it does not start, or `None`. Otherwise Windows asks the person here, on a screen that
+    /// no caller can reach. An app that runs as administrator would get SYSTEM without that
+    /// question, so there a caller gets nothing.
+    fn refused(&self) -> Option<&'static str> {
+        if !self.accepted || !self.controls_screen || !self.keyboard || self.gives_help {
+            Some("No permission")
+        } else if self.installed || self.running {
+            Some("No need to elevate")
+        } else if self.administrator != Some(false) {
+            Some("DeskInvolve runs as administrator on the other computer, so it gives no further rights.")
+        } else {
+            None
+        }
     }
 }
 
@@ -342,6 +384,121 @@ pub fn shown_one_time_password() -> String {
         return String::new();
     }
     without_session(password::temporary_password).unwrap_or_default()
+}
+
+/// The sessions, and who may start one, behind one lock.
+pub struct Conns {
+    list: Vec<AuthedConn>,
+    role: RoleLock,
+}
+
+impl Default for Conns {
+    fn default() -> Self {
+        Self {
+            list: Default::default(),
+            role: new_role(),
+        }
+    }
+}
+
+#[cfg(not(test))]
+fn new_role() -> RoleLock {
+    RoleLock::new(Instant::now().into_std())
+}
+
+/// As if this server had run for a while.
+#[cfg(test)]
+fn new_role() -> RoleLock {
+    RoleLock::new(std::time::Instant::now() - Duration::from_secs(10))
+}
+
+impl std::ops::Deref for Conns {
+    type Target = Vec<AuthedConn>;
+    fn deref(&self) -> &Self::Target {
+        &self.list
+    }
+}
+
+impl std::ops::DerefMut for Conns {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.list
+    }
+}
+
+/// A window of this computer wants to connect to another one, or still does.
+pub fn give_help(number: u64) -> Result<(), No> {
+    // Another server beside this one can let callers in, and does not know what we say here.
+    if !crate::other_servers::settled() {
+        return Err(No::Starting);
+    }
+    if crate::other_servers::is_there() {
+        return Err(No::SecondApp);
+    }
+    let quiet = crate::role_lock::QUIET.as_millis() as i64;
+    let other = crate::other_servers::last();
+    if other.map_or(false, |last| crate::click_clock::now_ms() - last < quiet) {
+        return Err(No::Wait);
+    }
+    let mut conns = AUTHED_CONNS.lock().unwrap();
+    // Every session has asked for its role, so this is only for a mistake of ours.
+    if !conns.is_empty() {
+        return Err(No::GettingHelp);
+    }
+    let now = Instant::now().into_std();
+    let begins = !conns.role.is_giving(now);
+    conns.role.give(number, now)?;
+    drop(conns);
+    if begins {
+        // For a direct connection. It stops when this computer gives no help any more.
+        crate::test_nat_type();
+    }
+    Ok(())
+}
+
+pub fn gave_help(number: u64) {
+    AUTHED_CONNS.lock().unwrap().role.gave(number);
+}
+
+/// This process becomes the server, perhaps in the place of another one.
+pub fn new_role_lock() {
+    let mut conns = AUTHED_CONNS.lock().unwrap();
+    conns.role.restart(Instant::now().into_std());
+}
+
+#[cfg(test)]
+pub fn reset_role_lock() {
+    AUTHED_CONNS.lock().unwrap().role = new_role();
+}
+
+/// A question on the screen until this is dropped.
+#[cfg(test)]
+pub fn question_for_test(id: i32) -> impl Drop {
+    Getting::begin(id).unwrap()
+}
+
+/// Whether this computer is connected to another one, or about to be. Only the server knows.
+pub fn gives_help() -> bool {
+    let mut conns = AUTHED_CONNS.lock().unwrap();
+    conns.role.is_giving(Instant::now().into_std())
+}
+
+/// Connection `.0` has a question on the screen, a correct password or a session. As long as this
+/// lives, nobody connects from here to another computer.
+struct Getting(i32);
+
+impl Getting {
+    fn begin(id: i32) -> Result<Self, No> {
+        let mut conns = AUTHED_CONNS.lock().unwrap();
+        conns.role.get(id, Instant::now().into_std())?;
+        Ok(Self(id))
+    }
+}
+
+impl Drop for Getting {
+    fn drop(&mut self) {
+        let mut conns = AUTHED_CONNS.lock().unwrap();
+        conns.role.got(self.0, Instant::now().into_std());
+    }
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -506,8 +663,13 @@ pub struct Connection<'a> {
     came_back: bool,
     /// Let in by the permanent password, the only thing that works while "Get help" is closed.
     by_permanent_password: bool,
+    /// What `policy::help_takes_callers` said at the start of the latest login.
+    help_takes_callers: bool,
+    /// The person here ends it.
+    ended: EndSignal,
     /// The person here sees a question about this connection.
     question: bool,
+    getting: Option<Getting>,
     /// Since when the question that `policy::needs_accept` demands is open.
     asked: Option<Instant>,
     file_remove_log_control: FileRemoveLogControl,
@@ -586,6 +748,8 @@ const MILLI1: Duration = Duration::from_millis(1);
 const SEND_TIMEOUT_VIDEO: u64 = 12_000;
 const SEND_TIMEOUT_OTHER: u64 = SEND_TIMEOUT_VIDEO * 10;
 const SESSION_TIMEOUT: Duration = Duration::from_secs(30);
+/// Who reads nothing is not told why it ends.
+const CLOSE_REASON_TIMEOUT: u64 = 1_000;
 
 /// Whether the DRM backend can serve a Wayland login screen here.
 ///
@@ -626,6 +790,31 @@ fn ended_here(
     false
 }
 
+/// Waits until a tunnel without channels has to end, and says why. `authed` tells that the person
+/// here ended access (`end_sessions`, `end_help_sessions`).
+async fn tunnel_ended(
+    from_window: &mut mpsc::UnboundedReceiver<Data>,
+    authed: &mut mpsc::UnboundedReceiver<Data>,
+) -> String {
+    loop {
+        let data = tokio::select! {
+            Some(data) = from_window.recv() => data,
+            Some(data) = authed.recv() => data,
+            // Neither can say anything any more. The network ends it.
+            else => std::future::pending().await,
+        };
+        match data {
+            Data::Close => return "Close requested on this side".to_owned(),
+            // A tunnel must not outlive the window either. A port forward carries no reason: the
+            // peer sees the tunnel drop and decides for itself.
+            #[cfg(target_os = "linux")]
+            Data::CmWindowClosed => return "Connection manager window closed".to_owned(),
+            Data::CmErr(e) => return e,
+            _ => {}
+        }
+    }
+}
+
 /// The person here ends access: nobody comes back without a new question or password, not even
 /// with another session key, which the caller chooses. Called outside the connections' own loops,
 /// because a caller who reads nothing can hold those up. `window_of` is the connection whose window
@@ -641,11 +830,47 @@ pub fn person_ended_access(window_of: Option<i32>) {
     }
     // Who came back without being asked for could be the same caller.
     for conn in conns.iter().filter(|c| c.came_back) {
-        conn.sender.send(Data::CmErr(ACCESS_ENDED.into())).ok();
+        end_access(conn);
     }
 }
 
 const ACCESS_ENDED: &str = "access ended here";
+
+fn end_access(conn: &AuthedConn) {
+    session_end::end(conn.conn_id, session_end::ACCESS_ENDED);
+    conn.sender.send(Data::CmErr(ACCESS_ENDED.into())).ok();
+}
+
+async fn send_last(stream: &mut Stream, msg: &Message) -> ResultType<()> {
+    timeout(CLOSE_REASON_TIMEOUT, stream.send(msg)).await?
+}
+
+/// "End and go back": every session, also with the permanent password. That goes on working for a
+/// new one.
+pub fn end_sessions() {
+    let mut sessions = SESSIONS.lock().unwrap();
+    let mut ended_here = ENDED_HERE.lock().unwrap();
+    let conns = AUTHED_CONNS.lock().unwrap();
+    sessions.clear();
+    *ended_here += 1;
+    for conn in conns.iter() {
+        end_access(conn);
+    }
+}
+
+/// Permanent access was turned off: whoever came in with its password has to go, and who is still on
+/// the way in with it is refused.
+pub fn end_permanent_sessions() {
+    let mut sessions = SESSIONS.lock().unwrap();
+    let mut ended_here = ENDED_HERE.lock().unwrap();
+    let conns = AUTHED_CONNS.lock().unwrap();
+    sessions.clear();
+    *ended_here += 1;
+    for conn in conns.iter().filter(|c| c.by_permanent_password) {
+        session_end::end(conn.conn_id, session_end::TURNED_OFF);
+        conn.sender.send(Data::CmErr(ACCESS_ENDED.into())).ok();
+    }
+}
 
 /// While "Get help" is closed: whoever came in by a question or the one-time password has to go.
 /// The permanent password goes on working, and so do its sessions. Called every second, because it
@@ -661,7 +886,7 @@ pub fn end_help_sessions(just_closed: bool) {
     sessions.clear();
     *ended_here += 1;
     for conn in left {
-        conn.sender.send(Data::CmErr(ACCESS_ENDED.into())).ok();
+        end_access(conn);
     }
 }
 
@@ -818,7 +1043,10 @@ impl Connection<'_> {
             ended_before: 0,
             came_back: false,
             by_permanent_password: false,
+            help_takes_callers: false,
+            ended: EndSignal::new(id),
             question: false,
+            getting: None,
             asked: None,
             file_remove_log_control: FileRemoveLogControl::new(id),
             last_supported_encoding: None,
@@ -840,6 +1068,8 @@ impl Connection<'_> {
             conn_audit_primary_auth: ConnAuditPrimaryAuth::None,
             conn_audit_two_factor: ConnAuditTwoFactor::None,
         };
+        #[cfg(test)]
+        test::INNERS.lock().unwrap().insert(id, conn.inner.clone());
         let addr = hbb_common::try_into_v4(addr);
         if !conn.on_open(addr).await {
             conn.closed = true;
@@ -914,7 +1144,21 @@ impl Connection<'_> {
 
         let mut manual_disconnect = false;
         loop {
+            // Before anything else that waits, so that nothing of the caller is handled any more.
+            if let Some(end) = conn.ended.get() {
+                if end.seen {
+                    conn.chat_unanswered = false;
+                    conn.file_transferred = false;
+                }
+                manual_disconnect = end.tell;
+                if end.tell {
+                    conn.send_close_reason_no_retry("").await;
+                }
+                conn.on_close("ended here", end.lock).await;
+                break;
+            }
             tokio::select! {
+                _ = conn.ended.wait() => continue,
                 // biased; // video has higher priority // causing test_delay_timer failed while transferring big file
 
                 // Both end an unauthorized connection at once, not on the next timer tick:
@@ -929,6 +1173,9 @@ impl Connection<'_> {
                     break;
                 }
                 Some(data) = rx_from_cm.recv() => {
+                    if conn.ended.get().is_some() {
+                        continue;
+                    }
                     match data {
                         ipc::Data::Authorize => {
                             conn.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::Click);
@@ -939,6 +1186,12 @@ impl Connection<'_> {
                             conn.require_2fa.take();
                             if !conn.send_logon_response_and_keep_alive().await {
                                 break;
+                            }
+                            // The window shows who is connected, and Disconnect, only after this.
+                            // Before the break: a tunnel has a loop of its own.
+                            if conn.authorized {
+                                let (id, name) = (conn.lr.my_id.clone(), conn.lr.my_name.clone());
+                                conn.try_start_cm(id, name, true);
                             }
                             if conn.port_forward_socket.is_some() {
                                 break;
@@ -1107,7 +1360,7 @@ impl Connection<'_> {
                             }
                         }
                         ipc::Data::RawMessage(bytes) => {
-                            allow_err!(conn.stream.send_raw(bytes).await);
+                            allow_err!(conn.ended.or(conn.stream.send_raw(bytes)).await);
                         }
                         #[cfg(target_os = "windows")]
                         ipc::Data::ClipboardFile(clip) => {
@@ -1132,7 +1385,7 @@ impl Connection<'_> {
                                     );
                                 }
                                 _ => {
-                                    allow_err!(conn.stream.send(&clip_2_msg(clip)).await);
+                                    allow_err!(conn.ended.or(conn.stream.send(&clip_2_msg(clip))).await);
                                 }
                             }
                         }
@@ -1163,8 +1416,9 @@ impl Connection<'_> {
                         }
                         #[cfg(windows)]
                         ipc::Data::DataPortableService(ipc::DataPortableService::RequestStart) => {
-                            if let Err(e) = portable_client::start_portable_service() {
-                                log::error!("Failed to start portable service from cm: {:?}", e);
+                            let refused = conn.start_helper();
+                            if !refused.is_empty() {
+                                log::error!("The helper did not start: {refused}");
                             }
                         }
                         ipc::Data::VoiceCallResponse(_) | ipc::Data::CloseVoiceCall(_) => {
@@ -1211,6 +1465,9 @@ impl Connection<'_> {
                                 break;
                             },
                             Ok(bytes) => {
+                                if conn.ended.get().is_some() {
+                                    continue;
+                                }
                                 last_recv_time = Instant::now();
                                 conn.session_last_recv_time.as_mut().map(|t| *t.lock().unwrap() = Instant::now());
                                 if let Ok(msg_in) = Message::parse_from_bytes(&bytes) {
@@ -1235,7 +1492,14 @@ impl Connection<'_> {
                 _ = conn.file_timer.tick() => {
                     if !conn.read_jobs.is_empty() {
                         conn.send_to_cm(ipc::Data::FileTransferLog(("transfer".to_string(), fs::serialize_transfer_jobs(&conn.read_jobs))));
-                        match fs::handle_read_jobs(&mut conn.read_jobs, conn.stream).await {
+                        let sent = conn
+                            .ended
+                            .or(fs::handle_read_jobs(&mut conn.read_jobs, conn.stream))
+                            .await;
+                        if conn.ended.get().is_some() {
+                            continue;
+                        }
+                        match sent {
                             Ok(log) => {
                                 if !log.is_empty() {
                                     conn.send_to_cm(ipc::Data::FileTransferLog(("transfer".to_string(), log)));
@@ -1264,7 +1528,10 @@ impl Connection<'_> {
                             video_service::notify_video_frame_fetched(vf.display as usize, id, Some(instant.into()));
                         }
                     }
-                    if let Err(err) = conn.stream.send(&value as &Message).await {
+                    if let Err(err) = conn.ended.or(conn.stream.send(&value as &Message)).await {
+                        if conn.ended.get().is_some() {
+                            continue;
+                        }
                         conn.on_network_lost(&err.to_string(), false, &mut rx_from_cm, &mut rx).await;
                         break;
                     }
@@ -1314,7 +1581,10 @@ impl Connection<'_> {
                         Some(message::Union::MultiClipboards(_multi_clipboards)) => {
                             #[cfg(not(target_os = "ios"))]
                             if let Some(msg_out) = crate::clipboard::get_msg_if_not_support_multi_clip(&conn.lr.version, &conn.lr.my_platform, _multi_clipboards) {
-                                if let Err(err) = conn.stream.send(&msg_out).await {
+                                if let Err(err) = conn.ended.or(conn.stream.send(&msg_out)).await {
+                                    if conn.ended.get().is_some() {
+                                        continue;
+                                    }
                                     conn.on_network_lost(&err.to_string(), false, &mut rx_from_cm, &mut rx).await;
                                     break;
                                 }
@@ -1325,12 +1595,18 @@ impl Connection<'_> {
                     }
 
                     let msg: &Message = &msg;
-                    if let Err(err) = conn.stream.send(msg).await {
+                    if let Err(err) = conn.ended.or(conn.stream.send(msg)).await {
+                        if conn.ended.get().is_some() {
+                            continue;
+                        }
                         conn.on_network_lost(&err.to_string(), false, &mut rx_from_cm, &mut rx).await;
                         break;
                     }
                 },
                 Some(data) = rx_from_authed.recv() => {
+                    if conn.ended.get().is_some() {
+                        continue;
+                    }
                     match data {
                         ipc::Data::CmErr(reason) => {
                             manual_disconnect = true;
@@ -1378,7 +1654,8 @@ impl Connection<'_> {
                     raii::AuthedConnID::check_wake_lock_on_setting_changed();
                     let too_late =
                         conn.asked.map_or(false, |x| x.elapsed() > crate::policy::ACCEPT_LIMIT);
-                    let closed = conn.question
+                    // Also one that may not ask or try again for a while: it has the role as well.
+                    let closed = (conn.question || conn.getting.is_some())
                         && !conn.by_permanent_password
                         && !crate::policy::help_is_open();
                     if !conn.authorized && (too_late || closed) {
@@ -1445,7 +1722,10 @@ impl Connection<'_> {
             }
         }
         video_service::notify_video_frame_fetched_by_conn_id(id, None);
-        if let Err(err) = conn.try_port_forward_loop(&mut rx_from_cm).await {
+        if let Err(err) = conn
+            .try_port_forward_loop(&mut rx_from_cm, &mut rx_from_authed)
+            .await
+        {
             conn.on_close(&err.to_string(), false).await;
             raii::AuthedConnID::check_remove_session(conn.inner.id(), conn.session_key());
         }
@@ -1558,6 +1838,7 @@ impl Connection<'_> {
     async fn try_port_forward_loop(
         &mut self,
         rx_from_cm: &mut mpsc::UnboundedReceiver<Data>,
+        rx_from_authed: &mut mpsc::UnboundedReceiver<Data>,
     ) -> ResultType<()> {
         let mut last_recv_time = Instant::now();
         if let Some(mut forward) = self.port_forward_socket.take() {
@@ -1566,29 +1847,15 @@ impl Connection<'_> {
             let mut hbbs_rx = crate::hbbs_http::sync::signal_receiver();
             loop {
                 tokio::select! {
-                    Some(data) = rx_from_cm.recv() => {
-                        match data {
-                            ipc::Data::Close => {
-                                bail!("Close requested from connection manager");
-                            }
-                            // Same end as above: a tunnel must not outlive the window either.
-                            // Only the reason differs, and a port forward carries none - the
-                            // peer sees the tunnel drop and decides for itself.
-                            #[cfg(target_os = "linux")]
-                            ipc::Data::CmWindowClosed => {
-                                bail!("Connection manager window closed");
-                            }
-                            ipc::Data::CmErr(e) => {
-                                log::error!("Connection manager error: {e}");
-                                bail!("{e}");
-                            }
-                            _ => {}
-                        }
-                    }
+                    why = tunnel_ended(rx_from_cm, rx_from_authed) => bail!("{why}"),
                     res = forward.next() => {
                         if let Some(res) = res {
                             last_recv_time = Instant::now();
-                            self.stream.send_bytes(res?.into()).await?;
+                            // A caller who reads nothing must not hold up its end.
+                            tokio::select! {
+                                why = tunnel_ended(rx_from_cm, rx_from_authed) => bail!("{why}"),
+                                sent = self.stream.send_bytes(res?.into()) => sent?,
+                            }
                         } else {
                             bail!("Forward reset by the peer");
                         }
@@ -1596,7 +1863,10 @@ impl Connection<'_> {
                     res = self.stream.next() => {
                         if let Some(res) = res {
                             last_recv_time = Instant::now();
-                            timeout(SEND_TIMEOUT_OTHER, forward.send(res?)).await??;
+                            tokio::select! {
+                                why = tunnel_ended(rx_from_cm, rx_from_authed) => bail!("{why}"),
+                                sent = timeout(SEND_TIMEOUT_OTHER, forward.send(res?)) => sent??,
+                            }
                         } else {
                             bail!("Stream reset by the peer");
                         }
@@ -2717,7 +2987,7 @@ impl Connection<'_> {
 
     /// For the last message before the connection closes, so WebRTC and KCP get to deliver it.
     async fn send_before_close(&mut self, msg: Message) {
-        match self.stream.send(&msg).await {
+        match self.ended.or(self.stream.send(&msg)).await {
             Ok(()) => self.sent_final_message = true,
             Err(err) => log::debug!("Failed to send the last message before closing: {err}"),
         }
@@ -2881,7 +3151,11 @@ impl Connection<'_> {
     }
 
     fn validate_password(&mut self, allow_permanent_password: bool) -> bool {
-        if password::temporary_enabled() && crate::policy::help_is_open() {
+        // Not beside the old Support app either: looked for once at the start of each login.
+        if password::temporary_enabled()
+            && crate::policy::help_is_open()
+            && (self.help_takes_callers || cfg!(target_os = "android"))
+        {
             let password = password::temporary_password();
             if self.validate_password_plain(&password) {
                 self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::TemporaryPassword);
@@ -2931,6 +3205,29 @@ impl Connection<'_> {
         false
     }
 
+    /// Before a question is shown or a password lets anyone in. False when the caller was refused.
+    async fn get_help(&mut self) -> bool {
+        if self.getting.is_some() {
+            return true;
+        }
+        let start = Instant::now();
+        loop {
+            match Getting::begin(self.inner.id()) {
+                Ok(getting) => {
+                    self.getting = Some(getting);
+                    return true;
+                }
+                // Only for the first seconds of a server.
+                Err(No::Starting) if start.elapsed() < crate::role_lock::QUIET => sleep(0.2).await,
+                Err(_) => {
+                    self.send_login_error_before_close(crate::policy::NOT_NOW)
+                        .await;
+                    return false;
+                }
+            }
+        }
+    }
+
     /// The person here is not on "Get help", so nothing asks them: only the permanent password
     /// works. Returns whether this connection is kept.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -2956,7 +3253,7 @@ impl Connection<'_> {
                 .await;
             return true;
         }
-        if !self.begin_trusted_device().await {
+        if !self.get_help().await || !self.begin_trusted_device().await {
             return false;
         }
         self.try_start_cm_ipc();
@@ -3188,6 +3485,9 @@ impl Connection<'_> {
                     if err.to_string() != "expected" && !over.load(Ordering::SeqCst) && was_in() {
                         person_ended_access(Some(id));
                     }
+                    if err.to_string() != "expected" {
+                        session_end::end(id, session_end::WINDOW_LOST);
+                    }
                     // A session is never hidden: without its window it ends, on every platform
                     // and without exceptions. Sending fails only when it is already over.
                     tx_from_cm_clone.send(Data::CmErr(err.to_string())).ok();
@@ -3281,10 +3581,7 @@ impl Connection<'_> {
                         return false;
                     }
                     self.terminal = true;
-                    if let Some(o) = self.options_in_login.as_ref() {
-                        self.terminal_persistent =
-                            o.terminal_persistent.enum_value() == Ok(BoolOption::Yes);
-                    }
+                    // `terminal_persistent` stays off: a shell must not outlive its session.
                     self.terminal_service_id = terminal.service_id;
                 }
                 Some(login_request::Union::PortForward(mut pf)) => {
@@ -3332,8 +3629,15 @@ impl Connection<'_> {
             }
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            if !crate::policy::help_is_open() {
+            {
+                self.help_takes_callers = crate::policy::help_takes_callers().await;
+            }
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if !self.help_takes_callers {
                 return self.log_in_while_help_is_closed().await;
+            }
+            if !self.get_help().await {
+                return false;
             }
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -3342,7 +3646,7 @@ impl Connection<'_> {
             // https://github.com/rustdesk/rustdesk-server-pro/discussions/646
             // `is_logon` is used to check login with `OPTION_ALLOW_LOGON_SCREEN_PASSWORD` == "Y".
             // `is_logon_ui()` is a fallback for logon UI detection on Windows.
-            #[cfg(target_os = "windows")]
+            #[cfg(all(target_os = "windows", not(test)))]
             let is_logon = || {
                 crate::platform::is_prelogin() || crate::platform::is_locked() || {
                     match crate::platform::is_logon_ui() {
@@ -3354,8 +3658,10 @@ impl Connection<'_> {
                     }
                 }
             };
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(all(any(target_os = "linux", target_os = "macos"), not(test)))]
             let is_logon = || crate::platform::is_prelogin() || crate::platform::is_locked();
+            #[cfg(test)]
+            let is_logon = || test::LOCKED.load(Ordering::SeqCst);
             #[cfg(any(target_os = "android", target_os = "ios"))]
             let is_logon = || crate::platform::is_prelogin();
 
@@ -4812,21 +5118,32 @@ impl Connection<'_> {
         true
     }
 
+    /// The only way to start it. Returns why it did not, or nothing.
+    #[cfg(windows)]
+    fn start_helper(&self) -> String {
+        let ask = HelperAsk {
+            accepted: self.authorized,
+            controls_screen: self.is_remote(),
+            keyboard: self.keyboard,
+            gives_help: gives_help(),
+            installed: crate::platform::is_installed(),
+            running: portable_client::running(),
+            administrator: crate::platform::is_elevated(None).ok(),
+        };
+        if let Some(refused) = ask.refused() {
+            return refused.to_owned();
+        }
+        portable_client::start_portable_service()
+            .err()
+            .map_or_else(String::new, |err| err.to_string())
+    }
+
     #[cfg(windows)]
     async fn handle_elevation_request(&mut self, request: &ElevationRequest) {
-        let mut err;
-        if let Some(refused) = refused_elevation(request) {
-            err = refused.to_string();
-        } else if !self.keyboard {
-            err = "No permission".to_string();
-        } else {
-            err = "No need to elevate".to_string();
-            if !crate::platform::is_installed() && !portable_client::running() {
-                err = portable_client::start_portable_service()
-                    .err()
-                    .map_or("".to_string(), |e| e.to_string());
-            }
-        }
+        let err = match refused_elevation(request) {
+            Some(refused) => refused.to_owned(),
+            None => self.start_helper(),
+        };
 
         let mut misc = Misc::new();
         misc.set_elevation_response(err);
@@ -4921,7 +5238,7 @@ impl Connection<'_> {
             msg_out
         };
 
-        if t.on && hbb_common::brand::IS_SUPPORT {
+        if t.on {
             // A screen that the person here cannot see.
             log::warn!("Refused: virtual display");
             return;
@@ -5217,12 +5534,6 @@ impl Connection<'_> {
             }
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        if let Ok(q) = o.terminal_persistent.enum_value() {
-            if q != BoolOption::NotSet {
-                self.update_terminal_persistence(q == BoolOption::Yes).await;
-            }
-        }
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if let Ok(q) = o.show_my_cursor.enum_value() {
             if q != BoolOption::NotSet {
                 use crate::whiteboard;
@@ -5488,7 +5799,8 @@ impl Connection<'_> {
         from_window: &mut mpsc::UnboundedReceiver<Data>,
         messages: &mut mpsc::UnboundedReceiver<(Instant, Arc<Message>)>,
     ) {
-        self.may_come_back = !ended_here(from_window, messages);
+        self.may_come_back =
+            self.ended.get().is_none() && !ended_here(from_window, messages);
         if !self.may_come_back {
             // The person has seen the window, so nothing of it stays open.
             self.chat_unanswered = false;
@@ -5556,7 +5868,11 @@ impl Connection<'_> {
         msg_out.set_misc(misc);
         // First, because the caller can hold up the send.
         raii::AuthedConnID::check_remove_session(self.inner.id(), self.session_key());
-        match self.stream.send(&msg_out).await {
+        // It would arrive as the rest of the message that was cut off.
+        if self.ended.cut_off() {
+            return;
+        }
+        match send_last(self.stream, &msg_out).await {
             Ok(()) => self.sent_final_message = true,
             Err(err) => log::debug!("Failed to send CloseReason: {err}"),
         }
@@ -5870,7 +6186,7 @@ impl Connection<'_> {
 
     #[inline]
     async fn send(&mut self, msg: Message) {
-        allow_err!(self.stream.send(&msg).await);
+        allow_err!(self.ended.or(self.stream.send(&msg)).await);
     }
 
     pub fn alive_conns() -> Vec<i32> {
@@ -6456,11 +6772,8 @@ impl Connection<'_> {
                 // If one way file transfer is enabled, don't send clipboard file to client
             } else {
                 // Maybe we should end the connection, because copy&paste files causes everything to wait.
-                allow_err!(
-                    self.stream
-                        .send(&crate::clipboard_file::clip_2_msg(clip))
-                        .await
-                );
+                let msg = crate::clipboard_file::clip_2_msg(clip);
+                allow_err!(self.ended.or(self.stream.send(&msg)).await);
             }
         }
     }
@@ -6495,12 +6808,6 @@ impl Connection<'_> {
         };
         msg_out.set_message_box(res);
         self.send(msg_out).await;
-    }
-
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    async fn update_terminal_persistence(&mut self, persistent: bool) {
-        self.terminal_persistent = persistent;
-        terminal_service::set_persistent(&self.terminal_service_id, persistent).ok();
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -6668,12 +6975,15 @@ async fn start_ipc(
                             }
                             _ => {
                                 // The window sends these only when a person ends it.
-                                #[cfg(target_os = "linux")]
-                                let ended = matches!(data, Data::Close | Data::CmWindowClosed);
-                                #[cfg(not(target_os = "linux"))]
-                                let ended = matches!(data, Data::Close);
-                                if ended {
+                                let end = match data {
+                                    Data::Close => Some(session_end::DISCONNECT),
+                                    #[cfg(target_os = "linux")]
+                                    Data::CmWindowClosed => Some(session_end::WINDOW_CLOSED),
+                                    _ => None,
+                                };
+                                if let Some(end) = end {
                                     person_ended_access(Some(id));
+                                    session_end::end(id, end);
                                 }
                                 tx_from_cm.send(data)?;
                             }
@@ -7141,6 +7451,8 @@ mod raii {
                 if !by_permanent_password && !crate::policy::help_is_open() {
                     return None;
                 }
+                // It has the role since its question or password; without it, not even now.
+                conns.role.get(conn_id, Instant::now().into_std()).ok()?;
                 conns.push(AuthedConn {
                     conn_id,
                     conn_type,
@@ -7309,6 +7621,7 @@ mod raii {
             {
                 let mut conns = AUTHED_CONNS.lock().unwrap();
                 conns.retain(|c| c.conn_id != self.0);
+                conns.role.got(self.0, Instant::now().into_std());
                 if conns.is_empty() {
                     crate::policy::last_session_ended();
                     // Shown again from now on, so it must be one that nobody could have read.
@@ -7459,6 +7772,65 @@ mod test {
     #[allow(unused)]
     use super::*;
 
+    /// Instead of the real screen, which may be locked while the tests run.
+    pub static LOCKED: AtomicBool = AtomicBool::new(false);
+
+    lazy_static::lazy_static! {
+        /// What the services send pictures and sound to, by connection.
+        pub static ref INNERS: Mutex<HashMap<i32, ConnInner>> = Default::default();
+    }
+
+    #[test]
+    fn the_system_helper_starts_only_for_a_caller_who_controls_the_screen() {
+        let ask = HelperAsk {
+            accepted: true,
+            controls_screen: true,
+            keyboard: true,
+            gives_help: false,
+            installed: false,
+            running: false,
+            administrator: Some(false),
+        };
+        assert_eq!(ask.refused(), None);
+        for (why, no) in [
+            ("a question is open", HelperAsk { accepted: false, ..ask }),
+            ("files, camera", HelperAsk { controls_screen: false, ..ask }),
+            ("only looks", HelperAsk { keyboard: false, ..ask }),
+            ("gives help", HelperAsk { gives_help: true, ..ask }),
+            ("the service", HelperAsk { installed: true, ..ask }),
+            ("twice", HelperAsk { running: true, ..ask }),
+            ("no question of Windows", HelperAsk { administrator: Some(true), ..ask }),
+            ("not known", HelperAsk { administrator: None, ..ask }),
+        ] {
+            assert!(no.refused().is_some(), "{why}");
+        }
+    }
+
+    /// Never at the start of the app, whoever starts it and whatever its file is called.
+    #[test]
+    fn nothing_else_starts_the_system_helper() {
+        let start = concat!("start_portable", "_service(");
+        let own = include_str!("connection.rs");
+        assert_eq!(own.matches(start).count(), 1);
+        let client = include_str!("portable_service.rs");
+        assert_eq!(client.matches(start).count(), 1, "where it is written");
+        for source in [
+            include_str!("../core_main.rs"),
+            include_str!("../flutter_ffi.rs"),
+            include_str!("../ui_cm_interface.rs"),
+            include_str!("../ui_interface.rs"),
+            include_str!("../server.rs"),
+            include_str!("../platform/windows.rs"),
+            include_str!("../../libs/portable/src/main.rs"),
+            client,
+        ] {
+            assert!(source == client || !source.contains(start));
+            for old in ["quick_support", "pre-elevate-service"] {
+                assert!(!source.contains(old), "{old}");
+            }
+        }
+    }
+
     #[test]
     #[cfg(windows)]
     fn an_administrator_name_and_password_is_refused() {
@@ -7604,9 +7976,7 @@ mod test {
 
     #[test]
     fn the_one_time_password_is_hidden_during_a_session_and_new_after_it() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         let session = |id| {
             let (sender, _) = mpsc::unbounded_channel();
             raii::AuthedConnID::new(
@@ -7641,9 +8011,7 @@ mod test {
 
     #[test]
     fn nothing_can_switch_on_what_support_never_allows() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         use base::config::keys;
         // Everything enabled by the server between us, and "full access" in the settings.
         let all = Some(ControlPermissions {
@@ -7685,9 +8053,7 @@ mod test {
 
     #[test]
     fn test_unauthorized_admission_is_per_address() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         let a: IpAddr = "203.0.113.1".parse().unwrap();
         let b: IpAddr = "203.0.113.2".parse().unwrap();
         let held: Vec<_> = (0..MAX_UNAUTHORIZED_CONNS_PER_ADDR as i32)
@@ -7724,9 +8090,7 @@ mod test {
     // a timer tick, so the live count never exceeds the limit and a place opens only then.
     #[tokio::test]
     async fn test_unauthorized_limit_bounds_live_handshakes() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         crate::policy::tests::open_help();
         let server = crate::server::new_for_test();
         let mut controllers = Vec::new();
@@ -7789,9 +8153,7 @@ mod test {
     #[tokio::test]
     async fn test_unauthorized_frame_is_refused_on_its_header() {
         use hbb_common::tokio::io::AsyncWriteExt;
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         crate::policy::tests::open_help();
         let server = crate::server::new_for_test();
         let listener = hbb_common::tcp::new_listener("127.0.0.1:0", false)
@@ -7839,9 +8201,7 @@ mod test {
 
     #[test]
     fn only_a_lost_network_lets_a_caller_come_back_without_a_new_question() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         let key = |id: &str| SessionKey {
             peer_id: id.to_owned(),
             name: String::new(),
@@ -7877,9 +8237,7 @@ mod test {
 
     #[test]
     fn a_login_under_way_when_access_ends_is_not_let_in() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         let key = SessionKey {
             peer_id: "race-test".to_owned(),
             ..Default::default()
@@ -7915,10 +8273,17 @@ mod test {
         shown: Arc<AtomicBool>,
         gone: Arc<AtomicBool>,
         rows: Arc<Mutex<HashMap<i32, mpsc::UnboundedSender<Data>>>>,
+        /// Shown with Disconnect and no longer as a question.
+        connected: Arc<Mutex<HashSet<i32>>>,
+        /// Folders that callers made.
+        made: Arc<Mutex<Vec<String>>>,
     }
 
     impl Window {
         async fn open(&self) -> tokio::task::JoinHandle<()> {
+            // A test before this one may have given help a moment ago.
+            reset_role_lock();
+            crate::other_servers::tests::old_app_is(crate::other_servers::OldApp::Gone);
             let mut incoming = crate::ipc::new_listener("_cm").await.unwrap();
             let window = self.clone();
             tokio::spawn(async move {
@@ -7931,8 +8296,14 @@ mod test {
                         while !window.gone.load(Ordering::SeqCst) {
                             tokio::select! {
                                 data = stream.next() => match data {
-                                    Ok(Some(Data::Login { id, .. })) => {
+                                    Ok(Some(Data::Login { id, authorized, .. })) => {
                                         window.rows.lock().unwrap().insert(id, tx.clone());
+                                        if authorized {
+                                            window.connected.lock().unwrap().insert(id);
+                                        }
+                                    }
+                                    Ok(Some(Data::FS(ipc::FS::CreateDir { path, .. }))) => {
+                                        window.made.lock().unwrap().push(path);
                                     }
                                     Ok(_) => {}
                                     Err(_) => break,
@@ -7946,6 +8317,20 @@ mod test {
                     });
                 }
             })
+        }
+
+        /// A press on Accept, when the question is there. Then the window shows them as connected.
+        async fn accept(&self, id: i32) {
+            until("the question is there", || {
+                self.rows.lock().unwrap().contains_key(&id)
+            })
+            .await;
+            assert!(!self.connected.lock().unwrap().contains(&id));
+            self.rows.lock().unwrap()[&id].send(Data::Authorize).unwrap();
+            until("the window shows who is connected", || {
+                self.connected.lock().unwrap().contains(&id)
+            })
+            .await;
         }
 
         fn disconnect(&self, id: i32) {
@@ -7970,6 +8355,17 @@ mod test {
     /// Connects with a real loop on our side and logs in for files. The other side of the
     /// connection, and the error that it was told.
     async fn call(
+        server: &super::super::ServerPtr,
+        id: i32,
+        session: u64,
+        pw: &str,
+    ) -> (Stream, String) {
+        let files = |lr: &mut LoginRequest| lr.set_file_transfer(FileTransfer::new());
+        call_for(files, server, id, session, pw).await
+    }
+
+    async fn call_for(
+        what: impl Fn(&mut LoginRequest),
         server: &super::super::ServerPtr,
         id: i32,
         session: u64,
@@ -8004,11 +8400,12 @@ mod test {
                         password: proof.into(),
                         ..Default::default()
                     };
-                    lr.set_file_transfer(FileTransfer::new());
+                    what(&mut lr);
                     caller.send(&msg(|m| m.set_login_request(lr))).await.unwrap();
                 }
                 Some(message::Union::LoginResponse(res)) => {
                     let error = res.error().to_owned();
+                    println!("{id} was told: {error:?}");
                     return (caller, error);
                 }
                 _ => {}
@@ -8016,15 +8413,151 @@ mod test {
         }
     }
 
+    /// The bar with their name and Disconnect hangs on what the window is told after Accept.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn after_accept_the_window_shows_them_and_disconnect_ends_it() {
+        use crate::policy::{app_window, tests::open_help};
+        crate::click_clock::alone();
+        crate::trusted_devices::tests::initialize_config();
+        Config::set_option("2fa".into(), "".into());
+        assert!(Config::set_permanent_password(""));
+        let server = crate::server::new_for_test();
+        let window = Window::default();
+        window.shown.store(true, Ordering::SeqCst);
+        let listener = window.open().await;
+        open_help();
+        let caller = tokio::spawn(async move { call(&server, 9305, 5, "").await });
+        until("the question is there", || {
+            window.rows.lock().unwrap().contains_key(&9305)
+        })
+        .await;
+        assert!(!is_in(9305) && window.connected.lock().unwrap().is_empty());
+        window.accept(9305).await;
+        let (_caller, error) = caller.await.unwrap();
+        assert_eq!(error, "");
+        assert!(is_in(9305));
+        window.disconnect(9305);
+        until("they are gone", || !is_in(9305)).await;
+        app_window(false);
+        listener.abort();
+    }
+
+    /// A tunnel for one connection only runs in a loop of its own.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_tunnel_without_channels_ends_with_the_others() {
+        use crate::policy::{app_window, tests::open_help};
+        use hbb_common::tokio::io::AsyncWriteExt;
+        crate::click_clock::alone();
+        crate::trusted_devices::tests::initialize_config();
+        Config::set_option("2fa".into(), "".into());
+        assert!(Config::set_permanent_password(""));
+        let server = crate::server::new_for_test();
+        let window = Window::default();
+        window.shown.store(true, Ordering::SeqCst);
+        let listener = window.open().await;
+        // An ordinary session first: the window goes from the question to the bar as well.
+        open_help();
+        let caller = {
+            let server = server.clone();
+            tokio::spawn(async move { call(&server, 9310, 10, "").await })
+        };
+        window.accept(9310).await;
+        let (_caller, error) = caller.await.unwrap();
+        assert_eq!(error, "");
+        assert!(is_in(9310));
+        window.disconnect(9310);
+        until("they are gone", || !is_in(9310)).await;
+        // What the tunnel leads to. It stays open.
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = target.local_addr().unwrap().port() as i32;
+        let ends: [(i32, fn()); 2] = [(9311, end_sessions), (9312, || end_help_sessions(true))];
+        for (id, end) in ends {
+            open_help();
+            let caller = {
+                let server = server.clone();
+                tokio::spawn(async move {
+                    let tunnel = |lr: &mut LoginRequest| {
+                        lr.set_port_forward(PortForward {
+                            host: "127.0.0.1".to_owned(),
+                            port,
+                            multiplex: false,
+                            ..Default::default()
+                        })
+                    };
+                    call_for(tunnel, &server, id, id as u64, "").await
+                })
+            };
+            window.accept(id).await;
+            let (_caller, error) = caller.await.unwrap();
+            assert_eq!(error, "");
+            let (mut answers, _) = target.accept().await.unwrap();
+            // The caller reads nothing, so sending to them stands still.
+            tokio::spawn(async move {
+                let much = vec![7u8; 1 << 20];
+                while answers.write_all(&much).await.is_ok() {}
+            });
+            until("the tunnel runs", || is_in(id)).await;
+            // It has left the ordinary loop.
+            sleep(0.3).await;
+            assert!(is_in(id));
+            end();
+            let start = Instant::now();
+            until("the tunnel ends", || !is_in(id)).await;
+            assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+        }
+        app_window(false);
+        until("all are gone", || AUTHED_CONNS.lock().unwrap().is_empty()).await;
+        listener.abort();
+    }
+
+    /// "Get help" is still open, for the few seconds until its window looks again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn beside_the_old_app_only_the_permanent_password_works() {
+        use crate::other_servers::{tests::old_app_is, OldApp};
+        use crate::policy::{app_window, tests::open_help};
+        crate::click_clock::alone();
+        crate::trusted_devices::tests::initialize_config();
+        Config::set_option("2fa".into(), "".into());
+        let permanent = hbb_common::brand::generate_permanent_password();
+        assert!(Config::set_permanent_password(&permanent));
+        let server = crate::server::new_for_test();
+        let window = Window::default();
+        window.shown.store(true, Ordering::SeqCst);
+        let listener = window.open().await;
+        open_help();
+        let one_time = password::temporary_password();
+        // What an earlier login was told no longer counts.
+        let later = || sleep(1.05);
+        old_app_is(OldApp::Runs);
+        later().await;
+        let (_guest, error) = call(&server, 9321, 21, &one_time).await;
+        assert_eq!(error, crate::client::LOGIN_MSG_PASSWORD_WRONG);
+        let (_asks, error) = call(&server, 9322, 22, "").await;
+        assert_eq!(error, crate::client::LOGIN_MSG_PASSWORD_EMPTY);
+        assert!(!window.rows.lock().unwrap().contains_key(&9322), "no question");
+        assert!(!is_in(9321) && !is_in(9322));
+        let (_owner, error) = call(&server, 9323, 23, &permanent).await;
+        assert_eq!(error, "");
+        assert!(is_in(9323));
+        old_app_is(OldApp::Gone);
+        end_sessions();
+        until("all are gone", || AUTHED_CONNS.lock().unwrap().is_empty()).await;
+        later().await;
+        open_help();
+        let one_time = password::temporary_password();
+        let (_guest, error) = call(&server, 9324, 24, &one_time).await;
+        assert_eq!(error, "", "and as before without it");
+        end_sessions();
+        until("all are gone", || AUTHED_CONNS.lock().unwrap().is_empty()).await;
+        app_window(false);
+        listener.abort();
+        assert!(Config::set_permanent_password(""));
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn rules_2_and_3_with_get_help_closed_only_the_permanent_password_works() {
         use crate::policy::{app_window, tests::open_help};
-        if !hbb_common::brand::IS_SUPPORT {
-            return;
-        }
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         crate::trusted_devices::tests::initialize_config();
         Config::set_option("2fa".into(), "".into());
         assert!(Config::set_permanent_password(""));
@@ -8072,6 +8605,27 @@ mod test {
         assert!(closed.elapsed() < Duration::from_secs(2), "{:?}", closed.elapsed());
         assert!(crate::policy::reachable() && is_in(9103), "permanent access goes on");
 
+        // Somebody who may not try again for a while leaves as well: no question was shown.
+        open_help();
+        let failures = || LOGIN_FAILURES[0].lock().unwrap();
+        let minute = (get_time() / 60_000) as i32;
+        failures().insert("127.0.0.1".into(), (minute, 40, 40));
+        let (mut blocked, error) = call(&server, 9120, 9, "wrong").await;
+        assert!(error.contains("wrong attempts"), "{error}");
+        assert!(!asked(9120));
+        app_window(false);
+        let closed = Instant::now();
+        let told = loop {
+            let frame = blocked.next_timeout(2_000).await.unwrap().unwrap();
+            let msg = Message::parse_from_bytes(&frame).unwrap();
+            if let Some(message::Union::LoginResponse(res)) = msg.union {
+                break res.error().to_owned();
+            }
+            assert!(closed.elapsed() < Duration::from_secs(2));
+        };
+        assert_eq!(told, crate::policy::NOBODY_ACCEPTED);
+        failures().remove("127.0.0.1");
+
         // Rule 3: no one-time password, no question, no return of an earlier session.
         let current = password::temporary_password();
         assert_eq!(shown_one_time_password(), "");
@@ -8084,6 +8638,20 @@ mod test {
         let (again, error) = call(&server, 9108, 7, &permanent).await;
         assert_eq!(error, "");
         assert!(is_in(9108));
+
+        // Camera, terminal and tunnel need an answer, so they are refused with every password.
+        let wants: [fn(&mut LoginRequest); 3] = [
+            |lr| lr.set_view_camera(ViewCamera::new()),
+            |lr| lr.set_terminal(Terminal::new()),
+            |lr| lr.set_port_forward(PortForward::new()),
+        ];
+        for (id, want) in (9110..).zip(wants) {
+            for pw in ["", &current, &permanent] {
+                let (_, told) = call_for(want, &server, id, 8, pw).await;
+                assert_eq!(told, crate::policy::NOBODY_ACCEPTED, "{id}");
+                assert!(!asked(id) && !is_in(id), "{id}");
+            }
+        }
 
         // Rule 4: whoever is in cannot open it.
         app_window(true);
@@ -8108,6 +8676,11 @@ mod test {
         app_window(false);
         assert!(let_in(false).is_none());
         assert!(let_in(true).is_some());
+        // "End and go back" ends those with the permanent password too, which itself stays.
+        assert!(is_in(9103));
+        end_sessions();
+        until("every session ends", || !is_in(9103)).await;
+        assert!(crate::policy::reachable());
         // The end of a session counts as a click, so it must not fall into the next test.
         drop((owner, again));
         until("all are gone", || AUTHED_CONNS.lock().unwrap().is_empty()).await;
@@ -8116,15 +8689,138 @@ mod test {
         assert!(Config::set_permanent_password(""));
     }
 
+    fn let_in(id: i32) -> Option<raii::AuthedConnID> {
+        raii::AuthedConnID::new(
+            id,
+            AuthConnType::FileTransfer,
+            SessionKey::default(),
+            mpsc::unbounded_channel().0,
+            LoginRequest::new(),
+            raii::AuthedConnID::ended_here(),
+            false,
+            true,
+        )
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rules_5_6_and_9_this_computer_never_gets_and_gives_help_at_once() {
+        use crate::policy::{app_window, tests::open_help, NOT_NOW};
+        crate::click_clock::alone();
+        crate::trusted_devices::tests::initialize_config();
+        Config::set_option("2fa".into(), "".into());
+        let permanent = hbb_common::brand::generate_permanent_password();
+        assert!(Config::set_permanent_password(&permanent));
+        let server = crate::server::new_for_test();
+        let window = Window::default();
+        window.shown.store(true, Ordering::SeqCst);
+        let listener = window.open().await;
+        let asked = |id| window.rows.lock().unwrap().contains_key(&id);
+        reset_role_lock();
+
+        // Rule 6: no question, no password and no login under way.
+        for (id, open, pw) in [
+            (9201, true, ""),
+            (9202, true, permanent.as_str()),
+            (9203, false, permanent.as_str()),
+        ] {
+            if open {
+                open_help();
+            } else {
+                app_window(false);
+            }
+            assert_eq!(give_help(1), Ok(()));
+            assert_eq!(call(&server, id, 1, pw).await.1, NOT_NOW, "{id}");
+            assert!(!asked(id) && !is_in(id), "{id}");
+        }
+        assert_eq!(give_help(1), Ok(()));
+        assert!(let_in(9204).is_none());
+
+        // Rule 5: somebody who only knocks changes nothing.
+        gave_help(1);
+        let wrong = call(&server, 9205, 2, "wrong").await;
+        assert_eq!(wrong.1, crate::client::LOGIN_MSG_PASSWORD_WRONG);
+        assert_eq!(give_help(2), Ok(()));
+        gave_help(2);
+
+        // A question, and a session that begins meanwhile.
+        open_help();
+        let question = {
+            let server = server.clone();
+            tokio::spawn(async move { call(&server, 9206, 3, "").await.1 })
+        };
+        until("the question is there", || asked(9206)).await;
+        assert!(AUTHED_CONNS.lock().unwrap().is_empty());
+        assert_eq!(give_help(3), Err(No::GettingHelp));
+        let (owner, error) = call(&server, 9207, 4, &permanent).await;
+        assert_eq!(error, "");
+        window.disconnect(9206);
+        question.await.unwrap();
+        assert_eq!(give_help(3), Err(No::GettingHelp), "the session is left");
+        drop(owner);
+        until("all are gone", || AUTHED_CONNS.lock().unwrap().is_empty()).await;
+        let end = Instant::now();
+        until("the role is free", || give_help(3) == Err(No::Wait)).await;
+        while give_help(3).is_err() {
+            assert!(end.elapsed() < Duration::from_secs(7));
+            sleep(0.05).await;
+        }
+        assert!(end.elapsed() > Duration::from_millis(4_500), "{:?}", end.elapsed());
+
+        // Rule 9: a new server says no to both, and a caller only waits a little longer.
+        new_role_lock();
+        let start = Instant::now();
+        assert_eq!(give_help(3), Err(No::Starting));
+        assert!(let_in(9208).is_none());
+        sleep(2.0).await;
+        open_help();
+        let (owner, error) = call(&server, 9209, 5, &permanent).await;
+        assert_eq!(error, "");
+        assert!(start.elapsed() >= Duration::from_secs(5), "{:?}", start.elapsed());
+        drop(owner);
+        until("all are gone", || AUTHED_CONNS.lock().unwrap().is_empty()).await;
+        listener.abort();
+        app_window(false);
+        assert!(Config::set_permanent_password(""));
+        reset_role_lock();
+    }
+
+    #[test]
+    fn rule_7_both_at_the_same_moment_never_both() {
+        crate::click_clock::alone();
+        let start = Arc::new(std::sync::Barrier::new(2));
+        for round in 0..1_000u64 {
+            reset_role_lock();
+            let other = {
+                let start = start.clone();
+                std::thread::spawn(move || {
+                    start.wait();
+                    give_help(round).is_ok()
+                })
+            };
+            start.wait();
+            // Half of them come as far as the last step without having asked before.
+            let (question, session);
+            let get = if round % 2 == 0 {
+                question = Getting::begin(9301);
+                question.is_ok()
+            } else {
+                session = let_in(9301);
+                session.is_some()
+            };
+            assert!(other.join().unwrap() != get, "round {round}");
+        }
+        reset_role_lock();
+    }
+
     /// Real connections, one after another: what lets a caller back in, and what does not.
     #[tokio::test(flavor = "multi_thread")]
     async fn after_the_person_ended_access_nobody_comes_back() {
-        if !hbb_common::brand::IS_SUPPORT {
-            return;
-        }
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
+        let file = std::env::temp_dir().join(format!("stuck-{}", std::process::id()));
+        // Random, because zeros are compressed to almost nothing. Before anybody calls: it takes a
+        // debug build on a busy computer longer than the 30 s after which a silent caller is dropped.
+        let bytes: Vec<u8> = (0..32 << 20).map(|_| hbb_common::rand::random()).collect();
+        std::fs::write(&file, bytes).unwrap();
         // The name decides where the window listens, so it must not change on the way.
         crate::trusted_devices::tests::initialize_config();
         // An earlier run may have left it in the settings.
@@ -8179,10 +8875,6 @@ mod test {
         raii::AuthedConnID::update_or_insert_session(key(2), Some(pw.clone()), None, now);
         let (mut second, error) = call(&server, 9006, 1, &pw).await;
         assert_eq!(error, "", "it came back beside the first");
-        let file = std::env::temp_dir().join(format!("stuck-{}", std::process::id()));
-        // Random, because zeros are compressed to almost nothing.
-        let bytes: Vec<u8> = (0..32 << 20).map(|_| hbb_common::rand::random()).collect();
-        std::fs::write(&file, bytes).unwrap();
         let mut action = FileAction::new();
         action.set_send(FileTransferSendRequest {
             id: 1,
@@ -8192,8 +8884,7 @@ mod test {
         stuck.send(&msg(|m| m.set_file_action(action))).await.unwrap();
         sleep(1.5).await;
         window.disconnect(9005);
-        until("the second one ends too", || !is_in(9006)).await;
-        assert!(is_in(9005), "it hangs in the send");
+        until("both end", || !is_in(9005) && !is_in(9006)).await;
         assert_eq!(call(&server, 9007, 1, &pw).await.1, wrong, "the same key");
         assert_eq!(call(&server, 9008, 2, &pw).await.1, wrong, "a second key");
         let mut told = String::new();
@@ -8205,7 +8896,6 @@ mod test {
         }
         assert_eq!(told, "Closed manually by the peer");
         drop(stuck);
-        until("the first one ends", || !is_in(9005)).await;
         std::fs::remove_file(&file).ok();
 
         // Access ends while a caller is coming back and the window is not on the screen yet.
@@ -8239,6 +8929,393 @@ mod test {
         assert_eq!(call(&server, 9013, 1, &pw).await.1, wrong, "after a lost window");
         assert_eq!(call(&server, 9014, 2, &pw).await.1, wrong, "nor with a second key");
         screen.abort();
+        listener.abort();
+    }
+
+    fn send_file(path: &std::path::Path) -> Message {
+        let mut action = FileAction::new();
+        action.set_send(FileTransferSendRequest {
+            id: 1,
+            path: path.to_string_lossy().into_owned(),
+            ..Default::default()
+        });
+        msg(|m| m.set_file_action(action))
+    }
+
+    /// `mb` megabytes that cannot be compressed: only within a block would a repetition be seen.
+    fn bytes(mb: usize) -> Vec<u8> {
+        let one: Vec<u8> = (0..1 << 20).map(|_| hbb_common::rand::random()).collect();
+        one.repeat(mb)
+    }
+
+    /// The loop hangs in a send of a file or of a picture, as in a session with the screen.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn disconnect_ends_a_session_whose_caller_reads_nothing() {
+        crate::click_clock::alone();
+        let bytes = bytes(32);
+        let file = std::env::temp_dir().join(format!("unread-{}", std::process::id()));
+        std::fs::write(&file, &bytes).unwrap();
+        crate::trusted_devices::tests::initialize_config();
+        Config::set_option("2fa".into(), "".into());
+        let server = crate::server::new_for_test();
+        let window = Window::default();
+        window.shown.store(true, Ordering::SeqCst);
+        let listener = window.open().await;
+        for (id, picture, reads_again) in [
+            (9331, false, true),
+            (9332, true, true),
+            (9333, false, false),
+            (9334, true, false),
+        ] {
+            until("nobody is in", || AUTHED_CONNS.lock().unwrap().is_empty()).await;
+            crate::policy::tests::open_help();
+            let pw = password::temporary_password();
+            let (mut caller, error) = call(&server, id, id as u64, &pw).await;
+            assert_eq!(error, "");
+            if picture {
+                let mut frames = EncodedVideoFrames::new();
+                frames.frames.push(EncodedVideoFrame {
+                    data: bytes.clone().into(),
+                    ..Default::default()
+                });
+                let mut picture = VideoFrame::new();
+                picture.set_vp9s(frames);
+                let mut inner = INNERS.lock().unwrap()[&id].clone();
+                inner.send(Arc::new(msg(|m| m.set_video_frame(picture))));
+            } else {
+                caller.send(&send_file(&file)).await.unwrap();
+            }
+            sleep(1.).await;
+            for i in 0..50 {
+                let mut action = FileAction::new();
+                action.set_create(FileDirCreate {
+                    id: i,
+                    path: format!("late-{i}"),
+                    ..Default::default()
+                });
+                caller.send(&msg(|m| m.set_file_action(action))).await.unwrap();
+            }
+            sleep(0.3).await;
+            assert!(window.made.lock().unwrap().is_empty(), "it hangs in the send");
+            let pressed = Instant::now();
+            window.disconnect(id);
+            // Some read again, from right after the press. The others never do.
+            let caller = tokio::spawn(async move {
+                sleep(0.05).await;
+                while reads_again && matches!(caller.next_timeout(3_000).await, Some(Ok(_))) {}
+                caller
+            });
+            until("it ends", || !is_in(id)).await;
+            // A second for the message under way and one for the reason.
+            let took = pressed.elapsed();
+            println!("{id}: {took:?}");
+            assert!(took < Duration::from_millis(2_500), "{id}: {took:?}");
+            drop(caller.await.unwrap());
+            assert_eq!(*window.made.lock().unwrap(), Vec::<String>::new());
+            INNERS.lock().unwrap().remove(&id);
+        }
+        // The same for "End and go back".
+        until("nobody is in", || AUTHED_CONNS.lock().unwrap().is_empty()).await;
+        crate::policy::tests::open_help();
+        let pw = password::temporary_password();
+        let (mut caller, error) = call(&server, 9335, 35, &pw).await;
+        assert_eq!(error, "");
+        caller.send(&send_file(&file)).await.unwrap();
+        sleep(1.).await;
+        let pressed = Instant::now();
+        end_sessions();
+        until("it ends", || !is_in(9335)).await;
+        assert!(pressed.elapsed() < Duration::from_secs(2), "{:?}", pressed.elapsed());
+        drop(caller);
+        std::fs::remove_file(&file).ok();
+        crate::policy::app_window(false);
+        listener.abort();
+    }
+
+    /// What the caller is told at the end. `pause` is between two messages.
+    async fn told(caller: &mut Stream, pause: f32) -> String {
+        let mut told = String::new();
+        while let Some(Ok(frame)) = caller.next_timeout(1_500).await {
+            let message = Message::parse_from_bytes(&frame).unwrap();
+            if !message.misc().close_reason().is_empty() {
+                told = message.misc().close_reason().to_owned();
+            }
+            sleep(pause).await;
+        }
+        told
+    }
+
+    const ON_PURPOSE: &str = "Closed manually by the peer";
+
+    /// Sessions for files and for the screen, and whoever was let in otherwise stays. The screen
+    /// session is only an entry in the list: a real one would touch the screen of this computer.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn turning_off_permanent_access_ends_its_sessions() {
+        use crate::ipc::store_permanent_password;
+        use crate::policy::{app_window, tests::open_help};
+        crate::click_clock::alone();
+        crate::trusted_devices::tests::initialize_config();
+        Config::set_option("2fa".into(), "".into());
+        let server = crate::server::new_for_test();
+        let window = Window::default();
+        window.shown.store(true, Ordering::SeqCst);
+        let listener = window.open().await;
+        for (id, help) in [(9350, true), (9360, false)] {
+            if help {
+                open_help();
+            } else {
+                app_window(false);
+            }
+            let permanent = hbb_common::brand::generate_permanent_password();
+            assert!(Config::set_permanent_password(&permanent));
+            let (mut owner, error) = call(&server, id, id as u64, &permanent).await;
+            assert_eq!(error, "");
+            let screen = EndSignal::new(id + 1);
+            let (sender, mut hears) = mpsc::unbounded_channel();
+            let screen_session = raii::AuthedConnID::new(
+                id + 1,
+                AuthConnType::Remote,
+                SessionKey::default(),
+                sender,
+                LoginRequest::new(),
+                raii::AuthedConnID::ended_here(),
+                false,
+                true,
+            )
+            .unwrap();
+            let mut guests = Vec::new();
+            if help {
+                let pw = password::temporary_password();
+                let (guest, error) = call(&server, id + 2, 52, &pw).await;
+                assert_eq!(error, "");
+                guests.push(guest);
+                let asks = {
+                    let server = server.clone();
+                    tokio::spawn(async move { call(&server, id + 3, 53, "").await })
+                };
+                window.accept(id + 3).await;
+                let (guest, error) = asks.await.unwrap();
+                assert_eq!(error, "");
+                guests.push(guest);
+            }
+
+            assert!(store_permanent_password("".to_owned()).await);
+            assert_eq!(screen.get(), Some(session_end::TURNED_OFF));
+            assert!(matches!(hears.try_recv(), Ok(Data::CmErr(_))));
+            until("it ends", || !is_in(id)).await;
+            assert_eq!(told(&mut owner, 0.).await, ON_PURPOSE);
+            if help {
+                assert!(is_in(id + 2) && is_in(id + 3), "Get help is still open");
+                let wrong = crate::client::LOGIN_MSG_PASSWORD_WRONG;
+                assert_eq!(call(&server, id + 4, id as u64, &permanent).await.1, wrong);
+            }
+            end_sessions();
+            drop(screen_session);
+            until("all are gone", || AUTHED_CONNS.lock().unwrap().is_empty()).await;
+        }
+        app_window(false);
+        listener.abort();
+    }
+
+    /// Nobody may connect any more, and there was no "Turn off" in this process.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sessions_end_when_nobody_may_connect_any_more() {
+        crate::click_clock::alone();
+        crate::trusted_devices::tests::initialize_config();
+        Config::set_option("2fa".into(), "".into());
+        crate::policy::app_window(false);
+        let permanent = hbb_common::brand::generate_permanent_password();
+        assert!(Config::set_permanent_password(&permanent));
+        let server = crate::server::new_for_test();
+        let window = Window::default();
+        window.shown.store(true, Ordering::SeqCst);
+        let listener = window.open().await;
+        let watch = tokio::spawn(crate::RendezvousMediator::watch_access());
+        let (_owner, error) = call(&server, 9371, 71, &permanent).await;
+        assert_eq!(error, "");
+        sleep(1.5).await;
+        assert!(is_in(9371));
+        assert!(Config::set_permanent_password(""));
+        until("it ends", || !is_in(9371)).await;
+        watch.abort();
+        listener.abort();
+    }
+
+    /// On a slow line. Without the reason their app would connect again, and ask again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_slow_caller_is_told_that_it_was_on_purpose() {
+        crate::click_clock::alone();
+        let file = std::env::temp_dir().join(format!("told-{}", std::process::id()));
+        std::fs::write(&file, bytes(32)).unwrap();
+        crate::trusted_devices::tests::initialize_config();
+        Config::set_option("2fa".into(), "".into());
+        crate::policy::tests::open_help();
+        let server = crate::server::new_for_test();
+        let window = Window::default();
+        window.shown.store(true, Ordering::SeqCst);
+        let listener = window.open().await;
+        let pw = password::temporary_password();
+        let (mut caller, error) = call(&server, 9381, 81, &pw).await;
+        assert_eq!(error, "");
+        caller.send(&send_file(&file)).await.unwrap();
+        // The line is full, so the loop is in a send.
+        sleep(1.).await;
+        let caller = tokio::spawn(async move { told(&mut caller, 0.03).await });
+        sleep(0.2).await;
+        let pressed = Instant::now();
+        window.disconnect(9381);
+        until("it ends", || !is_in(9381)).await;
+        let took = pressed.elapsed();
+        assert!(took < Duration::from_millis(2_500), "{took:?}");
+        let told = caller.await.unwrap();
+        assert_eq!(told, ON_PURPOSE);
+        let again = crate::client::check_if_retry("error", "Connection Error", &told, true);
+        assert!(!again, "their app connects again");
+        std::fs::remove_file(&file).ok();
+        crate::policy::app_window(false);
+        listener.abort();
+    }
+
+    /// With a real shell, whatever the caller asks for.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_shell_ends_with_its_session() {
+        crate::click_clock::alone();
+        crate::trusted_devices::tests::initialize_config();
+        Config::set_option("2fa".into(), "".into());
+        crate::policy::tests::open_help();
+        let server = crate::server::new_for_test();
+        let window = Window::default();
+        window.shown.store(true, Ordering::SeqCst);
+        let listener = window.open().await;
+        let mut lasting = OptionMessage::new();
+        lasting.terminal_persistent = BoolOption::Yes.into();
+        let caller = {
+            let lasting = lasting.clone();
+            tokio::spawn(async move {
+                let terminal = |lr: &mut LoginRequest| {
+                    lr.set_terminal(Default::default());
+                    lr.option = Some(lasting.clone()).into();
+                };
+                call_for(terminal, &server, 9391, 91, "").await
+            })
+        };
+        window.accept(9391).await;
+        let (mut caller, error) = caller.await.unwrap();
+        assert_eq!(error, "");
+        let mut misc = Misc::new();
+        misc.set_option(lasting);
+        caller.send(&msg(|m| m.set_misc(misc))).await.unwrap();
+        let mut action = TerminalAction::new();
+        action.set_open(OpenTerminal {
+            rows: 24,
+            cols: 80,
+            ..Default::default()
+        });
+        caller.send(&msg(|m| m.set_terminal_action(action))).await.unwrap();
+        let pid = loop {
+            let frame = caller.next_timeout(5_000).await.expect("it opens").unwrap();
+            let message = Message::parse_from_bytes(&frame).unwrap();
+            if message.terminal_response().has_opened() {
+                break message.terminal_response().opened().pid;
+            }
+        };
+        let runs = || unsafe { hbb_common::libc::kill(pid as _, 0) } == 0;
+        assert!(pid > 0 && runs());
+        window.disconnect(9391);
+        until("they are gone", || !is_in(9391)).await;
+        until("the shell ends", || !runs()).await;
+        crate::policy::app_window(false);
+        listener.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn nobody_is_asked_on_a_locked_screen() {
+        crate::click_clock::alone();
+        crate::trusted_devices::tests::initialize_config();
+        Config::set_option("2fa".into(), "".into());
+        crate::policy::tests::open_help();
+        let server = crate::server::new_for_test();
+        let window = Window::default();
+        window.shown.store(true, Ordering::SeqCst);
+        let listener = window.open().await;
+        LOCKED.store(true, Ordering::SeqCst);
+        let terminal = |lr: &mut LoginRequest| lr.set_terminal(Default::default());
+        let (_caller, error) = call_for(terminal, &server, 9395, 95, "").await;
+        LOCKED.store(false, Ordering::SeqCst);
+        assert_eq!(error, crate::policy::NOBODY_ACCEPTED);
+        assert!(!window.rows.lock().unwrap().contains_key(&9395));
+        crate::policy::app_window(false);
+        listener.abort();
+    }
+
+    #[tokio::test]
+    async fn the_last_message_waits_only_a_second() {
+        let (mut served, mut caller, _) = stalled_incoming().await;
+        let why = msg(|m| m.set_misc(Misc::new()));
+        send_last(&mut served, &why).await.unwrap();
+        assert!(caller.next_timeout(1_000).await.is_some());
+        // The caller reads nothing more, and the line is full.
+        let much = vec![7u8; 32 << 20].into();
+        assert!(timeout(500, served.send_bytes(much)).await.is_err());
+        let start = Instant::now();
+        assert!(timeout(5_000, send_last(&mut served, &why)).await.unwrap().is_err());
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_slow_caller_still_gets_the_whole_file() {
+        crate::click_clock::alone();
+        let bytes = bytes(16);
+        let file = std::env::temp_dir().join(format!("slow-{}", std::process::id()));
+        std::fs::write(&file, &bytes).unwrap();
+        crate::trusted_devices::tests::initialize_config();
+        Config::set_option("2fa".into(), "".into());
+        crate::policy::tests::open_help();
+        let server = crate::server::new_for_test();
+        let window = Window::default();
+        window.shown.store(true, Ordering::SeqCst);
+        let listener = window.open().await;
+        let pw = password::temporary_password();
+        let (mut caller, error) = call(&server, 9341, 41, &pw).await;
+        assert_eq!(error, "");
+        caller.send(&send_file(&file)).await.unwrap();
+        // Nothing for a while, and then slowly.
+        sleep(4.).await;
+        let mut got = Vec::new();
+        loop {
+            let frame = caller.next_timeout(5_000).await.expect("goes on").unwrap();
+            let Some(message::Union::FileResponse(res)) =
+                Message::parse_from_bytes(&frame).unwrap().union
+            else {
+                continue;
+            };
+            match res.union {
+                Some(file_response::Union::Block(block)) if block.compressed => {
+                    got.extend(hbb_common::compress::decompress(&block.data));
+                }
+                Some(file_response::Union::Block(block)) => got.extend(block.data),
+                Some(file_response::Union::Done(_)) => break,
+                Some(file_response::Union::Error(err)) => panic!("{}", err.error),
+                _ => {}
+            }
+            sleep(0.005).await;
+        }
+        assert!(got == bytes, "{} of {}", got.len(), bytes.len());
+        assert!(is_in(9341));
+        // Someone who reads is told why it ends.
+        window.disconnect(9341);
+        let mut told = String::new();
+        while let Some(Ok(frame)) = caller.next_timeout(1_000).await {
+            let message = Message::parse_from_bytes(&frame).unwrap();
+            if !message.misc().close_reason().is_empty() {
+                told = message.misc().close_reason().to_owned();
+            }
+        }
+        assert_eq!(told, "Closed manually by the peer");
+        until("they are gone", || !is_in(9341)).await;
+        std::fs::remove_file(&file).ok();
+        crate::policy::app_window(false);
         listener.abort();
     }
 

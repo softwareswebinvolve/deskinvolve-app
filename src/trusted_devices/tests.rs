@@ -78,12 +78,7 @@ fn legacy_proof(hwid: &[u8], info: &DeviceInfo, supports_v2: bool) -> host::Logi
 
 #[hbb_common::tokio::test]
 async fn password_and_configuration_revocation_gate_real_persisted_grants() {
-    let _alone = crate::click_clock::ONE_AT_A_TIME
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    if hbb_common::brand::IS_TEAM {
-        return; // the Team app is never controlled and stores no password for that
-    }
+    crate::click_clock::alone();
     let mut options = configure();
     #[cfg(windows)]
     crate::ipc::config_tests::ipc_preserves_reg_recovery()
@@ -270,7 +265,8 @@ fn controller_credentials_are_bound_and_storage_errors_surface() {
     credentials.save(&token, settings.info.clone()).unwrap();
     assert_eq!(credentials.load().unwrap(), Some(token.to_vec()));
     let loaded = PeerConfig::load(&peer_id);
-    assert_eq!(loaded.password, settings.password);
+    // Passwords for other computers are never saved.
+    assert!(loaded.password.is_empty());
     assert_eq!(loaded.options, settings.options);
     assert!(serde_json::to_value(&loaded)
         .unwrap()

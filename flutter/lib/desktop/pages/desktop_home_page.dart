@@ -5,10 +5,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/custom_password.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/deskinvolve/app.dart';
+import 'package:flutter_hbb/deskinvolve/home.dart';
 import 'package:flutter_hbb/deskinvolve/support_screen.dart';
 import 'package:flutter_hbb/deskinvolve/team_screen.dart';
 import 'package:flutter_hbb/deskinvolve/window.dart';
+import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:flutter_hbb/utils/platform_channel.dart';
 import 'package:get/get.dart';
@@ -35,13 +39,21 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     super.build(context);
     return _buildBlock(
         child: SizedBox.expand(
-            child: bind.isIncomingOnly()
-                ? FitsScreen(
-                    wanted: () => isInHomePage()
-                        ? getIncomingOnlyHomeSize()
-                        : getIncomingOnlySettingsSize(),
-                    child: const SupportScreen())
-                : const FitsScreen(child: TeamScreen())));
+            child: FitsScreen(
+                child: HomeSides(
+          words: currentWords,
+          getHelp: (_) => const SupportScreen(),
+          giveHelp: (_) => const TeamScreen(),
+          permanent: () => bind.mainGetCommon(key: 'permanent-access'),
+          sessions: stateGlobal.videoConnCount,
+          onEndSessions: () =>
+              bind.mainSetCommon(key: 'end-sessions', value: ''),
+          onSay: showToast,
+          onLanguage: chooseLanguage,
+          onAbout: () => showAbout(context),
+          // The settings belong to "Give help", so nobody who is let in finds them open.
+          onBack: (_) => DesktopTabPage.closeSetting(),
+        ))));
   }
 
   Widget _buildBlock({required Widget child}) {
@@ -54,6 +66,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     super.initState();
     _updateTimer = periodic_immediate(const Duration(seconds: 1), () async {
       await gFFI.serverModel.fetchID();
+      // Also beside "Get help": somebody with permanent access can come in on every screen.
+      await readConnectStatus();
       final v = await mainGetBoolOption(kOptionStopService);
       if (v != svcStopped.value) {
         svcStopped.value = v;
@@ -90,7 +104,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     rustDeskWinManager.setMethodHandler((call, fromWindowId) async {
       if (!isChattyMethod(call.method)) {
         debugPrint(
-          "[Main] call ${call.method} with args ${call.arguments} from window $fromWindowId");
+          "[Main] call ${call.method} from window $fromWindowId");
       }
       if (call.method == kWindowMainWindowOnTop) {
         windowOnTop(null);
@@ -127,14 +141,14 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         int? windowId;
         try {
           windowId = int.parse(args[0]);
-        } catch (e) {
-          debugPrint("Failed to parse window id '${call.arguments}': $e");
+        } catch (_) {
+          debugPrint("Failed to parse a window id");
         }
         WindowType? windowType;
         try {
           windowType = WindowType.values.byName(args[3]);
-        } catch (e) {
-          debugPrint("Failed to parse window type '${call.arguments}': $e");
+        } catch (_) {
+          debugPrint("Failed to parse a window type");
         }
         if (windowId != null && windowType != null) {
           await rustDeskWinManager.moveTabToNewWindow(

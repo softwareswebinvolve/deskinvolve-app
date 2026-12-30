@@ -426,6 +426,13 @@ pub enum Data {
     ConnectionWindowShown(bool),
     /// The Support window says every second whether it is open.
     AppWindow(bool),
+    /// The person here goes "Back" and ends every session.
+    EndSessions,
+    /// A window with this number wants to connect to another computer, or still does; and the
+    /// answer.
+    GiveHelp(u64, Option<Result<(), crate::role_lock::No>>),
+    /// It does not any more.
+    GaveHelp(u64),
     // CM-side file reading responses (Windows only)
     // These are sent from CM back to Connection when CM handles file reading
     /// Response to ReadFile: contains initial file list or error
@@ -622,6 +629,11 @@ fn legacy_hot_measured() -> bool {
 #[tokio::main(flavor = "current_thread")]
 pub async fn start(postfix: &str) -> ResultType<()> {
     let incoming = new_listener(postfix).await?;
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if postfix.is_empty() {
+        // Until now another server could answer here.
+        crate::server::new_role_lock();
+    }
     start_with_listener(postfix, incoming).await;
     Ok(())
 }
@@ -974,11 +986,17 @@ async fn handle(data: Data, stream: &mut Connection) {
         },
         Data::NewPermanentPassword(None) => {
             let mut password = hbb_common::brand::generate_permanent_password();
-            if !hbb_common::brand::IS_SUPPORT || !store_permanent_password(password.clone()).await {
+            if !store_permanent_password(password.clone()).await {
                 password.clear();
             }
             allow_err!(stream.send(&Data::NewPermanentPassword(Some(password))).await);
         }
+        Data::GiveHelp(number, _) => {
+            let answer = crate::server::give_help(number);
+            allow_err!(stream.send(&Data::GiveHelp(number, Some(answer))).await);
+        }
+        Data::GaveHelp(number) => crate::server::gave_help(number),
+        Data::EndSessions => crate::server::end_sessions(),
         // Every kind of session counts: our screens show and end them all.
         #[cfg(feature = "flutter")]
         Data::VideoConnCount(None) => {
@@ -1828,7 +1846,7 @@ pub fn update_temporary_password() -> ResultType<()> {
 
 /// Refused while anyone is connected: whoever controls this computer could otherwise give
 /// themselves access that stays.
-async fn store_permanent_password(value: String) -> bool {
+pub(crate) async fn store_permanent_password(value: String) -> bool {
     if Config::is_disable_change_permanent_password() {
         log::warn!("Changing permanent password is disabled");
         return false;
@@ -1838,7 +1856,13 @@ async fn store_permanent_password(value: String) -> bool {
         return false;
     }
     let affected = crate::trusted_devices::config::changes_password(&value);
+    let off = value.is_empty();
     match crate::trusted_devices::config::update_auth(affected, move || {
+        // Turning it off only takes something away from a caller, so that is always possible. That no
+        // caller pressed the button is asked before (`ui_interface::caller_pressed`).
+        if value.is_empty() {
+            return crate::trusted_devices::config::set_password(&value);
+        }
         // One step: nobody can get in between the check and the change.
         crate::server::without_session(|| crate::trusted_devices::config::set_password(&value))
             .unwrap_or_else(|| {
@@ -1848,7 +1872,12 @@ async fn store_permanent_password(value: String) -> bool {
     })
     .await
     {
-        Ok(updated) => updated,
+        Ok(updated) => {
+            if off && updated {
+                crate::server::end_permanent_sessions();
+            }
+            updated
+        }
         Err(error) => {
             log::error!("Password change rejected: {error}");
             false
@@ -2607,10 +2636,8 @@ mod test {
     }
 
     #[tokio::test]
-    async fn permanent_password_never_changes_during_a_session() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+    async fn permanent_password_is_only_turned_off_during_a_session() {
+        crate::click_clock::alone();
         use crate::server::{AuthConnType, AuthedConn, AUTHED_CONNS};
         let (sender, _keep) = hbb_common::tokio::sync::mpsc::unbounded_channel();
         AUTHED_CONNS.lock().unwrap().push(AuthedConn {
@@ -2631,11 +2658,8 @@ mod test {
             .lock()
             .unwrap()
             .retain(|c| c.conn_id != i32::MAX);
-        assert_eq!(during, (false, false));
-        assert_eq!(
-            store_permanent_password(new.clone()).await,
-            hbb_common::brand::IS_SUPPORT
-        );
+        assert_eq!(during, (false, true), "only off");
+        assert!(store_permanent_password(new.clone()).await);
         assert!(store_permanent_password("".to_owned()).await);
 
         // Without the service, "off" is no false success where the service keeps the password.

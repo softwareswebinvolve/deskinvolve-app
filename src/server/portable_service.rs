@@ -861,7 +861,6 @@ pub mod client {
         static ref SHMEM_RUNTIME_NAME: Arc<Mutex<Option<String>>> = Default::default();
         static ref IPC_RUNTIME_TOKEN: Arc<Mutex<Option<String>>> = Default::default();
         static ref SENDER: Mutex<Option<mpsc::UnboundedSender<Data>>> = Default::default();
-        static ref QUICK_SUPPORT: Arc<Mutex<bool>> = Default::default();
     }
 
     fn has_running_portable_service_process() -> bool {
@@ -1114,10 +1113,6 @@ pub mod client {
         clear_runtime_shmem_state();
     }
 
-    pub fn set_quick_support(v: bool) {
-        *QUICK_SUPPORT.lock().unwrap() = v;
-    }
-
     pub struct CapturerPortable {
         width: usize,
         height: usize,
@@ -1283,7 +1278,6 @@ pub mod client {
     ) -> ResultType<()> {
         use DataPortableService::*;
         let rx = Arc::new(tokio::sync::Mutex::new(rx));
-        let quick_support = QUICK_SUPPORT.lock().unwrap().clone();
 
         match new_listener(postfix).await {
             Ok(mut incoming) => {
@@ -1364,15 +1358,14 @@ pub mod client {
                                                                 *STARTING.lock().unwrap() = false;
                                                             },
                                                             ConnCount(None) => {
-                                                                if !quick_support {
-                                                                    let remote_count = crate::server::AUTHED_CONNS
-                                                                        .lock()
-                                                                        .unwrap()
-                                                                        .iter()
-                                                                        .filter(|c| c.conn_type == crate::server::AuthConnType::Remote)
-                                                                        .count();
-                                                                    stream.send(&Data::DataPortableService(ConnCount(Some(remote_count)))).await.ok();
-                                                                }
+                                                                // Always: without an answer it would live on without a session.
+                                                                let remote_count = crate::server::AUTHED_CONNS
+                                                                    .lock()
+                                                                    .unwrap()
+                                                                    .iter()
+                                                                    .filter(|c| c.conn_type == crate::server::AuthConnType::Remote)
+                                                                    .count();
+                                                                stream.send(&Data::DataPortableService(ConnCount(Some(remote_count)))).await.ok();
                                                             },
                                                             PressDone => presses_done(1),
                                                             WillClose => {
@@ -1574,9 +1567,7 @@ pub mod client {
 
         #[test]
         fn a_press_counts_as_now_until_the_elevated_process_reports_it() {
-            let _alone = crate::click_clock::ONE_AT_A_TIME
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            crate::click_clock::alone();
             let since = || crate::click_clock::since_last_click();
             let key = || Ok(DataPortableService::Key(vec![]));
             let (tx, mut rx) = mpsc::unbounded_channel();

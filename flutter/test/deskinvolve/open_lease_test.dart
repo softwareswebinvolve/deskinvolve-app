@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_hbb/deskinvolve/open_lease.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -63,6 +64,35 @@ void main() {
     // A click on the Dock icon.
     visible = Completer()..complete(true);
     expect(await after(() => lease.focused(isVisible)), 'YY');
-    lease.close();
+    // Something fails before it is hidden: after a while a click opens it, and nothing else does.
+    expect(await after(lease.closing), 'N');
+    expect(await after(() => lease.focused(isVisible)), '');
+    said.clear();
+    await tester.pump(const Duration(seconds: 5));
+    expect(said, isEmpty);
+    expect(await after(() => lease.focused(isVisible)), 'YY');
+    expect(await after(lease.dispose), 'N');
+    expect(await after(() => lease.focused(isVisible)), '');
+  });
+
+  testWidgets('rule 2: the last word comes also when hiding fails',
+      (tester) async {
+    const window = MethodChannel('window_manager');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final events = <String>[];
+    var fails = false;
+    messenger.setMockMethodCallHandler(window, (call) async {
+      events.add(call.method);
+      if (fails) throw PlatformException(code: 'gone');
+      return null;
+    });
+    onMainWindowHidden = () => events.add('hidden');
+    await hideMainWindow();
+    expect(events, ['hide', 'hidden']);
+    fails = true;
+    await expectLater(hideMainWindow(), throwsA(isA<PlatformException>()));
+    expect(events, ['hide', 'hidden', 'hide', 'hidden']);
+    onMainWindowHidden = null;
+    messenger.setMockMethodCallHandler(window, null);
   });
 }

@@ -283,11 +283,6 @@ fn main() -> Result<(), String> {
     }
     let click_setup = args.is_empty() && arg_exe.to_lowercase().ends_with("install.exe");
     #[cfg(windows)]
-    let quick_support = args.is_empty() && win::is_quick_support_exe(&arg_exe);
-    #[cfg(not(windows))]
-    let quick_support = false;
-
-    #[cfg(windows)]
     if args.first().is_some_and(|arg| arg == "--update") {
         if let Err(err) = win::schedule_verified_update_cleanup() {
             eprintln!("Failed to schedule verified update file cleanup: {}", err);
@@ -305,8 +300,6 @@ fn main() -> Result<(), String> {
     ) {
         if click_setup {
             args = vec!["--install".to_owned()];
-        } else if quick_support {
-            args = vec!["--quick_support".to_owned()];
         }
         execute(exe, args, ui);
     }
@@ -340,14 +333,6 @@ mod win {
             )
         }
         .map_err(std::io::Error::other)
-    }
-
-    /// Check if the executable is a Quick Support version.
-    /// Note: This function must be kept in sync with `src/core_main.rs`.
-    #[inline]
-    pub(super) fn is_quick_support_exe(exe: &str) -> bool {
-        let exe = exe.to_lowercase();
-        exe.contains("-qs-") || exe.contains("-qs.exe") || exe.contains("_qs.exe")
     }
 }
 

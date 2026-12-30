@@ -3,11 +3,11 @@
 //!
 //! `https://desk.webinvolve.com/updates/<app>.json` holds
 //! `{"update": "<base64 of a JSON text>", "signature": "<base64>"}`. The text is
-//! `{"app": "DeskInvolveSupport", "version": "1.2.3", "expires": <unix seconds>}` and the
+//! `{"app": "DeskInvolve", "version": "1.2.3", "expires": <unix seconds>}` and the
 //! signature is Ed25519 over `deskinvolve-update-v1\n` followed by that text. The secret half of
 //! the key stays offline; the public half (`brand::UPDATE_KEY`) is compiled in.
 //!
-//! Refused: a wrong signature, the other app's file, an expired file, a version that is not newer
+//! Refused: a wrong signature, another app's file, an expired file, a version that is not newer
 //! than this app, and a version older than the newest one this computer has already seen.
 
 use hbb_common::{
@@ -23,7 +23,7 @@ use std::{sync::Mutex, time::Duration};
 
 /// DeskInvolve's own version. `crate::VERSION` stays upstream's, because both sides of a
 /// connection use it to agree on features.
-pub const RELEASE: &str = "1.0.0";
+pub const RELEASE: &str = "1.1.0";
 pub const DOWNLOAD_PAGE: &str = "https://desk.webinvolve.com";
 const PREFIX: &[u8] = b"deskinvolve-update-v1\n";
 const NEWEST_SEEN: &str = "newest-release-seen";
@@ -51,7 +51,7 @@ lazy_static::lazy_static! {
     static ref AVAILABLE: Mutex<Option<Update>> = Mutex::new(None);
 }
 
-/// "1.0.0-1.5.5": ours, then the RustDesk version it is based on.
+/// "1.1.0-1.5.5": ours, then the RustDesk version it is based on.
 pub fn full_version() -> String {
     format!("{RELEASE}-{}", crate::VERSION)
 }

@@ -443,10 +443,7 @@ class _DesktopTabState extends State<DesktopTab>
 
   @override
   void onWindowClose() async {
-    mainWindowClose() async {
-      await windowManager.hide();
-      onMainWindowHidden?.call();
-    }
+    mainWindowClose() => hideMainWindow();
     notMainWindowClose(WindowController windowController) async {
       if (controller.length != 0) {
         debugPrint("close not empty multiwindow from taskbar");
@@ -472,8 +469,9 @@ class _DesktopTabState extends State<DesktopTab>
           Timer.periodic(Duration(milliseconds: 30), (timer) async {
         _macOSCheckRestoreCounter++;
         if (!await checkFullscreen() || _macOSCheckRestoreCounter >= 30) {
-          _macOSCheckRestoreTimer?.cancel();
-          _macOSCheckRestoreTimer = null;
+          // A second close may have started its own timer.
+          if (!timer.isActive) return;
+          timer.cancel();
           Timer(Duration(milliseconds: 700), () async => await closeFunc());
         }
       });

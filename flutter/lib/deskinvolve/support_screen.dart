@@ -14,6 +14,7 @@ import 'app.dart';
 import 'look.dart';
 import 'open_lease.dart';
 import 'support_view.dart';
+import 'words.dart';
 
 /// Connects [SupportHomeView] to the core.
 class SupportScreen extends StatefulWidget {
@@ -34,6 +35,10 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
   final _open = Stopwatch()..start();
   var _reading = false;
   var _sessions = 0;
+
+  /// Runs while there is no password and nobody is connected.
+  final _without = Stopwatch();
+  var _noPassword = NoPassword.notYet;
   BuildContext? _permanentOpen;
 
   @override
@@ -50,15 +55,15 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
   @override
   void dispose() {
     if (onMainWindowHidden == _lease.hidden) onMainWindowHidden = null;
-    // First, as in [onWindowClose], and for good.
-    _lease.closing();
+    // First, as in [onWindowClose].
+    _lease.dispose();
     windowManager.removeListener(this);
     _timer.cancel();
     super.dispose();
   }
 
-  /// Closing the app keeps everyone out, because the scam warning says so (`reachable` in
-  /// `src/policy.rs`; permanent access is the exception, and the warning says that instead).
+  /// Closing the app keeps everyone out (`reachable` in `src/policy.rs`). Permanent access is the
+  /// exception, and every screen says when it is on.
   /// Quitting or killing it does the same without this.
   @override
   void onWindowClose() {
@@ -91,17 +96,30 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
         permissions: readMacPermissions(support: true).values,
         service: stateGlobal.svcStatus.value,
       );
-      if (sessions > 0 && help != Help.idle.name) {
-        // They are in: the request has done its work.
-        bind.mainSetCommon(key: 'help-request-cancel', value: '');
-      }
+      final oldApp = await whatIsInTheWay(
+        sessions: sessions,
+        password: _password,
+        help: help,
+      );
       if (!mounted) return;
       if (sessions > 0 && _permanentOpen != null) {
         // Whoever has just connected must not see the password or press the buttons.
         Navigator.of(_permanentOpen!).pop();
       }
       _sessions = sessions;
+      final none =
+          reach == Reach.ready && sessions == 0 && _shownPassword.isEmpty;
+      none ? _without.start() : (_without..stop()).reset();
+      final givesHelp =
+          none && await bind.mainGetCommon(key: 'gives-help') == 'true';
+      if (!mounted) return;
       setState(() {
+        _noPassword = noPasswordReason(
+          sessions: sessions,
+          without: _without.elapsed,
+          givesHelp: givesHelp,
+          oldApp: oldApp,
+        );
         _help = Help.values.firstWhere(
           (h) => h.name == help,
           orElse: () => Help.idle,
@@ -116,6 +134,14 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
     }
   }
 
+  /// While someone is connected it is hidden, and changed afterwards.
+  String get _shownPassword => _sessions > 0 ? '' : _password;
+
+  String get _password {
+    final password = gFFI.serverModel.serverPasswd.text;
+    return password == '-' ? '' : password;
+  }
+
   void _copy(String text) => Clipboard.setData(ClipboardData(text: text));
 
   void _fix() {
@@ -127,36 +153,20 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
   }
 
   Future<void> _showPermanent() async {
-    if (_sessions > 0) {
-      // The core refuses it as well (`src/ipc.rs`).
-      await showOurDialog(
-        context,
-        currentWords(),
-        (context) => Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(currentWords().permanentBusy),
-            const SizedBox(height: 12),
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: Text(currentWords().close),
-            ),
-          ],
-        ),
-      );
-      return;
-    }
+    final connected = _sessions > 0;
     final installed = bind.mainIsInstalled();
     await showOurDialog(context, currentWords(), clickOutsideCloses: false, (
       context,
     ) {
-      _permanentOpen = context;
+      if (!connected) _permanentOpen = context;
       return PermanentAccessView(
+        connected: connected,
         onMac: isMacOS && !installed,
         state: _permanent,
         needsInstall: !installed ||
             (isMacOS && !bind.mainIsInstalledDaemon(prompt: false)),
         pressedHere: pressedHere,
+        mayTurnOff: () => mayTurnOff(connected: _sessions > 0),
         makePassword: () => bind.mainGetCommon(key: 'new-permanent-password'),
         turnOff: () => bind.mainSetPermanentPasswordWithResult(password: ''),
         onInstall: () {
@@ -176,49 +186,60 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
 
   @override
   Widget build(BuildContext context) {
-    final words = currentWords();
-    return OurScreen(
-      words: words,
-      child: AnimatedBuilder(
-        animation: gFFI.serverModel,
-        builder: (_, __) {
-          final password = gFFI.serverModel.serverPasswd.text;
-          final id = (gFFI.serverModel.serverId as IDTextEditingController).id;
-          return Obx(
-            () => SupportHomeView(
-              id: RegExp(r'^[0-9]+$').hasMatch(id) ? id : '',
-              // While someone is connected it is hidden, and changed afterwards.
-              password: password == '-' || _sessions > 0 ? '' : password,
-              pressedHere: pressedHere,
-              help: _help,
-              reach: _reach,
-              hindi: words.hindi,
-              permanent: _permanent,
-              updateReady: stateGlobal.updateUrl.value.isNotEmpty,
-              onHelp: (name) async {
-                setState(() => _help = Help.sending);
-                await bind.mainSetCommon(
-                  key: 'help-request-start',
-                  value: name,
-                );
-              },
-              onCancelHelp: _cancelHelp,
-              onNewPassword: () => bind.mainUpdateTemporaryPassword(),
-              onCopy: _copy,
-              onLanguage: (hindi) async {
-                await chooseLanguage(hindi);
-                if (mounted) setState(() {});
-              },
-              onFix: _fix,
-              onPermanent: _showPermanent,
-              onAbout: () => showAbout(context),
-              onUpdate: () => openUrl(stateGlobal.updateUrl.value),
-            ),
-          );
-        },
-      ),
+    // Of the frame around this screen, so that a new language shows at once.
+    Words.of(context);
+    return AnimatedBuilder(
+      animation: gFFI.serverModel,
+      builder: (_, __) {
+        final id = (gFFI.serverModel.serverId as IDTextEditingController).id;
+        return Obx(
+          () => SupportHomeView(
+            id: RegExp(r'^[0-9]+$').hasMatch(id) ? id : '',
+            password: _shownPassword,
+            pressedHere: pressedHere,
+            help: _help,
+            reach: _reach,
+            noPassword: _noPassword,
+            permanent: _permanent,
+            updateReady: stateGlobal.updateUrl.value.isNotEmpty,
+            onHelp: (name) async {
+              setState(() => _help = Help.sending);
+              await bind.mainSetCommon(
+                key: 'help-request-start',
+                value: name,
+              );
+            },
+            onCancelHelp: _cancelHelp,
+            onNewPassword: () => bind.mainUpdateTemporaryPassword(),
+            onCopy: _copy,
+            onFix: _fix,
+            onPermanent: _showPermanent,
+            onAbout: () => showAbout(context),
+            onUpdate: () => openUrl(stateGlobal.updateUrl.value),
+          ),
+        );
+      },
     );
   }
+}
+
+/// The core's answer to `old-app`, looked for only while there is no password. Ends a waiting [help]
+/// request that is over.
+Future<String> whatIsInTheWay({
+  required int sessions,
+  required String password,
+  required String help,
+}) async {
+  // Without "Get help" the server may not be reached either, so this does not wait for it.
+  final oldApp = sessions == 0 && password.isEmpty
+      ? await bind.mainGetCommon(key: 'old-app')
+      : 'no';
+  if ((sessions > 0 || oldAppFound(oldApp)) && help != Help.idle.name) {
+    // They are in, so it has done its work. Or nobody can come because of the old app, and the
+    // button to cancel it is gone. A search that failed can work a second later.
+    bind.mainSetCommon(key: 'help-request-cancel', value: '');
+  }
+  return oldApp;
 }
 
 /// The first thing that has to be solved comes first.

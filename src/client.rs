@@ -26,6 +26,7 @@ use std::{
 use uuid::Uuid;
 
 use crate::{
+    give_help::Giving,
     check_port,
     common::input::{MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_TYPE_DOWN, MOUSE_TYPE_UP},
     create_symmetric_key_msg, decode_id_pk, decode_id_pk_dtls, dtls_fingerprint_bound, get_rs_pk,
@@ -349,6 +350,62 @@ static UDP_UAT_ERR_LOG: LogThrottle = LogThrottle::new(ICE_LOG_INTERVAL);
 static UNEXPECTED_ICE_LOG: LogThrottle = LogThrottle::new(ICE_LOG_INTERVAL);
 static PENDING_ICE_FULL_LOG: LogThrottle = LogThrottle::new(ICE_LOG_INTERVAL);
 
+/// How long the direct attempts may take while there is a relay to fall back on. A path that works
+/// stands within a few round trips; before, two ordinary networks between which none works made
+/// the person wait for `CONNECT_TIMEOUT`.
+const DIRECT_LIMIT: u64 = 3_000;
+
+fn direct_timeout(
+    is_local: bool,
+    peer_nat_type: NatType,
+    my_nat_type: i32,
+    relay_known: bool,
+    direct_failures: i32,
+    punch_time_used: u64,
+) -> u64 {
+    const MIN: u64 = 1000;
+    if is_local || peer_nat_type == NatType::SYMMETRIC {
+        return MIN;
+    }
+    if !relay_known {
+        return CONNECT_TIMEOUT;
+    }
+    let mut connect_timeout = 0;
+    if peer_nat_type == NatType::ASYMMETRIC {
+        if my_nat_type == NatType::ASYMMETRIC as i32 {
+            connect_timeout = CONNECT_TIMEOUT;
+            if direct_failures > 0 {
+                connect_timeout = punch_time_used * 6;
+            }
+        } else if my_nat_type == NatType::SYMMETRIC as i32 {
+            connect_timeout = MIN;
+        }
+    }
+    if connect_timeout == 0 {
+        let n = if direct_failures > 0 { 3 } else { 6 };
+        connect_timeout = punch_time_used * (n as u64);
+    }
+    connect_timeout.clamp(MIN, DIRECT_LIMIT)
+}
+
+/// The request reaches the other computer over UDP and can be lost, so the first ones do not wait
+/// as long as the last.
+fn relay_answer_timeout(attempt: u64) -> u64 {
+    CONNECT_TIMEOUT * attempt.min(3) / 3
+}
+
+/// One direct attempt as a whole: over UDP the punch comes before the timeout of the connection.
+async fn direct_attempt<T>(
+    relay_known: bool,
+    attempt: impl std::future::Future<Output = ResultType<T>>,
+) -> ResultType<T> {
+    if relay_known {
+        timeout(DIRECT_LIMIT, attempt).await?
+    } else {
+        attempt.await
+    }
+}
+
 fn request_allows_tcp_punch(webrtc_sdp_offer: &str) -> bool {
     // WebRTC trickle ICE retains the rendezvous socket as its signaling bridge. Only a request
     // without an offer may close that socket and reuse its local address for TCP punching.
@@ -377,6 +434,7 @@ impl Client {
         token: &str,
         conn_type: ConnType,
         interface: impl Interface,
+        giving: &Giving,
     ) -> ResultType<(
         (
             Stream,
@@ -388,6 +446,11 @@ impl Client {
         (i32, String),
     )> {
         debug_assert!(peer == interface.get_id());
+        if !giving.holds() {
+            bail!(crate::give_help::why_lost());
+        }
+        #[cfg(test)]
+        crate::give_help::tests::STARTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         interface.update_direct(None);
         interface.update_received(false);
         match Self::_start(peer, key, token, conn_type, interface.clone()).await {
@@ -433,7 +496,6 @@ impl Client {
         (i32, String),
         bool,
     )> {
-        crate::policy::require_team("connect to another computer")?;
         // Only a DeskInvolve number, looked up on our own server: no IP address, no host name,
         // no other server.
         if crate::policy::computer_id(peer).is_none()
@@ -1408,37 +1470,19 @@ impl Client {
         // guard's drop. Disarmed only once WebRTC is the confirmed winning, secured transport.
         let mut webrtc_guard = webrtc_offerer.map(OffererGuard::new);
         let direct_failures = interface.get_lch().read().unwrap().direct_failures;
-        let mut connect_timeout = 0;
-        const MIN: u64 = 1000;
-        if is_local || peer_nat_type == NatType::SYMMETRIC {
-            connect_timeout = MIN;
-        } else {
-            if relay_server.is_empty() {
-                connect_timeout = CONNECT_TIMEOUT;
-            } else {
-                if peer_nat_type == NatType::ASYMMETRIC {
-                    let mut my_nat_type = my_nat_type;
-                    if my_nat_type == NatType::UNKNOWN_NAT as i32 {
-                        my_nat_type = crate::get_nat_type(100).await;
-                    }
-                    if my_nat_type == NatType::ASYMMETRIC as i32 {
-                        connect_timeout = CONNECT_TIMEOUT;
-                        if direct_failures > 0 {
-                            connect_timeout = punch_time_used * 6;
-                        }
-                    } else if my_nat_type == NatType::SYMMETRIC as i32 {
-                        connect_timeout = MIN;
-                    }
-                }
-                if connect_timeout == 0 {
-                    let n = if direct_failures > 0 { 3 } else { 6 };
-                    connect_timeout = punch_time_used * (n as u64);
-                }
-            }
-            if connect_timeout < MIN {
-                connect_timeout = MIN;
-            }
+        let mut my_nat_type = my_nat_type;
+        if my_nat_type == NatType::UNKNOWN_NAT as i32 && peer_nat_type == NatType::ASYMMETRIC {
+            my_nat_type = crate::get_nat_type(100).await;
         }
+        let relay_known = !relay_server.is_empty();
+        let connect_timeout = direct_timeout(
+            is_local,
+            peer_nat_type,
+            my_nat_type,
+            relay_known,
+            direct_failures,
+            punch_time_used,
+        );
         log::info!("peer address: {}, timeout: {}", peer, connect_timeout);
         let start = std::time::Instant::now();
 
@@ -1449,7 +1493,7 @@ impl Client {
             let fut = connect_tcp_local(peer, Some(local_addr), connect_timeout);
             direct_futures.push(
                 async move {
-                    let conn = fut.await?;
+                    let conn = direct_attempt(relay_known, fut).await?;
                     Ok((conn, None, "TCP", true))
                 }
                 .boxed(),
@@ -1458,8 +1502,8 @@ impl Client {
         if let Some(udp_socket_nat) = udp_socket_nat {
             direct_futures.push(
                 async move {
-                    let (conn, kcp, typ) =
-                        udp_nat_connect(udp_socket_nat, "UDP", connect_timeout).await?;
+                    let fut = udp_nat_connect(udp_socket_nat, "UDP", connect_timeout);
+                    let (conn, kcp, typ) = direct_attempt(relay_known, fut).await?;
                     Ok((conn, kcp, typ, true))
                 }
                 .boxed(),
@@ -1468,8 +1512,8 @@ impl Client {
         if let Some(udp_socket_v6) = udp_socket_v6 {
             direct_futures.push(
                 async move {
-                    let (conn, kcp, typ) =
-                        udp_nat_connect(udp_socket_v6, "IPv6", connect_timeout).await?;
+                    let fut = udp_nat_connect(udp_socket_v6, "IPv6", connect_timeout);
+                    let (conn, kcp, typ) = direct_attempt(relay_known, fut).await?;
                     Ok((conn, kcp, typ, true))
                 }
                 .boxed(),
@@ -1814,7 +1858,7 @@ impl Client {
             socket.send(&msg_out).await?;
 
             if let Some(msg_in) =
-                crate::get_next_nonkeyexchange_msg(&mut socket, Some(CONNECT_TIMEOUT)).await
+                crate::get_next_nonkeyexchange_msg(&mut socket, Some(relay_answer_timeout(i))).await
             {
                 if let Some(rendezvous_message::Union::RelayResponse(rs)) = msg_in.union {
                     if !rs.refuse_reason.is_empty() {
@@ -2643,7 +2687,9 @@ impl VideoHandler {
     }
 
     /// Create a new video handler.
-    pub fn new(format: CodecFormat, _display: usize) -> Self {
+    pub fn new(format: CodecFormat, _display: usize, _giving: &Giving) -> Self {
+        #[cfg(test)]
+        crate::give_help::tests::DECODERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let luid = Self::get_adapter_luid();
         log::info!("new video handler for display #{_display}, format: {format:?}, luid: {luid:?}");
         let rgba_format =
@@ -2878,7 +2924,7 @@ impl LoginConfigHandler {
         self.hash = hash;
     }
 
-    /// Every connection starts with the quality chosen on the Team app's first screen. It can
+    /// Every connection starts with the quality chosen on the "Give help" screen. It can
     /// still be changed during the session.
     fn start_with_quality(&mut self, chosen: &config::UserDefaultConfig) {
         self.config.image_quality = chosen.get("image_quality");
@@ -3633,30 +3679,7 @@ impl LoginConfigHandler {
             config.allow_swap_key.v = swap_keys_by_default(cfg!(target_os = "macos"), &pi.platform);
         }
         config.info = serde;
-        let password = self.password.clone();
-        let password0 = config.password.clone();
-        let remember = self.remember;
-        let hash = self.hash.clone();
-        if remember && !self.skips_saved_password() {
-            // remember is true: use PeerConfig password or ui login
-            // not sync shared password to recent
-            if !password.is_empty()
-                && password != password0
-                && !self.password_source.is_shared_ab(&password, &hash)
-            {
-                config.password = password.clone();
-                log::debug!("remember password of {}", self.id);
-            }
-        } else if !self.skips_saved_password() {
-            if self.password_source.is_personal_ab(&password) {
-                // sync personal ab password to recent automatically
-                config.password = password.clone();
-                log::debug!("save ab password of {} to recent", self.id);
-            } else if !password0.is_empty() {
-                config.password = Default::default();
-                log::debug!("remove password of {}", self.id);
-            }
-        }
+        // The password stays in memory, for connecting again. It is never saved or passed on.
         if let Some((_, b, c)) = self.other_server.as_ref() {
             if b != PUBLIC_SERVER {
                 config
@@ -3670,24 +3693,6 @@ impl LoginConfigHandler {
             config
                 .options
                 .insert("force-always-relay".to_owned(), "Y".to_owned());
-        }
-        #[cfg(feature = "flutter")]
-        {
-            // sync connected password to personal ab automatically if it is not shared password
-            if !self.skips_saved_password()
-                && !config.password.is_empty()
-                && !self.password_source.is_shared_ab(&password, &hash)
-                && !self.password_source.is_personal_ab(&password)
-            {
-                let hash = base64::encode(config.password.clone(), base64::Variant::Original);
-                let evt: HashMap<&str, String> = HashMap::from([
-                    ("name", "sync_peer_hash_password_to_personal_ab".to_string()),
-                    ("id", self.id.clone()),
-                    ("hash", hash),
-                ]);
-                let evt = serde_json::ser::to_string(&evt).unwrap_or("".to_owned());
-                crate::flutter::push_global_event(crate::flutter::APP_TYPE_MAIN, evt);
-            }
         }
         if config.keyboard_mode.is_empty() {
             if is_keyboard_mode_supported(
@@ -3917,8 +3922,10 @@ pub type MediaSender = mpsc::Sender<MediaData>;
 ///
 /// # Arguments
 ///
+/// * `giving` - Nothing from the other computer is decoded without it.
 /// * `video_callback` - The callback for video frame. Being called when a video frame is ready.
 pub fn start_video_thread<F, T>(
+    giving: Giving,
     session: Session<T>,
     display: usize,
     video_receiver: mpsc::Receiver<MediaData>,
@@ -3945,6 +3952,9 @@ pub fn start_video_thread<F, T>(
         let mut skip_beginning = 0;
         loop {
             if let Ok(data) = video_receiver.recv() {
+                if !giving.holds() {
+                    break;
+                }
                 match data {
                     MediaData::VideoFrame(_) | MediaData::VideoQueue => {
                         let vf = match data {
@@ -3971,7 +3981,7 @@ pub fn start_video_thread<F, T>(
                         let start = std::time::Instant::now();
                         let format = CodecFormat::from(&vf);
                         if video_handler.is_none() {
-                            let mut handler = VideoHandler::new(format, display);
+                            let mut handler = VideoHandler::new(format, display, &giving);
                             let record_state = session.lc.read().unwrap().record_state;
                             let record_permission = session.lc.read().unwrap().record_permission;
                             let id = session.lc.read().unwrap().id.clone();
@@ -4344,7 +4354,7 @@ fn activate_os(interface: &impl Interface, send_left_click: bool) {
 }
 
 /// Wakes the other screen with a click, as after a long pause. Never types a password of the other
-/// computer's Windows, whatever is handed in: neither app sends or takes one.
+/// computer's Windows, whatever is handed in: the app never sends or takes one.
 pub fn input_os_password(_password: String, activate: bool, interface: impl Interface) {
     if activate {
         std::thread::spawn(move || activate_os(&interface, false));
@@ -4939,6 +4949,7 @@ lazy_static::lazy_static! {
 pub fn check_if_retry(msgtype: &str, title: &str, text: &str, retry_for_relay: bool) -> bool {
     msgtype == "error"
         && title == "Connection Error"
+        && !crate::give_help::refused(text)
         && ((text.contains("10054") || text.contains("104")) && retry_for_relay
             || (!text.to_lowercase().contains("offline")
                 && !text.to_lowercase().contains("not exist")
@@ -5233,10 +5244,12 @@ pub mod peer_online {
 
         #[cfg(feature = "flutter")]
         #[tokio::test]
-        async fn connects_only_from_team_and_only_to_a_number() {
+        async fn connects_only_to_a_number() {
             use crate::client::{ConnType, Interface};
+            use crate::give_help::{tests as role, Giving};
             type Session = crate::ui_session_interface::Session<crate::flutter::FlutterHandler>;
-            let connect = |id: &'static str| async move {
+            crate::click_clock::alone();
+            let connect_with = |id: &'static str, giving: Giving| async move {
                 let session = Session::default();
                 session.get_lch().write().unwrap().initialize(
                     id.to_owned(),
@@ -5249,11 +5262,15 @@ pub mod peer_online {
                     "",
                 );
                 let peer = session.get_id();
-                match Client::start(&peer, "", "", ConnType::DEFAULT_CONN, session).await {
+                match Client::start(&peer, "", "", ConnType::DEFAULT_CONN, session, &giving).await {
                     Ok(_) => panic!("connected to {id}"),
                     Err(err) => err.to_string(),
                 }
             };
+            // Rule 5: whatever else is wrong with it, first of all the permission.
+            let err = connect_with("123456789", role::lost()).await;
+            assert_eq!(err, crate::give_help::LOST);
+            let connect = |id| connect_with(id, role::held());
             for id in [
                 "127.0.0.1",
                 "127.0.0.1:21118",
@@ -5263,14 +5280,7 @@ pub mod peer_online {
                 "abcdef",
             ] {
                 let err = connect(id).await;
-                if hbb_common::brand::IS_TEAM {
-                    assert_eq!(err, crate::policy::NOT_A_COMPUTER_ID, "{id}");
-                } else {
-                    assert!(err.contains("does not connect"), "{id}: {err}");
-                }
-            }
-            if hbb_common::brand::IS_SUPPORT {
-                assert!(connect("123456789").await.contains("does not connect"));
+                assert_eq!(err, crate::policy::NOT_A_COMPUTER_ID, "{id}");
             }
         }
 
@@ -5406,6 +5416,83 @@ async fn udp_nat_connect(
             anyhow!(err)
         })?;
     Ok((res.1, Some(res.0), typ))
+}
+
+#[cfg(test)]
+mod direct_or_relay_tests {
+    use super::*;
+
+    const NATS: [NatType; 3] = [
+        NatType::UNKNOWN_NAT,
+        NatType::ASYMMETRIC,
+        NatType::SYMMETRIC,
+    ];
+
+    #[test]
+    fn nobody_waits_long_for_a_direct_path_when_there_is_a_relay() {
+        for peer in NATS {
+            for my in NATS {
+                for failures in [0, 1] {
+                    for punch in [10, 400, 2_000, 9_000] {
+                        let limit = |relay| {
+                            direct_timeout(false, peer, my as i32, relay, failures, punch)
+                        };
+                        assert!((1_000..=3_000).contains(&limit(true)));
+                        let alone = if peer == NatType::SYMMETRIC {
+                            1_000
+                        } else {
+                            CONNECT_TIMEOUT
+                        };
+                        assert_eq!(limit(false), alone, "as before");
+                    }
+                }
+            }
+        }
+        let first = direct_timeout(false, NATS[1], NATS[1] as i32, true, 0, 300);
+        assert_eq!(first, 3_000, "the first time between two ordinary networks");
+        assert_eq!([1, 2, 3].map(relay_answer_timeout), [6_000, 12_000, 18_000]);
+    }
+
+    async fn pair() -> (Arc<UdpSocket>, Arc<UdpSocket>) {
+        let (a, b) = (
+            UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+            UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+        );
+        a.connect(b.local_addr().unwrap()).await.unwrap();
+        b.connect(a.local_addr().unwrap()).await.unwrap();
+        (Arc::new(a), Arc::new(b))
+    }
+
+    #[tokio::test]
+    async fn a_path_that_works_is_used_and_another_one_given_up() {
+        // The other computer answers after a second and a half.
+        let (here, there) = pair().await;
+        let other = tokio::spawn(async move {
+            hbb_common::sleep(1.5).await;
+            let first = crate::punch_udp(there.clone(), true).await.unwrap();
+            let stream = KcpStream::accept(there, Duration::from_secs(5), first).await;
+            hbb_common::sleep(1.).await;
+            stream.is_ok()
+        });
+        let limit = direct_timeout(false, NATS[1], NATS[1] as i32, true, 0, 300);
+        let direct = direct_attempt(true, udp_nat_connect(here, "UDP", limit)).await;
+        assert_eq!(direct.map(|c| c.2).unwrap(), "UDP");
+        assert!(other.await.unwrap());
+
+        // The hole opens, and then nothing more comes.
+        let (here, there) = pair().await;
+        let other = tokio::spawn(async move {
+            hbb_common::sleep(1.5).await;
+            crate::punch_udp(there.clone(), true).await.ok();
+            hbb_common::sleep(5.).await;
+        });
+        let start = Instant::now();
+        let direct = direct_attempt(true, udp_nat_connect(here, "UDP", limit)).await;
+        assert!(direct.is_err());
+        let took = start.elapsed();
+        assert!(took < Duration::from_millis(3_500), "{took:?}");
+        other.abort();
+    }
 }
 
 #[cfg(test)]

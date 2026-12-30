@@ -1,11 +1,13 @@
-//! What each DeskInvolve app may do. The flavour is a constant from `hbb_common::brand`, so
-//! these answers cannot be changed by a file, a setting, the exe's name or the command line.
+//! What DeskInvolve may do. These answers cannot be changed by a file, a setting, the exe's name or
+//! the command line. Which direction is possible at the moment is decided by [`reachable`] and by
+//! `role_lock`.
 
 use hbb_common::{
     bail,
-    brand::{IS_SUPPORT, IS_TEAM, SERVER},
+    brand::SERVER,
     config::RELAY_PORT,
     socket_client::check_port,
+    tokio,
     ResultType,
 };
 use base::message_proto::{login_request, LoginRequest};
@@ -15,7 +17,7 @@ use std::{
 };
 
 pub const NOT_A_COMPUTER_ID: &str =
-    "Please enter the ID shown in DeskInvolve Support on the other computer. It is a number.";
+    "Please enter the ID shown in DeskInvolve on the other computer. It is a number.";
 
 pub const NAME_NOT_ALLOWED: &str =
     "Please use your own name in DeskInvolve. Names that look like a company or this app are not accepted.";
@@ -26,6 +28,9 @@ const MAX_MARKS: usize = 4;
 
 /// Shown to a caller who wanted something that needs an answer here.
 pub const NOBODY_ACCEPTED: &str = "Nobody at the other computer accepted.";
+/// Shown to a caller while the other computer itself is connected to one.
+pub const NOT_NOW: &str =
+    "The other computer cannot be reached right now. Please try again in a few seconds.";
 /// How long the question for the camera, a terminal or a tunnel stays open.
 pub const ACCEPT_LIMIT: Duration = Duration::from_secs(60);
 
@@ -41,9 +46,11 @@ const QUIET_AFTER_SESSION: Duration = Duration::from_secs(5);
 /// counts as closed.
 #[derive(Default)]
 struct Lease {
-    /// When the Support window last said that it is open. `None` after it said that it is not.
+    /// When the "Get help" screen last said that it is open. `None` after it said that it is not.
     said: Option<Instant>,
     asked: Option<Instant>,
+    /// It got new time without saying anything. Only once, until it speaks again.
+    renewed: bool,
 }
 
 impl Lease {
@@ -56,8 +63,9 @@ impl Lease {
         };
         if let Some(before) = self.asked.replace(now) {
             let held_up = now.saturating_duration_since(before) > OPEN_LEASE / 2;
-            if held_up && open_at(self.said, before) {
+            if held_up && !self.renewed && open_at(self.said, before) {
                 self.said = Some(now);
+                self.renewed = true;
             }
         }
         open_at(self.said, now)
@@ -89,6 +97,7 @@ fn app_window_at(open: bool, in_session: bool, now: Instant) {
     // One that is open stays open during its own session.
     let may_open = lease.is_open(now) || (!in_session && quiet);
     lease.said = (open && may_open).then_some(now);
+    lease.renewed = false;
 }
 
 /// A connection to this server, perhaps from a window with "Get help". When it ends, the window was
@@ -97,17 +106,50 @@ fn app_window_at(open: bool, in_session: bool, now: Instant) {
 #[derive(Default)]
 pub struct WindowConnection {
     open: bool,
+    /// When the old Support app was looked for and not found.
+    without_old_app: Option<Instant>,
 }
 
 #[cfg(not(target_os = "ios"))]
 impl WindowConnection {
     pub fn said(&mut self, open: bool) {
+        let open = open && !self.beside_old_app(Instant::now());
         // Held until the end, so that the end of an old window cannot overtake this.
         let mut windows = OPEN_WINDOWS.lock().unwrap();
         *windows = *windows + open as usize - self.open as usize;
         self.open = open;
         app_window(open);
     }
+
+    /// "Get help" does not open beside the old Support app: Accept would be refused, and the person
+    /// should learn that before somebody waits. It opens by itself once the old app is gone,
+    /// because the window says every second that it is open. The screen says why (`old-app`).
+    ///
+    /// Known limit: an old app that is started during a session does not end that session.
+    fn beside_old_app(&mut self, now: Instant) -> bool {
+        if !crate::server::AUTHED_CONNS.lock().unwrap().is_empty() {
+            return false;
+        }
+        let known = |at: Instant| now.saturating_duration_since(at) < LOOK_FOR_OLD_APP;
+        if self.without_old_app.map_or(false, known) {
+            return false;
+        }
+        let runs = old_app_runs();
+        self.without_old_app = (!runs).then_some(now);
+        runs
+    }
+}
+
+/// How often it is looked for while "Get help" is open. A login looks as well.
+#[cfg(not(target_os = "ios"))]
+const LOOK_FOR_OLD_APP: Duration = Duration::from_secs(3);
+
+/// Also when that cannot be found out.
+fn old_app_runs() -> bool {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    return crate::other_servers::old_app().refusal().is_some();
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    false
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -133,6 +175,30 @@ pub fn last_session_ended() {
 /// in: no question is shown and the one-time password does not work.
 pub fn help_is_open() -> bool {
     window_is_open(Instant::now())
+}
+
+/// Whether somebody may come in by a question or the one-time password at this moment. For a login:
+/// looks for the old Support app, but not more than once a second, however many callers knock.
+pub async fn help_takes_callers() -> bool {
+    const SHARED: Duration = Duration::from_secs(1);
+    lazy_static::lazy_static! {
+        /// When it was looked for, and whether it ran.
+        static ref LOOKED: tokio::sync::Mutex<Option<(Instant, bool)>> = Default::default();
+    }
+    if !help_is_open() {
+        return false;
+    }
+    let mut looked = LOOKED.lock().await;
+    let runs = match *looked {
+        Some((at, runs)) if at.elapsed() < SHARED => runs,
+        _ => {
+            // Without an answer nobody comes in.
+            let runs = tokio::task::spawn_blocking(old_app_runs).await.unwrap_or(true);
+            *looked = Some((Instant::now(), runs));
+            runs
+        }
+    };
+    !runs
 }
 
 fn window_is_open(now: Instant) -> bool {
@@ -245,7 +311,7 @@ fn config_is_on(option: &str) -> bool {
 }
 
 /// Permissions of the controlled side that nothing can switch on. Remote printing does not exist
-/// in either app. In Support also not:
+/// in this app. Also not:
 /// * privacy mode and blocked input would take away the person's view of the session and the
 ///   Disconnect button;
 /// * outside Windows, "audio" is the microphone.
@@ -254,21 +320,19 @@ pub fn never_allowed(option: &str) -> bool {
     if option == keys::OPTION_ENABLE_REMOTE_PRINTER {
         return true;
     }
-    IS_SUPPORT
-        && (option == keys::OPTION_ENABLE_PRIVACY_MODE
-            || option == keys::OPTION_ENABLE_BLOCK_INPUT
-            || (option == keys::OPTION_ENABLE_AUDIO && !cfg!(windows)))
+    option == keys::OPTION_ENABLE_PRIVACY_MODE
+        || option == keys::OPTION_ENABLE_BLOCK_INPUT
+        || (option == keys::OPTION_ENABLE_AUDIO && !cfg!(windows))
 }
 
 /// The camera, a terminal and a tunnel into the network always need a new Accept from the person
 /// here, also with the one-time password and with permanent access.
 pub fn needs_accept(login: &LoginRequest) -> bool {
     use login_request::Union::*;
-    IS_SUPPORT
-        && matches!(
-            login.union,
-            Some(ViewCamera(_)) | Some(Terminal(_)) | Some(PortForward(_))
-        )
+    matches!(
+        login.union,
+        Some(ViewCamera(_)) | Some(Terminal(_)) | Some(PortForward(_))
+    )
 }
 
 /// What a caller says about themselves, made safe to show: one line, no invisible or
@@ -382,22 +446,6 @@ fn look_alike(c: char) -> char {
     }
 }
 
-/// Used by everything that registers, listens or installs a service.
-pub fn require_support(what: &str) -> ResultType<()> {
-    if !IS_SUPPORT {
-        bail!("DeskInvolve (Team) does not {what}");
-    }
-    Ok(())
-}
-
-/// Used by everything that controls another computer.
-pub fn require_team(what: &str) -> ResultType<()> {
-    if !IS_TEAM {
-        bail!("DeskInvolve Support does not {what}");
-    }
-    Ok(())
-}
-
 /// The relay to use, always our own. The other computer names one too, and must not be able to
 /// send this one to an address of its choice. An empty name means ours.
 pub fn own_relay(named: &str) -> ResultType<String> {
@@ -418,11 +466,8 @@ pub fn computer_id(text: &str) -> Option<String> {
 
 /// The ID in a `deskinvolve://` link: `deskinvolve://123456789` or
 /// `deskinvolve://connect/123456789`. Anything more (a password, a server, an option) makes the
-/// whole link invalid. The Support app has no links at all.
+/// whole link invalid.
 pub fn link_computer_id(link: &str) -> Option<String> {
-    if !IS_TEAM {
-        return None;
-    }
     let rest = link.strip_prefix("deskinvolve://")?;
     let rest = rest.strip_prefix("connect/").unwrap_or(rest);
     let rest = rest.strip_suffix('/').unwrap_or(rest);
@@ -432,8 +477,9 @@ pub fn link_computer_id(link: &str) -> Option<String> {
     computer_id(rest)
 }
 
-/// Needed to install, remove and start the apps, and to ask for their version.
-const BOTH: &[&str] = &[
+/// `--connect` is not here, see [`command_line_allowed`].
+const COMMANDS: &[&str] = &[
+    // To install, remove and start the app, and to ask for its version.
     "--version",
     "--build-date",
     "--noinstall",
@@ -445,10 +491,7 @@ const BOTH: &[&str] = &[
     "--remove",
     "--check-hwcodec-config",
     "-gtk-sudo",
-];
-
-/// The parts that let this computer be controlled.
-const SUPPORT_ONLY: &[&str] = &[
+    // The parts that let this computer be controlled.
     "--server",
     "--service",
     "--install-service",
@@ -463,30 +506,27 @@ const SUPPORT_ONLY: &[&str] = &[
     "--get-id",
     "--elevate",
     "--run-as-system",
-    "--quick_support",
     "--no-server",
 ];
 
-/// The Team app opens one thing from outside: a question whether to connect to an ID.
-const TEAM_ONLY: &[&str] = &["--connect"];
-
-/// Decides about a whole command line (without the program's own name). Upstream's `--password`,
+/// Decides about a whole command line (without the program's own name). From outside, one thing can
+/// be opened: a question whether to connect to an ID. Upstream's `--password`,
 /// `--config`, `--option`, `--set-id`, `--assign`, `--deploy` and `--update` are in no list:
 /// they would allow shared passwords, another server or upstream's updater.
 pub fn command_line_allowed(args: &[String]) -> bool {
+    // `core_main` looks for this one anywhere in the line.
+    if let Some(at) = args.iter().position(|arg| arg == "--connect") {
+        // The portable app puts its own argument first.
+        let alone = at == 0 || (at == 1 && args[0] == "--noinstall");
+        return alone && args.len() == at + 2 && computer_id(&args[at + 1]).is_some();
+    }
     let Some(first) = args.first() else {
         return true;
     };
     if link_computer_id(first).is_some() {
         return args.len() == 1;
     }
-    if first == "--connect" {
-        return IS_TEAM && args.len() == 2 && computer_id(&args[1]).is_some();
-    }
-    let extra = if IS_SUPPORT { SUPPORT_ONLY } else { TEAM_ONLY };
-    BOTH.contains(&first.as_str())
-        || extra.contains(&first.as_str())
-        || (IS_SUPPORT && first.starts_with("--portable-service-shmem-name="))
+    COMMANDS.contains(&first.as_str()) || first.starts_with("--portable-service-shmem-name=")
 }
 
 #[cfg(test)]
@@ -502,15 +542,13 @@ pub mod tests {
         *LAST_SESSION_END.lock().unwrap() = None;
         *LEASE.lock().unwrap() = Lease {
             said: Some(Instant::now()),
-            asked: None,
+            ..Default::default()
         };
     }
 
     #[test]
     fn rule_4_get_help_cannot_open_during_a_session_or_shortly_after() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
         let closed = || {
@@ -552,11 +590,45 @@ pub mod tests {
     /// With the real server side, as after Quit of the window beside an installed service.
     #[tokio::test(flavor = "multi_thread")]
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    async fn get_help_opens_by_itself_once_the_old_app_is_gone() {
+        use crate::other_servers::{tests::old_app_is, OldApp};
+        crate::click_clock::alone();
+        *LEASE.lock().unwrap() = Default::default();
+        *LAST_SESSION_END.lock().unwrap() = None;
+        let mut window = WindowConnection::default();
+        // What an earlier login was told no longer counts.
+        let later = || tokio::time::sleep(Duration::from_millis(1_050));
+        later().await;
+        for is in [OldApp::Runs, OldApp::Unknown] {
+            old_app_is(is);
+            window.said(true);
+            assert!(!help_is_open() && !help_takes_callers().await, "{is:?}");
+        }
+        old_app_is(OldApp::Gone);
+        window.said(true);
+        assert!(help_is_open() && help_takes_callers().await);
+        // It starts while nobody is connected. A login sees it after a second, the window soon.
+        old_app_is(OldApp::Runs);
+        assert!(help_takes_callers().await, "not looked for at every login");
+        later().await;
+        assert!(!help_takes_callers().await);
+        window.said(true);
+        assert!(help_is_open(), "not looked for every second");
+        let now = Instant::now();
+        assert!(!window.beside_old_app(now + LOOK_FOR_OLD_APP / 2));
+        assert!(window.beside_old_app(now + LOOK_FOR_OLD_APP));
+        window.said(true);
+        assert!(!help_is_open());
+        old_app_is(OldApp::Gone);
+        later().await;
+        drop(window);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     async fn rule_2_a_window_that_was_quit_is_closed_at_once() {
         use crate::ipc::{connect, new_listener, start_with_listener, Data};
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         crate::trusted_devices::tests::initialize_config();
         *LEASE.lock().unwrap() = Default::default();
         *LAST_SESSION_END.lock().unwrap() = None;
@@ -626,15 +698,14 @@ pub mod tests {
 
     #[test]
     fn waking_up_gives_the_window_its_time_again() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         let start = Instant::now();
         let at = |s| start + Duration::from_secs(s);
         let open_since = |s| {
             *LEASE.lock().unwrap() = Lease {
                 said: Some(at(s)),
                 asked: Some(at(s)),
+                renewed: false,
             }
         };
         let silent = |from, to| (from..to).for_each(|s| assert!(window_is_open(at(s)), "{s}"));
@@ -655,8 +726,18 @@ pub mod tests {
         open_since(0);
         silent(1, 8);
         assert!(!window_is_open(at(8)));
-        // Closed before the sleep, by the person or by silence: stays closed.
         assert!(!window_is_open(at(3600)));
+        // A busy computer asks only every five seconds: a silent window still closes.
+        open_since(0);
+        assert!(window_is_open(at(5)) && window_is_open(at(10)));
+        assert!(!window_is_open(at(15)));
+        // It spoke again, so the next sleep counts as before.
+        open_since(0);
+        assert!(window_is_open(at(3600)));
+        app_window_at(true, false, at(3601));
+        assert!(window_is_open(at(7200)));
+        assert!(!window_is_open(at(7208)));
+        // Closed before the sleep, by the person or by silence: stays closed.
         open_since(0);
         app_window_at(false, false, at(1));
         assert!(!window_is_open(at(3600)));
@@ -683,7 +764,7 @@ pub mod tests {
         }
         // The runner answers this one itself, before anything of ours.
         assert!(seen.remove("--service-control"));
-        // Recordings and the remote printer: neither app has them.
+        // Recordings and the remote printer: the app has neither.
         for refused in ["--play", "--install-remote-printer"] {
             seen.remove(refused);
             assert!(!command_line_allowed(&args(refused)), "{refused}");
@@ -696,10 +777,8 @@ pub mod tests {
         for known in ["--forget-permanent-access", "--service", "--import-config", "--uninstall", "--tray"] {
             assert!(seen.contains(known), "{known} is not found any more: {seen:?}");
         }
-        if IS_SUPPORT {
-            for command in &seen {
-                assert!(command_line_allowed(&[command.clone()]), "{command}");
-            }
+        for command in &seen {
+            assert!(command_line_allowed(&[command.clone()]), "{command}");
         }
     }
 
@@ -781,7 +860,7 @@ pub mod tests {
             "deskinvolve://connect/123456789",
             "deskinvolve://connect/123456789/",
         ] {
-            assert_eq!(link_computer_id(good).is_some(), IS_TEAM, "{good}");
+            assert_eq!(link_computer_id(good).as_deref(), Some("123456789"), "{good}");
         }
         for bad in [
             "deskinvolve://connect/123456789?password=x",
@@ -799,9 +878,7 @@ pub mod tests {
 
     #[test]
     fn only_an_open_window_or_permanent_access_lets_anyone_in() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         use hbb_common::config::Config;
         Config::set_permanent_password("");
         // Started, but no window yet.
@@ -822,24 +899,22 @@ pub mod tests {
         assert!(!reachable_at(now + Duration::from_secs(8)));
         *LEASE.lock().unwrap() = Default::default();
         app_window(false);
-        if IS_SUPPORT {
-            assert!(Config::set_permanent_password(
-                &hbb_common::brand::generate_permanent_password()
-            ));
-            assert!(reachable());
-            // An old copy in the settings of a user does not open the portable app.
-            PERMANENT_ACCESS_WORKS_HERE.store(false, Ordering::SeqCst);
-            assert!(!reachable());
-            PERMANENT_ACCESS_WORKS_HERE.store(true, Ordering::SeqCst);
-            Config::set_option("stop-service".into(), "Y".into());
-            assert!(!reachable());
-            Config::set_option("stop-service".into(), "".into());
-            Config::set_permanent_password("");
-        }
+        assert!(Config::set_permanent_password(
+            &hbb_common::brand::generate_permanent_password()
+        ));
+        assert!(reachable());
+        // An old copy in the settings of a user does not open the portable app.
+        PERMANENT_ACCESS_WORKS_HERE.store(false, Ordering::SeqCst);
+        assert!(!reachable());
+        PERMANENT_ACCESS_WORKS_HERE.store(true, Ordering::SeqCst);
+        Config::set_option("stop-service".into(), "Y".into());
+        assert!(!reachable());
+        Config::set_option("stop-service".into(), "".into());
+        Config::set_permanent_password("");
     }
 
     #[test]
-    fn camera_terminal_and_tunnel_always_ask() {
+    fn rule_14_camera_terminal_and_tunnel_always_ask() {
         let login = |union| LoginRequest {
             union,
             ..Default::default()
@@ -849,7 +924,7 @@ pub mod tests {
             login_request::Union::Terminal(Default::default()),
             login_request::Union::PortForward(Default::default()),
         ] {
-            assert_eq!(needs_accept(&login(Some(asks))), IS_SUPPORT);
+            assert!(needs_accept(&login(Some(asks))));
         }
         let files = login_request::Union::FileTransfer(Default::default());
         assert!(!needs_accept(&login(Some(files))));
@@ -900,25 +975,22 @@ pub mod tests {
     }
 
     #[test]
-    fn support_never_gives_up_view_input_or_microphone() {
+    fn rule_14_nobody_gives_up_view_input_or_microphone() {
         use base::config::keys;
         for option in [
             keys::OPTION_ENABLE_PRIVACY_MODE,
             keys::OPTION_ENABLE_BLOCK_INPUT,
         ] {
-            assert_eq!(never_allowed(option), IS_SUPPORT, "{option}");
+            assert!(never_allowed(option), "{option}");
         }
-        assert_eq!(
-            never_allowed(keys::OPTION_ENABLE_AUDIO),
-            IS_SUPPORT && !cfg!(windows)
-        );
+        assert_eq!(never_allowed(keys::OPTION_ENABLE_AUDIO), !cfg!(windows));
         assert!(!never_allowed(keys::OPTION_ENABLE_KEYBOARD));
         assert!(never_allowed(keys::OPTION_ENABLE_REMOTE_PRINTER));
         assert!(!crate::is_support_remote_print("99.0.0"));
     }
 
     #[test]
-    fn dangerous_commands_are_refused_in_both_apps() {
+    fn dangerous_commands_are_refused() {
         for line in [
             "--password secret",
             "--config host=evil.example,key=x",
@@ -935,6 +1007,14 @@ pub mod tests {
             "--connect 123456789 --password x",
             "--connect 123456789 --switch_uuid x",
             "--connect evil.example:21118",
+            "--connect",
+            "--noinstall --connect evil.example:21118",
+            "--noinstall --connect 123456789 --password x",
+            "--noinstall --connect 123456789 --connect evil.example",
+            "--noinstall --noinstall --connect 123456789",
+            "--version --connect 123456789",
+            "--tray --connect 123456789",
+            "deskinvolve://123456789 --connect 987654321",
             "rustdesk://123456789",
         ] {
             assert!(!command_line_allowed(&args(line)), "{line}");
@@ -944,14 +1024,18 @@ pub mod tests {
     }
 
     #[test]
-    fn each_app_starts_only_its_own_side() {
-        for line in ["--server", "--service", "--install-service", "--cm", "--tray"] {
-            assert_eq!(command_line_allowed(&args(line)), IS_SUPPORT, "{line}");
+    fn the_app_starts_both_sides() {
+        for line in [
+            "--server",
+            "--service",
+            "--install-service",
+            "--cm",
+            "--tray",
+            "--connect 123456789",
+            "--noinstall --connect 123456789",
+            "deskinvolve://123456789",
+        ] {
+            assert!(command_line_allowed(&args(line)), "{line}");
         }
-        for line in ["--connect 123456789", "deskinvolve://123456789"] {
-            assert_eq!(command_line_allowed(&args(line)), IS_TEAM, "{line}");
-        }
-        assert_eq!(require_support("listen").is_ok(), IS_SUPPORT);
-        assert_eq!(require_team("connect").is_ok(), IS_TEAM);
     }
 }

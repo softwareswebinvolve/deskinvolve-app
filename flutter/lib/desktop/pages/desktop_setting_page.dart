@@ -60,13 +60,17 @@ enum SettingsTabKey {
   about,
 }
 
+/// Everything about being helped is on the "Get help" screen, with its checks that no caller presses
+/// it. Upstream's own settings for that side stay away.
+bool get _onlyGivingHelp => true;
+
 class DesktopSettingPage extends StatefulWidget {
   final SettingsTabKey initialTabkey;
   static final List<SettingsTabKey> tabKeys = [
     if (bind.mainGetBuildinOption(key: kOptionHideGeneralSetting) != 'Y')
       SettingsTabKey.general,
     if (!isWeb &&
-        !bind.isOutgoingOnly() &&
+        !_onlyGivingHelp &&
         !bind.isDisableSettings() &&
         bind.mainGetBuildinOption(key: kOptionHideSecuritySetting) != 'Y')
       SettingsTabKey.safety,
@@ -411,10 +415,9 @@ class _GeneralState extends State<_General> {
       controller: scrollController,
       children: [
         if (!isWeb) service(),
-        theme(),
         _Card(title: 'Language', children: [language()]),
         if (!isWeb) hwcodec(),
-        if (!isWeb) record(context),
+        if (!isWeb && !isRecordingHidden()) record(context),
         if (!isWeb) WaylandCard(),
         other(),
         if (!bind.isIncomingOnly()) keyboardShortcuts(),
@@ -488,7 +491,7 @@ class _GeneralState extends State<_General> {
   }
 
   Widget service() {
-    if (bind.isOutgoingOnly()) {
+    if (_onlyGivingHelp) {
       return const Offstage();
     }
 
@@ -517,7 +520,7 @@ class _GeneralState extends State<_General> {
 
   Widget other() {
     final incomingOnly = bind.isIncomingOnly();
-    final outgoingOnly = bind.isOutgoingOnly();
+    final outgoingOnly = _onlyGivingHelp;
     final showAutoUpdate = (isWindows && bind.mainIsInstalled()) ||
     (isMacOS && bind.mainIsInstalled() && bind.mainIsInstalledDaemon(prompt: false) && !bind.isCustomClient());
     final children = <Widget>[
@@ -718,7 +721,7 @@ class _GeneralState extends State<_General> {
   }
 
   Widget wallpaper() {
-    if (bind.isOutgoingOnly()) {
+    if (_onlyGivingHelp) {
       return const Offstage();
     }
 
@@ -798,14 +801,14 @@ class _GeneralState extends State<_General> {
       bool root_dir_exists = map['root_dir_exists']!;
       bool user_dir_exists = map['user_dir_exists']!;
       return _Card(title: 'Recording', children: [
-        if (!bind.isOutgoingOnly())
+        if (!_onlyGivingHelp)
           _OptionCheckBox(context, 'Automatically record incoming sessions',
               kOptionAllowAutoRecordIncoming),
         if (!bind.isIncomingOnly())
           _OptionCheckBox(context, 'Automatically record outgoing sessions',
               kOptionAllowAutoRecordOutgoing,
               isServer: false),
-        if (showRootDir && !bind.isOutgoingOnly())
+        if (showRootDir && !_onlyGivingHelp)
           Row(
             children: [
               Text(
@@ -830,7 +833,7 @@ class _GeneralState extends State<_General> {
           Row(
             children: [
               Text(
-                  '${translate((showRootDir && !bind.isOutgoingOnly()) ? "Outgoing" : "Directory")}:'),
+                  '${translate((showRootDir && !_onlyGivingHelp) ? "Outgoing" : "Directory")}:'),
               Expanded(
                 child: GestureDetector(
                     onTap: user_dir_exists
@@ -1850,7 +1853,7 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
           ),
         );
 
-    final outgoingOnly = bind.isOutgoingOnly();
+    final outgoingOnly = _onlyGivingHelp;
 
     final divider = const Divider(height: 1, indent: 16, endIndent: 16);
     return _Card(
@@ -2768,7 +2771,7 @@ class _WaylandCardState extends State<WaylandCard> {
         final children = [
           if (isLinux &&
               bind.mainIsInstalled() &&
-              !bind.isOutgoingOnly() &&
+              !_onlyGivingHelp &&
               !bind.isDisableSettings() &&
               bind.mainGetCommonSync(key: 'is-drm-capture-supported') ==
                   'true') ...[

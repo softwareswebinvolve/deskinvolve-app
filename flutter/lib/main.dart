@@ -41,7 +41,6 @@ Future<void> main(List<String> args) async {
   earlyAssert();
   WidgetsFlutterBinding.ensureInitialized();
 
-  debugPrint("launch args: $args");
   kBootArgs = List.from(args);
 
   if (!isDesktop) {
@@ -136,6 +135,7 @@ void runMainApp(bool startService) async {
   // register uni links
   await initEnv(kAppTypeMain);
   await defaultToEnglish();
+  await updateOldSmooth();
   checkUpdate();
   // trigger connection status updater
   await bind.mainCheckConnectStatus();
@@ -154,15 +154,10 @@ void runMainApp(bool startService) async {
   WindowOptions windowOptions = getHiddenTitleBarWindowOptions(
       isMainWindow: true, alwaysOnTop: alwaysOnTop);
   windowManager.waitUntilReadyToShow(windowOptions, () async {
-    if (bind.isIncomingOnly()) {
-      // One simple screen of a fixed size, set before the window is placed.
-      await fitMainWindow(wanted: getIncomingOnlyHomeSize());
-    }
     // Restore the location of the main window before window hide or show.
     await restoreWindowPosition(WindowType.Main);
     // The remembered place can be on another screen, or partly outside it.
-    await fitMainWindow(
-        wanted: bind.isIncomingOnly() ? getIncomingOnlyHomeSize() : null);
+    await fitMainWindow();
     // Check the startup argument, if we successfully handle the argument, we keep the main window hidden.
     windowManager.show();
     windowManager.focus();
@@ -173,7 +168,7 @@ void runMainApp(bool startService) async {
     windowManager.setOpacity(1);
     windowManager.setTitle(getWindowName());
     // Do not use `windowManager.setResizable()` here.
-    setResizable(!bind.isIncomingOnly());
+    setResizable(true);
   });
 }
 
@@ -384,7 +379,7 @@ void _runApp(
       debugShowCheckedModeBanner: false,
       title: title,
       theme: MyTheme.lightTheme,
-      darkTheme: MyTheme.darkTheme,
+      darkTheme: MyTheme.lightTheme,
       themeMode: themeMode,
       home: home,
       localizationsDelegates: const [
@@ -411,7 +406,7 @@ void runInstallPage() async {
   await initEnv(kAppTypeMain);
   // The first press on "Install" asks whether a caller can be connected.
   await bind.mainCheckConnectStatus();
-  _runApp('', const InstallPage(), MyTheme.currentThemeMode());
+  _runApp('', const InstallPage(), ThemeMode.light);
   WindowOptions windowOptions =
       getHiddenTitleBarWindowOptions(size: Size(800, 600), center: true);
   windowManager.waitUntilReadyToShow(windowOptions, () async {
@@ -451,26 +446,6 @@ class _AppState extends State<App> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.window.onPlatformBrightnessChanged = () {
-      final userPreference = MyTheme.getThemeModePreference();
-      if (userPreference != ThemeMode.system) return;
-      WidgetsBinding.instance.handlePlatformBrightnessChanged();
-      final systemIsDark =
-          WidgetsBinding.instance.platformDispatcher.platformBrightness ==
-              Brightness.dark;
-      final ThemeMode to;
-      if (systemIsDark) {
-        to = ThemeMode.dark;
-      } else {
-        to = ThemeMode.light;
-      }
-      Get.changeThemeMode(to);
-      // Synchronize the window theme of the system.
-      updateSystemWindowTheme();
-      if (desktopType == DesktopType.main) {
-        bind.mainChangeTheme(dark: to.toShortString());
-      }
-    };
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) => _updateOrientation());
   }
@@ -523,7 +498,7 @@ class _AppState extends State<App> with WidgetsBindingObserver {
               ? '${bind.mainGetAppNameSync()} Web Client V2 (Preview)'
               : bind.mainGetAppNameSync(),
           theme: MyTheme.lightTheme,
-          darkTheme: MyTheme.darkTheme,
+          darkTheme: MyTheme.lightTheme,
           themeMode: MyTheme.currentThemeMode(),
           home: isDesktop
               ? const DesktopTabPage()
@@ -579,12 +554,6 @@ Widget _keepScaleBuilder(BuildContext context, Widget? child) {
 
 _registerEventHandler() {
   if (isDesktop && desktopType != DesktopType.main) {
-    platformFFI.registerEventHandler('theme', 'theme', (evt) async {
-      String? dark = evt['dark'];
-      if (dark != null) {
-        await MyTheme.changeDarkMode(MyTheme.themeModeFromString(dark));
-      }
-    });
     platformFFI.registerEventHandler('language', 'language', (_) async {
       reloadAllWindows();
     });

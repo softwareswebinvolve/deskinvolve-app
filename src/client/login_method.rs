@@ -33,7 +33,8 @@ mod tests {
     use crate::{client, flutter::FlutterHandler, ui_session_interface::Session};
     use base::message_proto::{Hash, Message, PeerInfo};
     use hbb_common::{
-        config::PeerConfig, protobuf::Message as _, rendezvous_proto::ConnType, tcp::FramedStream,
+        config::{Config, PeerConfig},
+        protobuf::Message as _, rendezvous_proto::ConnType, tcp::FramedStream,
         tokio, Stream,
     };
 
@@ -59,9 +60,6 @@ mod tests {
 
     #[test]
     fn session_creation_initializes_login_method() {
-        if hbb_common::brand::IS_SUPPORT {
-            return; // the Support app creates no sessions, see `flutter::session_add`
-        }
         let remote_id = hbb_common::config::LocalConfig::get_remote_id();
         for method in ["", "request-approval"] {
             let session_id = uuid::Uuid::new_v4();
@@ -115,9 +113,6 @@ mod tests {
 
     #[tokio::test]
     async fn configured_passwords_are_skipped_only_for_the_selected_connection() {
-        if hbb_common::brand::IS_SUPPORT {
-            return; // the Support app opens no connections, see `policy::require_team`
-        }
         for conn_type in [
             ConnType::DEFAULT_CONN,
             ConnType::FILE_TRANSFER,
@@ -167,9 +162,6 @@ mod tests {
 
     #[tokio::test]
     async fn no_windows_password_leaves_this_computer() {
-        if hbb_common::brand::IS_SUPPORT {
-            return; // the Support app opens no connections, see `policy::require_team`
-        }
         let session = Session::<FlutterHandler>::default();
         {
             let mut lc = session.lc.write().unwrap();
@@ -210,83 +202,64 @@ mod tests {
         assert!(!sent.contains("administrator") && !sent.contains("os password"));
     }
 
-    #[test]
-    fn request_approval_does_not_save_personal_ab_password() {
-        // Other tests rename the app once, which moves the folder of the settings.
-        crate::trusted_devices::tests::initialize_config();
-        if hbb_common::brand::IS_SUPPORT {
-            return; // the Support app opens no connections, see `policy::require_team`
-        }
-        for request_approval in [false, true] {
-            let mut lc = client::LoginConfigHandler::default();
-            lc.id = format!("request-approval-ab-password-test-{}", uuid::Uuid::new_v4());
-            lc.password = vec![3; 32];
-            lc.password_source = client::PasswordSource::PersonalAb(lc.password.clone());
-            if request_approval {
-                assert!(lc.set_login_method("request-approval"));
-            }
-            lc.handle_peer_info(&PeerInfo::default());
-            let saved = PeerConfig::load(&lc.id).password;
-            PeerConfig::remove(&lc.id);
-            assert_eq!(
-                saved,
-                if request_approval {
-                    Vec::new()
-                } else {
-                    lc.password
-                }
-            );
-        }
-    }
-
     #[tokio::test]
-    async fn request_approval_preserves_saved_password() {
+    async fn rule_12_passwords_are_neither_saved_nor_read() {
         // Other tests rename the app once, which moves the folder of the settings.
         crate::trusted_devices::tests::initialize_config();
-        if hbb_common::brand::IS_SUPPORT {
-            return; // the Support app opens no connections, see `policy::require_team`
-        }
-        let (mut stream, mut peer) = connection().await;
-        let id = format!("skip-saved-password-test-{}", uuid::Uuid::new_v4());
-        let mut config = PeerConfig::default();
-        config.password = vec![3; 32];
-        config.store(&id);
+        let id = format!("rule-12-{}", uuid::Uuid::new_v4());
+        let path = Config::path(format!("peers/{id}.toml"));
+        let on_disk = || std::fs::read_to_string(&path).unwrap();
+        // As an older version left it.
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "password = [115, 101, 99, 114, 101, 116]\n").unwrap();
+
         let session = Session::<FlutterHandler>::default();
-        {
-            let mut lc = session.lc.write().unwrap();
-            lc.initialize(
-                id.clone(),
-                ConnType::DEFAULT_CONN,
-                None,
-                false,
-                None,
-                None,
-                None,
-                "",
-            );
-            assert!(!lc.set_login_method("password"));
-            assert!(lc.set_login_method("request-approval"));
-        }
+        session.lc.write().unwrap().initialize(
+            id.clone(),
+            ConnType::DEFAULT_CONN,
+            None,
+            false,
+            None,
+            None,
+            None,
+            "",
+        );
+        let (mut stream, mut peer) = connection().await;
+        let mut trust = Default::default();
+        let hash = Hash::default();
         assert!(
             client::handle_hash(
                 session.lc.clone(),
                 "",
-                Hash::default(),
+                hash,
                 &session,
-                &mut Default::default(),
-                &mut stream,
+                &mut trust,
+                &mut stream
             )
             .await
         );
-        let first = received_password(&mut peer).await;
-        assert!(first.is_empty());
-        session
-            .lc
-            .write()
-            .unwrap()
-            .handle_peer_info(&PeerInfo::default());
-        let saved = PeerConfig::load(&id).password;
+        assert!(received_password(&mut peer).await.is_empty());
+
+        // Typed, and "remember" from whoever may still ask for it.
+        client::handle_login_from_ui(
+            session.lc.clone(),
+            String::new(),
+            String::new(),
+            "their password".into(),
+            true,
+            &mut trust,
+            &mut stream,
+        )
+        .await
+        .unwrap();
+        assert!(!received_password(&mut peer).await.is_empty());
+        let mut lc = session.lc.write().unwrap();
+        lc.password_source = client::PasswordSource::PersonalAb(lc.password.clone());
+        lc.handle_peer_info(&PeerInfo::default());
+        assert!(!lc.password.is_empty(), "needed to connect again");
+        assert!(lc.config.password.is_empty());
+        assert!(on_disk().contains("password = []"), "{}", on_disk());
+        assert!(PeerConfig::load(&id).password.is_empty());
         PeerConfig::remove(&id);
-        assert_eq!(saved, config.password);
     }
 }

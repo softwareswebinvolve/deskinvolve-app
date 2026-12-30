@@ -4,7 +4,7 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/deskinvolve/app.dart' show clickedHere, currentWords, pressRefused;
+import 'package:flutter_hbb/deskinvolve/app.dart' show acceptedHere, clickedHere, currentWords, pressRefused;
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/deskinvolve/connection_screen.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
@@ -628,7 +628,8 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
           onTap: canModify
               ? () => enabled
                   ? onTap?.call(false) // Switching off is never held up.
-                  : checkClickTime(widget.client.id, () => onTap?.call(true))
+                  : checkClickTime(widget.client.id, () => onTap?.call(true),
+                      accept: true)
               : null,
           child: Column(
             mainAxisAlignment: MainAxisAlignment.spaceAround,
@@ -926,33 +927,11 @@ class _CmControlPanel extends StatelessWidget {
   }
 
   buildUnAuthorized(BuildContext context) {
-    final bool canElevate = bind.cmCanElevate();
     final model = Provider.of<ServerModel>(context);
-    final showElevation = canElevate &&
-        model.showElevation &&
-        client.type_() == ClientType.remote &&
-        bind.mainGetBuildinOption(
-                key: kOptionHideElevateButtonInAcceptWindow) !=
-            'Y';
     final showAccept = model.approveMode != 'password';
     return Column(
       mainAxisAlignment: MainAxisAlignment.end,
       children: [
-        Offstage(
-          offstage: !showElevation || !showAccept,
-          child: buildButton(context, color: Colors.green[700], onClick: () {
-            handleAccept(context);
-            handleElevate(context);
-          },
-              text: 'Accept and Elevate',
-              icon: Icon(
-                Icons.security_rounded,
-                color: Colors.white,
-                size: 14,
-              ),
-              textColor: Colors.white,
-              tooltip: 'accept_and_elevate_btn_tooltip'),
-        ),
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
@@ -1024,11 +1003,11 @@ class _CmControlPanel extends StatelessWidget {
         onTap: () {
           if (onClick == null) return;
           // A click that ends something is never held up, whoever made it.
-          stops ? onClick() : checkClickTime(client.id, onClick);
+          stops ? onClick() : checkClickTime(client.id, onClick, accept: true);
         },
         onTapDown: (details) {
           if (onTapDown == null) return;
-          checkClickTime(client.id, () {
+          checkClickTime(client.id, accept: true, () {
             onTapDown.call(details);
           });
         },
@@ -1074,11 +1053,13 @@ class _CmControlPanel extends StatelessWidget {
 }
 
 /// Runs [callback] only if the person here clicked, not a caller through a running session.
-Future<void> checkClickTime(int id, Function() callback) async {
-  if (await clickedHere(id)) {
+/// [accept] for a button that lets a caller in or gives them more.
+Future<void> checkClickTime(int id, Function() callback,
+    {bool accept = false}) async {
+  if (await (accept ? acceptedHere(id) : clickedHere(id))) {
     callback();
   } else {
-    showToast(pressRefused(currentWords()));
+    showToast(pressRefused(currentWords(), accept: accept));
   }
 }
 
