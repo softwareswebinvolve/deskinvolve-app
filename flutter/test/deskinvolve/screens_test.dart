@@ -140,7 +140,7 @@ void main() {
     ),
     '2-get-help-old-app': (
       Side.getHelp,
-      (_) => getHelp(without: NoPassword.oldApp),
+      (_) => getHelp(without: NoPassword.oldApp, permanent: Permanent.on),
       'on',
       ['blocked', 'permanent-line'],
     ),

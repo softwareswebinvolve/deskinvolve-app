@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
 
 import 'home.dart' show PermanentLine;
@@ -162,7 +164,6 @@ class _SupportHomeViewState extends State<SupportHomeView> {
   bool get _connected =>
       _password.isEmpty && widget.noPassword == NoPassword.connected;
 
-  /// Never without a password, unless it is hidden from somebody who is connected.
   /// Why nobody can get in, instead of the ID and the password. Goes by itself.
   String? _blocked(Words words) => !_real || _password.isNotEmpty
       ? null
@@ -172,6 +173,7 @@ class _SupportHomeViewState extends State<SupportHomeView> {
           _ => null,
         };
 
+  /// Never without a password, unless it is hidden from somebody who is connected.
   bool get _ready =>
       widget.reach == Reach.ready &&
       _id.isNotEmpty &&
