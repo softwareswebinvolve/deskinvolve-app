@@ -8,6 +8,9 @@ change, with its date, is in the
 - **DeskInvolve Support** is for the person who needs help. It can only be connected to.
 - **DeskInvolve** is for the person who helps. It can only connect to others.
 
+The scripts and settings that build the released files are in
+[`deskinvolve/build/`](deskinvolve/build/README.md).
+
 Both are free software under the [AGPL-3.0](LICENCE), without any warranty. The copyright notices of
 Purslane Tech Pte. Ltd. and the RustDesk contributors stay in place. The original README follows.
 

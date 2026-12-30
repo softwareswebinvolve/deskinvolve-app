@@ -1,0 +1,2 @@
+# SHA-256 published by PyPI for the Python 3.12, 64-bit Windows package.
+brotli==1.2.1 --hash=sha256:f5342b8256476554b4045db8b7bf4dc4044d0405485f220f0cd80764bc0d7faf
