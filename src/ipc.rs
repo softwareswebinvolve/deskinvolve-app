@@ -654,6 +654,7 @@ pub(crate) async fn start_with_listener(postfix: &str, mut incoming: Incoming) {
                         }
                     }
                     tokio::spawn(async move {
+                        let mut window = crate::policy::WindowConnection::default();
                         loop {
                             match stream.next().await {
                                 Err(err) => {
@@ -691,6 +692,10 @@ pub(crate) async fn start_with_listener(postfix: &str, mut incoming: Incoming) {
                                             // alive while repeatedly receiving invalid traffic.
                                             break;
                                         }
+                                        continue;
+                                    }
+                                    if let Data::AppWindow(open) = data {
+                                        window.said(open);
                                         continue;
                                     }
                                     handle(data, &mut stream).await;
@@ -974,7 +979,6 @@ async fn handle(data: Data, stream: &mut Connection) {
             }
             allow_err!(stream.send(&Data::NewPermanentPassword(Some(password))).await);
         }
-        Data::AppWindow(open) => crate::policy::app_window(open),
         // Every kind of session counts: our screens show and end them all.
         #[cfg(feature = "flutter")]
         Data::VideoConnCount(None) => {

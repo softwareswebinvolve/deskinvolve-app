@@ -37,10 +37,37 @@ const OPEN_LEASE: Duration = Duration::from_secs(8);
 /// their way.
 const QUIET_AFTER_SESSION: Duration = Duration::from_secs(5);
 
+/// Whether "Get help" is open. In memory only: after a restart of the service or the computer it
+/// counts as closed.
+#[derive(Default)]
+struct Lease {
+    /// When the Support window last said that it is open. `None` after it said that it is not.
+    said: Option<Instant>,
+    asked: Option<Instant>,
+}
+
+impl Lease {
+    /// While the computer slept, the window could not say that it is open. Something asks here
+    /// every second, so a long pause was sleep, or this process itself was held up: the window gets
+    /// its full time again if it counted as open before. On Windows the clock runs on during sleep.
+    fn is_open(&mut self, now: Instant) -> bool {
+        let open_at = |said: Option<Instant>, at: Instant| {
+            said.map_or(false, |said| at.saturating_duration_since(said) < OPEN_LEASE)
+        };
+        if let Some(before) = self.asked.replace(now) {
+            let held_up = now.saturating_duration_since(before) > OPEN_LEASE / 2;
+            if held_up && open_at(self.said, before) {
+                self.said = Some(now);
+            }
+        }
+        open_at(self.said, now)
+    }
+}
+
 lazy_static::lazy_static! {
-    /// When the Support window last said that it is open. In memory only: after a restart of the
-    /// service or the computer it counts as closed.
-    static ref LAST_OPEN: Mutex<Option<Instant>> = Default::default();
+    static ref LEASE: Mutex<Lease> = Default::default();
+    /// How many connections from windows last said that they are open.
+    static ref OPEN_WINDOWS: Mutex<usize> = Default::default();
     /// When the last session on this computer ended.
     static ref LAST_SESSION_END: Mutex<Option<Instant>> = Default::default();
 }
@@ -58,9 +85,43 @@ fn app_window_at(open: bool, in_session: bool, now: Instant) {
     let quiet = LAST_SESSION_END.lock().unwrap().map_or(true, |end| {
         now.saturating_duration_since(end) >= QUIET_AFTER_SESSION
     });
+    let mut lease = LEASE.lock().unwrap();
     // One that is open stays open during its own session.
-    let may_open = window_is_open(now) || (!in_session && quiet);
-    *LAST_OPEN.lock().unwrap() = (open && may_open).then_some(now);
+    let may_open = lease.is_open(now) || (!in_session && quiet);
+    lease.said = (open && may_open).then_some(now);
+}
+
+/// A connection to this server, perhaps from a window with "Get help". When it ends, the window was
+/// quit without a last word: nobody is there any more, unless another window is open.
+#[cfg(not(target_os = "ios"))]
+#[derive(Default)]
+pub struct WindowConnection {
+    open: bool,
+}
+
+#[cfg(not(target_os = "ios"))]
+impl WindowConnection {
+    pub fn said(&mut self, open: bool) {
+        // Held until the end, so that the end of an old window cannot overtake this.
+        let mut windows = OPEN_WINDOWS.lock().unwrap();
+        *windows = *windows + open as usize - self.open as usize;
+        self.open = open;
+        app_window(open);
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+impl Drop for WindowConnection {
+    fn drop(&mut self) {
+        if !self.open {
+            return;
+        }
+        let mut windows = OPEN_WINDOWS.lock().unwrap();
+        *windows -= 1;
+        if *windows == 0 {
+            app_window(false);
+        }
+    }
 }
 
 /// Called under the lock of `AUTHED_CONNS` when the last session has gone from it.
@@ -75,34 +136,14 @@ pub fn help_is_open() -> bool {
 }
 
 fn window_is_open(now: Instant) -> bool {
-    LAST_OPEN
-        .lock()
-        .unwrap()
-        .map_or(false, |last| now.saturating_duration_since(last) < OPEN_LEASE)
+    LEASE.lock().unwrap().is_open(now)
 }
 
 /// Whether anyone may connect to this computer now. Our screens tell people to close the app when
 /// a call feels wrong, so closing it has to end sessions and keep everyone out, also when the
 /// installed service runs on. Permanent access is the one exception, and the screens say so.
 pub fn reachable() -> bool {
-    lazy_static::lazy_static! {
-        static ref LAST_CHECK: Mutex<Option<Instant>> = Default::default();
-    }
-    let now = Instant::now();
-    if let Some(last) = LAST_CHECK.lock().unwrap().replace(now) {
-        fresh_time_after_sleep(last, now);
-    }
-    reachable_at(now)
-}
-
-/// While the computer slept, the window could not say that it is open. This is checked every
-/// second, so a long pause was sleep, or this process itself was held up: the window gets its full
-/// time again if it counted as open before. On Windows the clock runs on during sleep.
-fn fresh_time_after_sleep(last_check: Instant, now: Instant) {
-    let held_up = now.saturating_duration_since(last_check) > OPEN_LEASE / 2;
-    if held_up && window_is_open(last_check) {
-        *LAST_OPEN.lock().unwrap() = Some(now);
-    }
+    reachable_at(Instant::now())
 }
 
 /// Whether a permanent password in the settings counts in this process. On Windows permanent
@@ -459,7 +500,10 @@ pub mod tests {
     /// Opens "Get help" whatever happened in the test before.
     pub fn open_help() {
         *LAST_SESSION_END.lock().unwrap() = None;
-        *LAST_OPEN.lock().unwrap() = Some(Instant::now());
+        *LEASE.lock().unwrap() = Lease {
+            said: Some(Instant::now()),
+            asked: None,
+        };
     }
 
     #[test]
@@ -470,7 +514,7 @@ pub mod tests {
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
         let closed = || {
-            *LAST_OPEN.lock().unwrap() = None;
+            *LEASE.lock().unwrap() = Default::default();
             *LAST_SESSION_END.lock().unwrap() = None;
         };
         closed();
@@ -497,9 +541,64 @@ pub mod tests {
         assert!(!window_is_open(at(30_001)));
         closed();
         app_window_at(true, false, at(40_000));
+        for s in 41..48 {
+            assert!(window_is_open(at(s * 1_000)));
+        }
         app_window_at(true, true, at(48_000));
         assert!(!window_is_open(at(48_000)));
         closed();
+    }
+
+    /// With the real server side, as after Quit of the window beside an installed service.
+    #[tokio::test(flavor = "multi_thread")]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    async fn rule_2_a_window_that_was_quit_is_closed_at_once() {
+        use crate::ipc::{connect, new_listener, start_with_listener, Data};
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::trusted_devices::tests::initialize_config();
+        *LEASE.lock().unwrap() = Default::default();
+        *LAST_SESSION_END.lock().unwrap() = None;
+        let incoming = new_listener("").await.unwrap();
+        let server = tokio::spawn(start_with_listener("", incoming));
+        let becomes = |open| async move {
+            let start = Instant::now();
+            while help_is_open() != open {
+                assert!(start.elapsed() < Duration::from_secs(1), "{open}");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let stays_open = || async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(help_is_open());
+        };
+        let mut old = connect(1_000, "").await.unwrap();
+        old.send(&Data::AppWindow(true)).await.unwrap();
+        becomes(true).await;
+        // One that never said anything, like the tray.
+        drop(connect(1_000, "").await.unwrap());
+        stays_open().await;
+        // The old one ends after the next one has opened.
+        let mut new = connect(1_000, "").await.unwrap();
+        for _ in 0..3 {
+            new.send(&Data::AppWindow(true)).await.unwrap();
+        }
+        stays_open().await;
+        drop(old);
+        stays_open().await;
+        drop(new);
+        becomes(false).await;
+        // Closed as usual before it was quit.
+        let mut last = connect(1_000, "").await.unwrap();
+        last.send(&Data::AppWindow(true)).await.unwrap();
+        becomes(true).await;
+        last.send(&Data::AppWindow(false)).await.unwrap();
+        becomes(false).await;
+        drop(last);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(*OPEN_WINDOWS.lock().unwrap(), 0);
+        server.abort();
     }
 
     #[test]
@@ -532,23 +631,36 @@ pub mod tests {
             .unwrap_or_else(|e| e.into_inner());
         let start = Instant::now();
         let at = |s| start + Duration::from_secs(s);
-        app_window(false);
-        *LAST_OPEN.lock().unwrap() = Some(start);
-        fresh_time_after_sleep(at(1), at(3600));
-        assert!(window_is_open(at(3607)));
+        let open_since = |s| {
+            *LEASE.lock().unwrap() = Lease {
+                said: Some(at(s)),
+                asked: Some(at(s)),
+            }
+        };
+        let silent = |from, to| (from..to).for_each(|s| assert!(window_is_open(at(s)), "{s}"));
+        *LAST_SESSION_END.lock().unwrap() = None;
+        open_since(0);
+        silent(3600, 3608);
         assert!(!window_is_open(at(3608)), "it has to speak again");
-        // Checked every second as usual: no extra time.
-        *LAST_OPEN.lock().unwrap() = Some(start);
-        for s in 1..12 {
-            fresh_time_after_sleep(at(s - 1), at(s));
-        }
-        assert!(!window_is_open(at(11)));
+        // The screen speaks before anything else asks, during its own session.
+        open_since(0);
+        app_window_at(true, true, at(3600));
+        silent(3601, 3608);
+        assert!(!window_is_open(at(3608)));
+        // It says "closed" first, and that is not forgotten.
+        open_since(0);
+        app_window_at(false, true, at(3600));
+        assert!(!window_is_open(at(3600)));
+        // Asked every second as usual: no extra time.
+        open_since(0);
+        silent(1, 8);
+        assert!(!window_is_open(at(8)));
         // Closed before the sleep, by the person or by silence: stays closed.
-        fresh_time_after_sleep(at(11), at(3600));
         assert!(!window_is_open(at(3600)));
-        app_window(false);
-        fresh_time_after_sleep(at(1), at(3600));
+        open_since(0);
+        app_window_at(false, false, at(1));
         assert!(!window_is_open(at(3600)));
+        *LEASE.lock().unwrap() = Default::default();
     }
 
     /// The msi, the install scripts and the service start our own program with these.
@@ -704,8 +816,11 @@ pub mod tests {
         // Quit or killed: nothing is said any more.
         app_window(true);
         let now = Instant::now();
-        assert!(reachable_at(now + Duration::from_secs(7)));
+        for s in 1..8 {
+            assert!(reachable_at(now + Duration::from_secs(s)));
+        }
         assert!(!reachable_at(now + Duration::from_secs(8)));
+        *LEASE.lock().unwrap() = Default::default();
         app_window(false);
         if IS_SUPPORT {
             assert!(Config::set_permanent_password(

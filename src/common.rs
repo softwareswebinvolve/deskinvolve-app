@@ -720,10 +720,9 @@ pub fn test_nat_type() {
     use std::sync::atomic::{AtomicBool, Ordering};
     std::thread::spawn(move || {
         static IS_RUNNING: AtomicBool = AtomicBool::new(false);
-        if IS_RUNNING.load(Ordering::SeqCst) {
+        if IS_RUNNING.swap(true, Ordering::SeqCst) {
             return;
         }
-        IS_RUNNING.store(true, Ordering::SeqCst);
 
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         crate::ipc::get_socks_ws();
@@ -734,27 +733,64 @@ pub fn test_nat_type() {
             return;
         }
 
-        let mut i = 0;
-        loop {
-            match test_nat_type_() {
-                Ok(true) => break,
+        test_nat_while(
+            || config::is_outgoing_only() || crate::policy::reachable(),
+            || match test_nat_type_() {
+                Ok(true) => true,
                 Err(err) => {
                     log::error!("test nat: {}", err);
+                    Config::get_nat_type() != 0
                 }
-                _ => {}
-            }
-            if Config::get_nat_type() != 0 {
-                break;
-            }
-            i = i * 2 + 1;
-            if i > 300 {
-                i = 300;
-            }
-            std::thread::sleep(std::time::Duration::from_secs(i));
-        }
+                _ => Config::get_nat_type() != 0,
+            },
+            || std::thread::sleep(std::time::Duration::from_secs(1)),
+        );
 
         IS_RUNNING.store(false, Ordering::SeqCst);
     });
+}
+
+/// Our server does not hear from a computer that nobody may connect to, so this ends with "Get
+/// help". Opening it starts it again.
+fn test_nat_while(may: impl Fn() -> bool, mut done: impl FnMut() -> bool, second: impl Fn()) {
+    let mut pause = 0;
+    while may() && !done() {
+        pause = (pause * 2 + 1).min(300);
+        for _ in 0..pause {
+            second();
+            if !may() {
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod nat_test_tests {
+    use super::test_nat_while;
+    use std::cell::Cell;
+
+    /// The seconds in which our server was asked, with "Get help" open until `closes`.
+    fn asked(closes: u64, answers: u64) -> (Vec<u64>, u64) {
+        let now = Cell::new(0);
+        let mut asked = vec![];
+        test_nat_while(
+            || now.get() < closes,
+            || {
+                asked.push(now.get());
+                now.get() >= answers
+            },
+            || now.set(now.get() + 1),
+        );
+        (asked, now.get())
+    }
+
+    #[test]
+    fn our_server_is_not_asked_after_get_help_was_closed() {
+        assert_eq!(asked(0, 0), (vec![], 0), "never open");
+        assert_eq!(asked(9, 99), (vec![0, 1, 4], 9), "ready to start again at once");
+        assert_eq!(asked(99, 3), (vec![0, 1, 4], 4), "it answered");
+    }
 }
 
 #[tokio::main(flavor = "current_thread")]
