@@ -617,6 +617,32 @@ class Words {
     return null;
   }
 
+  // The bar over the other person's screen
+  String get screens => _('Screens', 'स्क्रीन');
+  String get allScreens => _('All', 'सभी');
+  String get chat => _('Chat', 'चैट');
+  String get end => _('End', 'बंद करें');
+  String get showButtons => _('Show all buttons', 'सारे बटन दिखाएं');
+  String get linkGood => _('Good', 'अच्छा');
+  String get linkSlow => _('Slow', 'धीमा');
+  String get linkReconnecting => _('Reconnecting', 'फिर जुड़ रहा है');
+  String delay(String ms) => _('Delay: $ms ms', 'देरी: $ms ms');
+  String codec(String name) => _('Codec: $name', 'कोडेक: $name');
+  String get fit => _('Fit', 'विंडो में पूरा');
+  String get actualSize => _('Actual size', 'असली आकार');
+  String get fullScreen => _('Full screen', 'पूरी स्क्रीन');
+  String get leaveFullScreen =>
+      _('Leave full screen', 'पूरी स्क्रीन से बाहर आएं');
+  String get ctrlAltDel => _('Ctrl+Alt+Del', 'Ctrl+Alt+Del');
+  String get askAdmin =>
+      _('Ask for administrator rights', 'एडमिन की अनुमति मांगें');
+  String get pasteTyping => _('Paste as typing', 'टाइप करके पेस्ट करें');
+  String get refresh => _('Refresh', 'रिफ़्रेश करें');
+  String get restartTheirs => _('Restart computer', 'कंप्यूटर रीस्टार्ट करें');
+  String get restartAsk =>
+      _('Restart their computer now?', 'उनका कंप्यूटर अभी रीस्टार्ट करें?');
+  String get restart => _('Restart', 'रीस्टार्ट करें');
+
   // Installing on Windows
   String get installTitle =>
       _('Install DeskInvolve', 'DeskInvolve इंस्टॉल करें');
