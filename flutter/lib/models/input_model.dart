@@ -1135,10 +1135,19 @@ class InputModel {
 
   Future<void> _sendShortcutMenuControl(
       bool down, Set<LogicalKeyboardKey> pressed, bool swapCtrlCmd) {
+    // One that comes after its own release would stay down.
+    void ifLate() => keyQueue.post(
+        () => _shortcutMenuControl(false, const {}, swapCtrlCmd)());
+    return keyQueue.add(_shortcutMenuControl(down, pressed, swapCtrlCmd),
+        typed: down, ifLate: down ? ifLate : null);
+  }
+
+  Future<void> Function() _shortcutMenuControl(
+      bool down, Set<LogicalKeyboardKey> pressed, bool swapCtrlCmd) {
     // Choose the pre-swap key that reaches Windows as Ctrl.
     if (isWebDesktop) {
       final lockModes = _buildLockModes(false);
-      return keyQueue.add(() => bind.sessionHandleFlutterKeyEvent(
+      return () => bind.sessionHandleFlutterKeyEvent(
         sessionId: sessionId,
         character: '',
         usbHid: (swapCtrlCmd
@@ -1148,9 +1157,9 @@ class InputModel {
             0xFFFF,
         lockModes: lockModes,
         downOrUp: down,
-      ));
+      );
     }
-    return keyQueue.add(() => bind.sessionInputKey(
+    return () => bind.sessionInputKey(
       sessionId: sessionId,
       name: swapCtrlCmd ? 'Meta' : 'VK_CONTROL',
       down: down,
@@ -1171,7 +1180,7 @@ class InputModel {
             LogicalKeyboardKey.metaLeft,
             LogicalKeyboardKey.metaRight
           }.contains),
-    ));
+    );
   }
 
   void _syncFlutterShortcutModifiersAfterViewOnly(PhysicalKeyboardKey incoming,
@@ -1365,6 +1374,7 @@ class InputModel {
         (this.alt, this.ctrl, this.shift, this.command);
     keyQueue.key(('name', name),
         down: down ?? false,
+        click: press ?? true,
         send: () => bind.sessionInputKey(
             sessionId: sessionId,
             name: name,

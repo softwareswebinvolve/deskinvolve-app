@@ -43,10 +43,21 @@ for target in "$@"; do
            { echo "WRONG LINK TYPE in $target"; bad=1; } ;;
     esac
   fi
-  # A cached build of the hwcodec crate would keep an older library.
-  if [[ "$target" == *.app ]] && ! LC_ALL=C grep -aqF "$ffmpeg" \
-    "$target/Contents/Frameworks/liblibrustdesk.dylib"; then
-    echo "OLD FFmpeg in $target, not \"$ffmpeg\": run cargo clean -p hwcodec and build again"; bad=1
+  # A cached build of the hwcodec crate would keep an older library, perhaps for one chip only.
+  if [[ "$target" == *.app ]]; then
+    lib="$target/Contents/Frameworks/liblibrustdesk.dylib"
+    archs=$(lipo -archs "$lib")
+    for arch in $archs; do
+      half="$lib"
+      if [ "$arch" != "$archs" ]; then
+        half=$(mktemp); lipo "$lib" -thin "$arch" -output "$half"
+      fi
+      if ! LC_ALL=C grep -aqF "$ffmpeg" "$half"; then
+        echo "OLD FFmpeg ($arch) in $target, not \"$ffmpeg\": run cargo clean -p hwcodec and build again"
+        bad=1
+      fi
+      [ "$half" = "$lib" ] || rm -f "$half"
+    done
   fi
   if [[ "$target" == *.app ]] && command -v otool >/dev/null; then
     while IFS= read -r -d '' file; do

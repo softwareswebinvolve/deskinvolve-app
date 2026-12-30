@@ -149,6 +149,63 @@ void main() {
     });
   });
 
+  test('a press that arrives after its own release is released again', () {
+    fakeAsync((time) {
+      var call = 0;
+      core.delay = () => Duration(seconds: ++call == 1 ? 10 : 0);
+      a(true);
+      a(false);
+      time.elapse(const Duration(seconds: 9));
+      expect(core.arrived, ['4-']);
+      time.elapse(const Duration(seconds: 2));
+      expect(core.arrived, ['4-', '4+', '4-']);
+
+      // Still held down when it arrives: its release comes by itself, and only once.
+      core.arrived.clear();
+      call = 0;
+      a(true);
+      time.elapse(const Duration(seconds: 11));
+      a(false);
+      time.elapse(const Duration(seconds: 11));
+      expect(core.arrived, ['4+', '4-']);
+    });
+  });
+
+  test('what was typed while a call hung never arrives late, its releases do',
+      () {
+    fakeAsync((time) {
+      var call = 0;
+      core.delay = () => Duration(hours: ++call == 1 ? 1 : 0);
+      shift(true);
+      a(true);
+      a(false);
+      a(true);
+      input.enterOrLeave(false);
+      time.elapse(const Duration(seconds: 3));
+      expect(core.arrived, ['4-', 'e1-', '4-']);
+      // The next keys are typed again as usual.
+      a(true);
+      a(false);
+      time.elapse(const Duration(seconds: 1));
+      expect(core.arrived.skip(3), ['4+', '4-']);
+      // The first Shift arrives at last.
+      time.elapse(const Duration(hours: 1));
+      expect(core.arrived.skip(5), ['e1+', 'e1-']);
+    });
+  });
+
+  test('by key names a whole click is dropped as well', () {
+    fakeAsync((time) {
+      var call = 0;
+      core.delay = () => Duration(hours: ++call == 1 ? 1 : 0);
+      input.inputKey('VK_A', down: true, press: false);
+      input.inputKey('VK_B');
+      input.inputKey('VK_A', down: false, press: false);
+      time.elapse(const Duration(seconds: 3));
+      expect(core.arrived, ['VK_A-']);
+    });
+  });
+
   test('the first key is sent at once', () {
     final queue = KeyQueue();
     var sent = false;
