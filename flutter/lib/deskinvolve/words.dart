@@ -408,10 +408,16 @@ class Words {
   String get smooth => _('Smooth', 'तेज़');
   String get balanced => _('Balanced', 'संतुलित');
   String get sharp => _('Sharp', 'साफ़');
-  String get smoothWhy => _('For slow internet', 'धीमे इंटरनेट के लिए');
-  String get balancedWhy =>
-      _('Good for most computers', 'ज़्यादातर के लिए सही');
-  String get sharpWhy => _('Clearest text and pictures', 'सबसे साफ़ तस्वीर');
+
+  /// With the name of the choice, or it reads like one more choice.
+  String get smoothWhy =>
+      _('Smooth: for slow internet', 'तेज़: धीमे इंटरनेट के लिए');
+  String get balancedWhy => _(
+        'Balanced: good for most computers',
+        'संतुलित: ज़्यादातर के लिए सही',
+      );
+  String get sharpWhy =>
+      _('Sharp: clearest text and pictures', 'साफ़: सबसे साफ़ तस्वीर');
   String get myName =>
       _('Your name, as they will see it', 'आपका नाम, जैसा उन्हें दिखेगा');
   String theySee(String name) =>

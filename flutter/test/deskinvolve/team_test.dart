@@ -62,6 +62,7 @@ void main() {
     String? refusal,
     String name = 'Ravi Kumar',
     List<RecentComputer>? recent,
+    Quality quality = Quality.balanced,
   }) =>
       TeamHomeView(
         recent: recent ??
@@ -70,7 +71,7 @@ void main() {
                   id: '123456789', name: 'Front desk PC', online: true),
               RecentComputer(id: '40315577', name: '', online: false),
             ],
-        quality: Quality.balanced,
+        quality: quality,
         staffName: name,
         nameAllowed: (name) => name != 'Webinvolve',
         starting: starting,
@@ -133,6 +134,31 @@ void main() {
       hindi: true,
     );
     await shot(tester, 'team-home-hindi');
+  });
+
+  testWidgets('what a quality is for never looks like one more choice',
+      (tester) async {
+    for (final hindi in [false, true]) {
+      final words = Words(hindi);
+      for (final size in [window, const Size(400, 500)]) {
+        for (final (quality, name) in [
+          (Quality.smooth, words.smooth),
+          (Quality.balanced, words.balanced),
+          (Quality.sharp, words.sharp),
+        ]) {
+          await show(tester, home(quality: quality), size: size, hindi: hindi);
+          final why = find.byKey(const Key('quality-why'));
+          expect(tester.widget<Text>(why).data, startsWith('$name: '));
+          for (final other in Quality.values) {
+            final choice = find.byKey(Key('quality-${other.name}'));
+            expect(
+              tester.getTopLeft(why).dy,
+              greaterThanOrEqualTo(tester.getBottomLeft(choice).dy),
+            );
+          }
+        }
+      }
+    }
   });
 
   test('quality presets', () {

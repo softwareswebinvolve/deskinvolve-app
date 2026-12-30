@@ -370,22 +370,30 @@ class _TeamHomeViewState extends State<TeamHomeView> {
   /// Small, because it is right as it is for most people.
   Widget _picture(Words words) => Padding(
         padding: const EdgeInsets.symmetric(horizontal: 4),
-        child: Wrap(
-          spacing: 12,
-          runSpacing: 6,
-          crossAxisAlignment: WrapCrossAlignment.center,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(words.picture, style: Look.label),
             Wrap(
-              spacing: 4,
-              runSpacing: 4,
+              spacing: 12,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                _choice(Quality.smooth, words.smooth),
-                _choice(Quality.balanced, words.balanced),
-                _choice(Quality.sharp, words.sharp),
+                Text(words.picture, style: Look.label),
+                Wrap(
+                  spacing: 4,
+                  runSpacing: 4,
+                  children: [
+                    _choice(Quality.smooth, words.smooth),
+                    _choice(Quality.balanced, words.balanced),
+                    _choice(Quality.sharp, words.sharp),
+                  ],
+                ),
               ],
             ),
+            const SizedBox(height: 4),
+            // On a line of its own: beside the choices it reads like a fourth one.
             Text(
+              key: const Key('quality-why'),
               switch (widget.quality) {
                 Quality.smooth => words.smoothWhy,
                 Quality.balanced => words.balancedWhy,
