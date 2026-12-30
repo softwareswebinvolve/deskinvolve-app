@@ -64,6 +64,8 @@ void main() {
   var hindi = false;
   var permanent = 'off';
   var abouts = 0;
+  var ended = 0;
+  final sessions = 0.obs;
   String states() => said.map((s) => s[0]).toSet().join();
 
   Widget home() => HomeSides(
@@ -71,6 +73,8 @@ void main() {
         getHelp: (_) => _GetHelp(said),
         giveHelp: (_) => const Text('Connect'),
         permanent: () async => permanent,
+        sessions: sessions,
+        onEndSessions: () => ended++,
         onAbout: () => abouts++,
         onLanguage: (value) {
           hindi = value;
@@ -84,6 +88,8 @@ void main() {
     left.clear();
     hindi = false;
     permanent = 'off';
+    ended = 0;
+    sessions.value = 0;
   });
 
   testWidgets('rules 1, 2 and 15: only one click on Get help opens the door',
@@ -114,6 +120,76 @@ void main() {
     await tester.pump(const Duration(seconds: 30));
     expect(said.last, last);
     expect(left, [Side.giveHelp, Side.getHelp]);
+  });
+
+  testWidgets('Back asks first while somebody is connected', (tester) async {
+    final back = find.byKey(const Key('back'));
+    final question = find.byKey(const Key('end-ask'));
+    Future<void> pressBack() async {
+      await tester.tap(back);
+      await tester.pumpAndSettle();
+    }
+
+    for (final language in [false, true]) {
+      hindi = language;
+      await show(tester, home(), size: const Size(400, 500));
+      await tester.tap(find.byKey(const Key('getHelp')));
+      await tester.pump();
+      sessions.value = 1;
+      ended = 0;
+      left.clear();
+
+      // Every way out of the question but one keeps the session.
+      for (final stay in [
+        () => tester.tap(find.byKey(const Key('end-no'))),
+        () => tester.sendKeyEvent(LogicalKeyboardKey.escape),
+        () => tester.tapAt(const Offset(5, 495)),
+      ]) {
+        await pressBack();
+        expect(question, findsOneWidget);
+        expect(find.text(Words(language).endAsk), findsOneWidget);
+        await stay();
+        await tester.pumpAndSettle();
+        expect(question, findsNothing);
+        expect(openSide.value, Side.getHelp);
+        expect(states(), 'Y', reason: 'Get help stays open');
+        expect(ended + left.length, 0);
+      }
+
+      // They leave by themselves: nothing to ask any more, and nothing else happens.
+      await pressBack();
+      sessions.value = 2;
+      await tester.pumpAndSettle();
+      expect(question, findsOneWidget);
+      sessions.value = 0;
+      await tester.pumpAndSettle();
+      expect(question, findsNothing);
+      expect(openSide.value, Side.getHelp);
+      expect(ended + left.length, 0);
+
+      sessions.value = 1;
+      await pressBack();
+      await tester.tap(find.byKey(const Key('end-yes')));
+      // The end of the session while the question closes takes nothing else away.
+      await tester.pump();
+      sessions.value = 0;
+      await tester.pumpAndSettle();
+      expect(ended, 1);
+      expect(left, [Side.getHelp]);
+      expect(openSide.value, Side.choice);
+      expect(said.last[0], 'N');
+      expect(find.byKey(const Key('getHelp')), findsOneWidget);
+      said.clear();
+    }
+
+    // "Give help" has nothing to do with it.
+    sessions.value = 1;
+    await tester.ensureVisible(find.byKey(const Key('giveHelp')));
+    await tester.tap(find.byKey(const Key('giveHelp')));
+    await tester.pump();
+    await pressBack();
+    expect(question, findsNothing);
+    expect(openSide.value, Side.choice);
   });
 
   testWidgets('a new window starts with the choice', (tester) async {

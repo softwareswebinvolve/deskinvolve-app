@@ -12,6 +12,7 @@ import 'package:flutter_hbb/deskinvolve/team_screen.dart';
 import 'package:flutter_hbb/deskinvolve/window.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:flutter_hbb/utils/platform_channel.dart';
 import 'package:get/get.dart';
@@ -44,6 +45,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           getHelp: (_) => const SupportScreen(),
           giveHelp: (_) => const TeamScreen(),
           permanent: () => bind.mainGetCommon(key: 'permanent-access'),
+          sessions: stateGlobal.videoConnCount,
+          onEndSessions: () =>
+              bind.mainSetCommon(key: 'end-sessions', value: ''),
           onLanguage: chooseLanguage,
           onAbout: () => showAbout(context),
           // The settings belong to "Give help", so nobody who is let in finds them open.

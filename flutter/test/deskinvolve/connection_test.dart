@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_hbb/deskinvolve/window.dart';
 import 'package:flutter_hbb/deskinvolve/connection_view.dart';
+import 'package:flutter_hbb/deskinvolve/look.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'screens.dart';
@@ -131,6 +132,79 @@ void main() {
     }
     await show(tester, accept(), size: question, hindi: true);
     await shot(tester, 'support-accept-hindi');
+  });
+
+  /// Next to a session the window is higher by the bar above the question.
+  testWidgets('who asks and "not checked" show without scrolling',
+      (tester) async {
+    for (final hindi in [false, true]) {
+      for (final scale in [1.0, 1.5, 2.0]) {
+        for (final beside in [false, true]) {
+          for (final kind in ['screen', 'file', 'camera', 'terminal', 'port']) {
+            final above = beside ? ConnectedBar.height : 0.0;
+            final size = Size(question.width, question.height + above);
+            await tester.pumpWidget(const SizedBox());
+            await show(
+              tester,
+              Column(
+                children: [
+                  if (beside) bar(names: 'Asha'),
+                  Expanded(
+                    child: AcceptView(
+                      name: 'Ravi Kumar',
+                      id: '987654321',
+                      kind: kind,
+                      showLogo: !beside,
+                      onAccept: () async => true,
+                      onReject: () {},
+                    ),
+                  ),
+                ],
+              ),
+              size: size,
+              hindi: hindi,
+              textScale: scale,
+            );
+            await tester.pump(const Duration(milliseconds: 500));
+            final reason = '$kind $scale hindi: $hindi beside: $beside';
+            final scroll = tester.getRect(find.byType(SingleChildScrollView));
+            for (final part in [
+              find.byKey(const Key('who')),
+              find.text('987 654 321'),
+              find.descendant(
+                of: find.byType(AcceptView),
+                matching: find.byKey(const Key('not-checked')),
+              ),
+            ]) {
+              expect(part.hitTestable(), findsOneWidget, reason: reason);
+              final where = tester.getRect(part);
+              expect(where.top, greaterThanOrEqualTo(scroll.top),
+                  reason: reason);
+              expect(where.bottom, lessThanOrEqualTo(scroll.bottom),
+                  reason: reason);
+            }
+            // What does not fit is announced by a bar that stays.
+            final more = tester
+                .state<ScrollableState>(find.byType(Scrollable).first)
+                .position
+                .maxScrollExtent;
+            if (more > 0) {
+              expect(
+                find.byType(RawScrollbar),
+                paints
+                  ..rrect(color: Look.purpleTint)
+                  ..rrect(color: Look.muted),
+                reason: reason,
+              );
+            }
+            if (scale == 2 && kind == 'terminal') {
+              await shot(tester,
+                  'question-${beside ? 'beside-' : ''}${hindi ? 'hi' : 'en'}');
+            }
+          }
+        }
+      }
+    }
   });
 
   testWidgets('says what they want', (tester) async {

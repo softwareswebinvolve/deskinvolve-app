@@ -101,11 +101,16 @@ class _AcceptViewState extends State<AcceptView> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Expanded(
-                child: Scrollbar(
+                child: RawScrollbar(
                   controller: _scroll,
                   thumbVisibility: true,
+                  thumbColor: Look.muted,
+                  radius: const Radius.circular(4),
+                  thickness: 6,
                   child: SingleChildScrollView(
                     controller: _scroll,
+                    // Beside the bar that shows when there is more.
+                    padding: EdgeInsets.only(right: large ? 12 : 0),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
@@ -118,7 +123,8 @@ class _AcceptViewState extends State<AcceptView> {
                         ],
                         Text(
                           words.wantsTo(widget.kind),
-                          style: Look.title.copyWith(fontSize: 21, height: 1.3),
+                          style: Look.title
+                              .copyWith(fontSize: large ? 18 : 21, height: 1.3),
                         ),
                         const SizedBox(height: 14),
                         Panel(

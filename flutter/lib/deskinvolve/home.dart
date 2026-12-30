@@ -23,6 +23,8 @@ class HomeSides extends StatefulWidget {
     required this.getHelp,
     required this.giveHelp,
     required this.permanent,
+    required this.sessions,
+    required this.onEndSessions,
     required this.onLanguage,
     required this.onAbout,
     this.onBack,
@@ -34,6 +36,12 @@ class HomeSides extends StatefulWidget {
 
   /// The core's answer whether permanent access is on.
   final Future<String> Function() permanent;
+
+  /// How many are connected to this computer.
+  final RxInt sessions;
+
+  /// Ends them all. Leaving "Get help" alone does not end one with the permanent password.
+  final VoidCallback onEndSessions;
   final ValueChanged<bool> onLanguage;
   final VoidCallback onAbout;
 
@@ -70,9 +78,31 @@ class _HomeSidesState extends State<HomeSides> {
     if (now != _permanent) setState(() => _permanent = now);
   }
 
-  void _back() {
+  Future<void> _back() async {
+    if (openSide.value == Side.getHelp && widget.sessions.value > 0) {
+      if (!await _end() || !mounted) return;
+      widget.onEndSessions();
+    }
     widget.onBack?.call(openSide.value);
     openSide.value = Side.choice;
+  }
+
+  /// Asks before "Back" sends somebody away. The question goes when they leave by themselves.
+  Future<bool> _end() async {
+    BuildContext? question;
+    final left = ever(widget.sessions, (count) {
+      final open = question;
+      if (count == 0 && open != null && open.mounted) Navigator.of(open).pop();
+    });
+    try {
+      final end = await showOurDialog<bool>(context, widget.words(), (context) {
+        question = context;
+        return EndView(onAnswer: (end) => Navigator.of(context).pop(end));
+      });
+      return end == true;
+    } finally {
+      left.dispose();
+    }
   }
 
   @override
@@ -97,12 +127,8 @@ class _HomeSidesState extends State<HomeSides> {
                     Side.giveHelp => widget.giveHelp(context),
                   },
                 ),
-                // Everywhere the same; "Get help" says it itself, with its button.
-                if (side == Side.giveHelp && _permanentLine(words) != null)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 4, 20, 10),
-                    child: _permanentLine(words),
-                  ),
+                // Never scrolled away. "Get help" shows it itself, with its button.
+                if (side != Side.getHelp) _permanentLine(words),
               ],
             ),
           ),
@@ -225,23 +251,17 @@ class _HomeSidesState extends State<HomeSides> {
       );
 
   /// Never "nobody can connect" when that is not certain.
-  Widget _door(Words words) {
-    if (_permanent == Permanent.checking) return const SizedBox(height: 20);
-    return _permanentLine(words) ??
-        Text(
+  Widget _door(Words words) => _permanent == Permanent.off
+      ? Text(
           words.closedDoor,
           key: const Key('closed-door'),
           textAlign: TextAlign.center,
           style: Look.label,
-        );
-  }
+        )
+      : const SizedBox(height: 20);
 
-  Widget? _permanentLine(Words words) => switch (_permanent) {
-        Permanent.on => PermanentLine(words.permanentIsOn, known: true),
-        Permanent.unknown =>
-          PermanentLine(words.permanentUnknown, known: false),
-        _ => null,
-      };
+  Widget _permanentLine(Words words) =>
+      PermanentLine.of(_permanent, words) ?? const SizedBox();
 
   Widget _card(Side side, String title, String more, bool wide) {
     final picture = DeskPicture(
@@ -301,25 +321,86 @@ class _HomeSidesState extends State<HomeSides> {
   }
 }
 
-/// One plain line, wherever permanent access is on or its state is not known.
+/// One plain line at the bottom of every screen while permanent access is on or its state is not
+/// known.
 class PermanentLine extends StatelessWidget {
-  const PermanentLine(this.text, {super.key, required this.known});
+  const PermanentLine._(this.text, {required this.known, this.onChange});
+
+  static PermanentLine? of(
+    Permanent state,
+    Words words, {
+    VoidCallback? onChange,
+  }) =>
+      switch (state) {
+        Permanent.on => PermanentLine._(
+            words.permanentIsOn,
+            known: true,
+            onChange: onChange,
+          ),
+        Permanent.unknown => PermanentLine._(
+            words.permanentUnknown,
+            known: false,
+            onChange: onChange,
+          ),
+        _ => null,
+      };
 
   final String text;
   final bool known;
+  final VoidCallback? onChange;
 
   @override
-  Widget build(BuildContext context) => Row(
-        key: const Key('permanent-line'),
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(
-            known ? Icons.check_circle : Icons.help_outline,
-            size: 17,
-            color: known ? Look.green : Look.amberText,
-          ),
-          const SizedBox(width: 7),
-          Flexible(child: Text(text, style: Look.label)),
-        ],
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 6, 20, 8),
+        child: Row(
+          key: const Key('permanent-line'),
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              known ? Icons.check_circle : Icons.help_outline,
+              size: 17,
+              color: known ? Look.green : Look.amberText,
+            ),
+            const SizedBox(width: 7),
+            Flexible(child: Text(text, style: Look.label)),
+            if (onChange != null)
+              TextButton(
+                key: const Key('permanent'),
+                onPressed: onChange,
+                child: Text(Words.of(context).change),
+              ),
+          ],
+        ),
       );
+}
+
+/// "Back" while somebody is connected.
+class EndView extends StatelessWidget {
+  const EndView({super.key, required this.onAnswer});
+
+  final ValueChanged<bool> onAnswer;
+
+  @override
+  Widget build(BuildContext context) {
+    final words = Words.of(context);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(words.endAsk, key: const Key('end-ask'), style: Look.title),
+        const SizedBox(height: 16),
+        ElevatedButton(
+          key: const Key('end-yes'),
+          onPressed: () => onAnswer(true),
+          child: Text(words.endYes),
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton(
+          key: const Key('end-no'),
+          onPressed: () => onAnswer(false),
+          child: Text(words.endNo),
+        ),
+      ],
+    );
+  }
 }

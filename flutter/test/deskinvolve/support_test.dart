@@ -261,15 +261,47 @@ void main() {
       expect(find.text(words.connected), findsOneWidget);
       expect(find.text(words.passwordLater), findsOneWidget);
       expect(find.text(words.ready), findsNothing);
-      await without(NoPassword.helping);
-      expect(find.text(words.passwordSoon), findsOneWidget);
-      expect(find.text(words.ready), findsNothing, reason: 'nobody can come');
-      await tester.tap(find.byKey(const Key('get-help')), warnIfMissed: false);
-      await tester.tap(copy, warnIfMissed: false);
-      expect(calls, isEmpty);
+      for (final (why, said) in [
+        (NoPassword.notYet, null),
+        (NoPassword.helping, words.endHelpFirst),
+        (NoPassword.slow, words.slow),
+      ]) {
+        await without(why);
+        expect(find.text(words.starting), findsOneWidget, reason: '$why');
+        expect(find.text(words.ready), findsNothing, reason: 'nobody can come');
+        final note = find.byKey(const Key('known-note'));
+        expect(note, said == null ? findsNothing : findsOneWidget);
+        if (said != null) expect(find.text(said), findsOneWidget);
+        await tester.tap(
+          find.byKey(const Key('get-help')),
+          warnIfMissed: false,
+        );
+        await tester.tap(copy, warnIfMissed: false);
+        expect(calls, isEmpty);
+      }
     }
     await show(tester, home(noPassword: NoPassword.helping));
     expect(find.text('Ready'), findsOneWidget, reason: 'there is one again');
+  });
+
+  test('a missing password has a reason only when there is one', () {
+    NoPassword why(int seconds, {int sessions = 0, bool gives = false}) =>
+        noPasswordReason(
+          sessions: sessions,
+          without: Duration(seconds: seconds),
+          givesHelp: gives,
+        );
+    for (final gives in [false, true]) {
+      for (final seconds in [0, 3, 5, 7]) {
+        expect(why(seconds, gives: gives), NoPassword.notYet);
+      }
+      expect(why(60, sessions: 1, gives: gives), NoPassword.connected);
+    }
+    expect(why(8), NoPassword.notYet, reason: 'nobody gives help here');
+    expect(why(8, gives: true), NoPassword.helping);
+    expect(why(60, gives: true), NoPassword.helping);
+    expect(why(19), NoPassword.notYet);
+    expect(why(20), NoPassword.slow);
   });
 
   testWidgets('no lecture, and no warning colour when all is well', (
@@ -287,12 +319,22 @@ void main() {
   testWidgets('without an answer permanent access is never shown as off', (
     tester,
   ) async {
-    for (final state in [Permanent.checking, Permanent.unknown]) {
-      await show(tester, home(permanent: state));
-    }
+    final line = find.byKey(const Key('permanent-line'));
+    final allow = find.text('Allow permanent access');
+    await show(tester, home(permanent: Permanent.checking));
+    expect(allow.hitTestable(), findsNothing, reason: 'not known yet');
+    expect(line, findsNothing);
+    expect(find.byKey(const Key('permanent')), findsNothing);
+    await tester.tap(
+      find.byKey(const Key('permanent-allow')),
+      warnIfMissed: false,
+    );
+    expect(calls, isEmpty);
+
+    await show(tester, home(permanent: Permanent.unknown));
     await shot(tester, 'support-permanent-unknown');
     expect(find.text('Cannot check permanent access now'), findsOneWidget);
-    expect(find.text('Allow permanent access'), findsNothing);
+    expect(allow.hitTestable(), findsNothing);
     await tester.tap(find.byKey(const Key('permanent')));
     expect(calls, ['permanent']);
 

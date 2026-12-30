@@ -36,8 +36,9 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
   var _reading = false;
   var _sessions = 0;
 
-  /// How many seconds there was no password without a reason that we know.
-  var _without = 0;
+  /// Runs while there is no password and nobody is connected.
+  final _without = Stopwatch();
+  var _noPassword = NoPassword.notYet;
   BuildContext? _permanentOpen;
 
   @override
@@ -105,10 +106,18 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
         Navigator.of(_permanentOpen!).pop();
       }
       _sessions = sessions;
-      final password = gFFI.serverModel.serverPasswd.text;
-      final open = reach == Reach.ready && password.isEmpty;
+      final none =
+          reach == Reach.ready && sessions == 0 && _shownPassword.isEmpty;
+      none ? _without.start() : (_without..stop()).reset();
+      final givesHelp =
+          none && await bind.mainGetCommon(key: 'gives-help') == 'true';
+      if (!mounted) return;
       setState(() {
-        _without = open && sessions == 0 ? _without + 1 : 0;
+        _noPassword = noPasswordReason(
+          sessions: sessions,
+          without: _without.elapsed,
+          givesHelp: givesHelp,
+        );
         _help = Help.values.firstWhere(
           (h) => h.name == help,
           orElse: () => Help.idle,
@@ -121,6 +130,12 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
     } finally {
       _reading = false;
     }
+  }
+
+  /// While someone is connected it is hidden, and changed afterwards.
+  String get _shownPassword {
+    final password = gFFI.serverModel.serverPasswd.text;
+    return password == '-' || _sessions > 0 ? '' : password;
   }
 
   void _copy(String text) => Clipboard.setData(ClipboardData(text: text));
@@ -188,21 +203,15 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
     return AnimatedBuilder(
       animation: gFFI.serverModel,
       builder: (_, __) {
-        final password = gFFI.serverModel.serverPasswd.text;
         final id = (gFFI.serverModel.serverId as IDTextEditingController).id;
         return Obx(
           () => SupportHomeView(
             id: RegExp(r'^[0-9]+$').hasMatch(id) ? id : '',
-            // While someone is connected it is hidden, and changed afterwards.
-            password: password == '-' || _sessions > 0 ? '' : password,
+            password: _shownPassword,
             pressedHere: pressedHere,
             help: _help,
             reach: _reach,
-            noPassword: _sessions > 0
-                ? NoPassword.connected
-                : _without > 2
-                    ? NoPassword.helping
-                    : NoPassword.notYet,
+            noPassword: _noPassword,
             permanent: _permanent,
             updateReady: stateGlobal.updateUrl.value.isNotEmpty,
             onHelp: (name) async {

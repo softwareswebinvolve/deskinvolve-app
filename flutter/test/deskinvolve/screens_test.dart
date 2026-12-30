@@ -10,6 +10,7 @@ import 'package:flutter_hbb/deskinvolve/support_view.dart';
 import 'package:flutter_hbb/deskinvolve/team_view.dart';
 import 'package:flutter_hbb/deskinvolve/words.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:get/get.dart';
 
 import 'screens.dart';
 
@@ -82,9 +83,9 @@ void main() {
         nameAllowed: (_) => true,
         updateReady: false,
         needsPermission: needsPermission,
-        onConnect: (_) {},
-        onPassword: (_) {},
-        onFiles: (_) {},
+        onConnect: (_) async {},
+        onPassword: (_) async {},
+        onFiles: (_) async {},
         onRemove: (_) {},
         onQuality: (_) {},
         onStaffName: (_) {},
@@ -96,7 +97,7 @@ void main() {
   const refusal =
       'Somebody is connected to this computer, or wants to be. End that first, then connect.';
   const old =
-      'Close or uninstall the old DeskInvolve Support app, then press Connect again.';
+      'The old DeskInvolveSupport app is still running on this computer. Quit or uninstall it, then try again.';
 
   /// The main window, on one side.
   final sides = <String, (Side, Widget Function(Words), String, List<String>)>{
@@ -111,11 +112,23 @@ void main() {
       Side.getHelp,
       (_) => getHelp(),
       'off',
-      ['back', 'copy', 'get-help', 'permanent'],
+      ['back', 'copy', 'get-help', 'permanent-allow'],
     ),
     '2-get-help-connected': (
       Side.getHelp,
       (_) => getHelp(without: NoPassword.connected),
+      'off',
+      ['known-note'],
+    ),
+    '2-get-help-getting-ready': (
+      Side.getHelp,
+      (_) => getHelp(without: NoPassword.notYet),
+      'off',
+      ['reach'],
+    ),
+    '2-get-help-slow': (
+      Side.getHelp,
+      (_) => getHelp(without: NoPassword.slow),
       'off',
       ['known-note'],
     ),
@@ -159,7 +172,13 @@ void main() {
       Side.getHelp,
       (_) => getHelp(permanent: Permanent.on),
       'on',
-      ['permanent'],
+      ['permanent-line', 'permanent', 'copy'],
+    ),
+    '2-get-help-permanent-unknown': (
+      Side.getHelp,
+      (_) => getHelp(permanent: Permanent.unknown),
+      '',
+      ['permanent-line', 'permanent'],
     ),
     '3-give-help': (
       Side.giveHelp,
@@ -193,6 +212,8 @@ void main() {
     ),
   };
 
+  const pinned = ['back', 'permanent-line', 'permanent'];
+
   const windows = {
     'normal': (Size(800, 560), 1.0),
     'small': (Size(400, 500), 1.0),
@@ -214,6 +235,8 @@ void main() {
               getHelp: (_) => screen(Words(hindi)),
               giveHelp: (_) => screen(Words(hindi)),
               permanent: () async => permanent,
+              sessions: 0.obs,
+              onEndSessions: () {},
               onLanguage: (_) {},
               onAbout: () {},
             ),
@@ -227,15 +250,23 @@ void main() {
           await shot(tester, '$language/$name-$window');
           for (final key in keys) {
             final found = find.byKey(Key(key));
-            await tester.ensureVisible(found);
-            await tester.pump();
-            final where = tester.getRect(found);
             final reason = '$name $key';
+            // In a normal window nobody scrolls for it, and for these in none.
+            final atOnce = window == 'normal' || pinned.contains(key);
+            if (!atOnce) {
+              await tester.ensureVisible(found);
+              await tester.pump();
+            }
+            expect(found.hitTestable(), findsOneWidget, reason: reason);
+            final where = tester.getRect(found);
             expect(tester.takeException(), isNull, reason: reason);
             expect(where.left, greaterThanOrEqualTo(0), reason: reason);
             expect(where.right, lessThanOrEqualTo(size.width), reason: reason);
-            expect(where.top, lessThan(size.height), reason: reason);
-            expect(where.bottom, greaterThan(0), reason: reason);
+            if (atOnce) {
+              expect(where.top, greaterThanOrEqualTo(0), reason: reason);
+              expect(where.bottom, lessThanOrEqualTo(size.height),
+                  reason: reason);
+            }
           }
         }
         await tester.pumpWidget(const SizedBox());
@@ -261,6 +292,7 @@ void main() {
             hindi: hindi,
             textScale: scale,
           );
+          await tester.pump(const Duration(milliseconds: 500));
           await shot(tester, '$language/4-question-$kind$large');
           for (final key in ['accept', 'reject']) {
             final where = tester.getRect(find.byKey(Key(key)));
@@ -320,6 +352,7 @@ void main() {
             nameAllowed: (_) => true,
             onAnswer: (_, __) {},
           ),
+          '2-end-and-back': EndView(onAnswer: (_) {}),
           '5-remove': RemoveView(name: 'Front desk PC', onAnswer: (_) {}),
           '2-mac-permissions': MacPermissionsView(
             allowed: const {

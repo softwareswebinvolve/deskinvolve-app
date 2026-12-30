@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+
 import 'package:flutter/widgets.dart';
 
 /// Every text of our own screens, in English and Hindi. Plain words, no technical terms.
@@ -42,17 +44,29 @@ class Words {
   String get copy => _('Copy ID and password', 'ID और पासवर्ड कॉपी करें');
   String get copied => _('Copied', 'कॉपी हो गया');
   String get idIsEnough => _(
-        'Usually the ID is enough. When we ask you, press Accept.',
+        'Usually the ID is enough. When you are asked, press Accept.',
         'ज़्यादातर सिर्फ़ ID काफ़ी है। पूछे जाने पर “स्वीकार करें” दबाइए।',
       );
   String get passwordLater => _(
         'You get a new password when they have left.',
         'उनके जाने के बाद नया पासवर्ड आ जाएगा।',
       );
-  String get passwordSoon => _(
-        'One moment, please. If you are still connected to another computer, end that first.',
-        'एक पल रुकिए। अगर आप अभी किसी दूसरे कंप्यूटर से जुड़े हैं, तो पहले उसे बंद कीजिए।',
+  String get endHelpFirst => _(
+        'This computer is still connected to another one. End that first.',
+        'यह कंप्यूटर अभी किसी दूसरे कंप्यूटर से जुड़ा है। पहले उसे बंद कीजिए।',
       );
+  String get slow => _(
+        'This is taking longer than usual. Close DeskInvolve and open it again.',
+        'इसमें ज़्यादा समय लग रहा है। DeskInvolve को बंद करके फिर से खोलिए।',
+      );
+
+  // "Back" while somebody is connected
+  String get endAsk => _(
+        'Someone is connected. End the session and go back?',
+        'कोई जुड़ा हुआ है। कनेक्शन बंद करके वापस जाना है?',
+      );
+  String get endYes => _('End and go back', 'बंद करके वापस जाएं');
+  String get endNo => _('Stay connected', 'जुड़े रहने दें');
 
   /// What the Copy button puts on the clipboard.
   String copyText(String id, String password) =>
@@ -134,7 +148,7 @@ class Words {
       );
   String get permanentExplained => _(
         "Anyone with this password can connect while someone is signed in here, even if nobody is here to say yes. You'll see a bar on the screen while they're connected.",
-        'जिसके पास यह पासवर्ड है, वह बिना पूछे जुड़ सकता है, बस इस कंप्यूटर पर कोई साइन इन हो। जुड़े रहने तक स्क्रीन पर पट्टी दिखेगी।',
+        'जिसके पास यह पासवर्ड है, वह बिना पूछे जुड़ सकता है, चाहे यहां कोई बैठा न हो। इसके लिए इस कंप्यूटर में किसी का साइन इन रहना ज़रूरी है। जब तक वे जुड़े रहेंगे, स्क्रीन पर एक पट्टी दिखेगी।',
       );
   String get permanentHow => _(
         'You get a password for this computer only. We show it once.',
@@ -228,7 +242,7 @@ class Words {
       );
   String get acceptMore => _(
         'Press Accept to let them in. You can end it at any time.',
-        'उन्हें आने देने के लिए “स्वीकार करें” दबाइए। आप इसे कभी भी बंद कर सकते हैं।',
+        'जोड़ने के लिए “स्वीकार करें” दबाइए। आप कभी भी बंद कर सकते हैं।',
       );
   String get accept => _('Accept', 'स्वीकार करें');
   String get acceptAgain => _(
@@ -307,7 +321,7 @@ class Words {
         'Nobody yet. Computers you help will show up here.',
         'अभी कोई नहीं। जिन कंप्यूटरों में आप मदद करेंगे, वे यहां दिखेंगे।',
       );
-  String get more => _('More', 'और');
+  String get more => _('More', 'अन्य विकल्प');
   String get online => _('Online', 'ऑनलाइन');
   String get notOnline => _('Offline', 'ऑफ़लाइन');
   String get files => _('Files', 'फ़ाइलें');
@@ -376,8 +390,20 @@ class Words {
       refusal.contains('is still starting');
   String get startingButton => _('Starting…', 'शुरू हो रहा है…');
 
+  /// Version 1.0.0 had a second app for getting help. Closing its window is enough only while it is
+  /// not installed; the names of its menu are those the person sees there.
+  String oldApp({required bool mac}) => mac
+      ? _(
+          'The old DeskInvolveSupport app is still running. Quit it. If its icon is at the top of the screen, click that and choose “Stop service”. Then try again.',
+          'पुराना DeskInvolveSupport ऐप अब भी चल रहा है। उसे Quit कीजिए। अगर उसका आइकन स्क्रीन के ऊपर दिखे, तो उस पर क्लिक करके “सेवा रोकें” (Stop service) चुनिए। फिर दोबारा कोशिश कीजिए।',
+        )
+      : _(
+          'The old DeskInvolveSupport app is still running. Close it. If it is installed, uninstall it in Windows Settings, under Apps. Then try again.',
+          'पुराना DeskInvolveSupport ऐप अब भी चल रहा है। उसे बंद कीजिए। अगर वह इंस्टॉल है, तो Windows की सेटिंग्स में “ऐप्स” (Apps) से उसे अनइंस्टॉल कीजिए। फिर दोबारा कोशिश कीजिए।',
+        );
+
   /// Upstream's messages about a connection, in plain words. Null: show it as it is.
-  String? session(String text) {
+  String? session(String text, {bool? mac}) {
     bool has(String part) => text.toLowerCase().contains(part.toLowerCase());
     // Why this computer may not connect now (`src/give_help.rs`).
     if (stillStarting(text)) {
@@ -404,12 +430,8 @@ class Words {
         'इस कंप्यूटर पर DeskInvolve दो बार खुला है। दूसरी विंडो बंद कीजिए, फिर “जुड़ें” दबाइए।',
       );
     }
-    if (has('old DeskInvolve Support app')) {
-      return _(
-        'Close or uninstall the old DeskInvolve Support app, then press Connect again.',
-        'पुराना DeskInvolve Support ऐप बंद या अनइंस्टॉल कीजिए, फिर “जुड़ें” दोबारा दबाइए।',
-      );
-    }
+    if (has('old DeskInvolveSupport app'))
+      return oldApp(mac: mac ?? Platform.isMacOS);
     if (has('DeskInvolve on this computer stopped')) {
       return _(
         'DeskInvolve stopped for a moment on this computer. Please connect again.',

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -18,7 +19,15 @@ void main() {
   setUpAll(loadFonts);
 
   final calls = <String>[];
-  setUp(calls.clear);
+  Completer<void>? answer;
+  setUp(() {
+    calls.clear();
+    answer = null;
+  });
+  Future<void> said(String call) async {
+    calls.add(call);
+    await answer?.future;
+  }
 
   Widget home({
     bool starting = false,
@@ -40,9 +49,9 @@ void main() {
         refusal: refusal,
         updateReady: false,
         needsPermission: false,
-        onConnect: (id) => calls.add('connect:$id'),
-        onPassword: (id) => calls.add('password:$id'),
-        onFiles: (id) => calls.add('files:$id'),
+        onConnect: (id) => said('connect:$id'),
+        onPassword: (id) => said('password:$id'),
+        onFiles: (id) => said('files:$id'),
         onRemove: (computer) => calls.add('remove:${computer.id}'),
         onQuality: (q) => calls.add('quality:${q.name}'),
         onStaffName: (name) => calls.add('name:$name'),
@@ -200,6 +209,66 @@ void main() {
     expect(calls, ['password:123456789']);
   });
 
+  testWidgets('a second press on any Connect waits for the first one', (
+    tester,
+  ) async {
+    await show(tester, home(), size: window);
+    await tester.enterText(find.byKey(const Key('connect-id')), '123456789');
+    final connect = find.byKey(const Key('connect'));
+    final presses = <Future<void> Function()>[
+      () => tester.tap(connect),
+      () => tester.testTextInput.receiveAction(TextInputAction.done),
+      () => tester.tap(find.byKey(const Key('password-first'))),
+      () => tester.tap(
+            find.descendant(
+              of: find.byKey(const Key('recent-40315577')),
+              matching: find.text('Connect'),
+            ),
+          ),
+    ];
+    for (final first in presses) {
+      calls.clear();
+      answer = Completer();
+      await tester.showKeyboard(find.byKey(const Key('connect-id')));
+      await first();
+      expect(calls, hasLength(1));
+      // Without a new frame in between, and with one.
+      for (var i = 0; i < 2; i++) {
+        for (final next in presses) {
+          await tester.showKeyboard(find.byKey(const Key('connect-id')));
+          await next();
+        }
+        await tester.pump();
+      }
+      expect(calls, hasLength(1));
+      answer!.complete();
+      await tester.pump();
+    }
+    // Also after one that failed.
+    calls.clear();
+    runZonedGuarded(() {
+      answer = Completer();
+      tester.widget<ElevatedButton>(connect).onPressed!();
+      answer!.completeError('no answer');
+    }, (_, __) => calls.add('failed'));
+    await tester.pump();
+    answer = null;
+    await tester.tap(connect);
+    expect(calls, ['connect:123456789', 'failed', 'connect:123456789']);
+  });
+
+  test('the way to get rid of the old app is that of the system', () {
+    const text = 'The old DeskInvolveSupport app is still running. Quit it.';
+    for (final hindi in [false, true]) {
+      final words = Words(hindi);
+      final mac = words.session(text, mac: true)!;
+      final windows = words.session(text, mac: false)!;
+      expect(mac, allOf(contains('Quit'), contains('Stop service')));
+      expect(windows, contains('Apps'));
+      expect(windows, isNot(contains('Stop service')));
+    }
+  });
+
   test('a press while the app starts goes on by itself, others are told',
       () async {
     var started = 0;
@@ -224,7 +293,7 @@ void main() {
         r'(?:pub )?const [A-Z_]+: &str =\s*"([^"]+)";',
       ).allMatches(source))
         match[1]!,
-      'Close or uninstall the old DeskInvolve Support app, then press Connect again.',
+      'The old DeskInvolveSupport app is still running on this computer. Quit or uninstall it, then try again.',
     ].toSet();
     expect(texts.length, greaterThanOrEqualTo(7));
     for (final hindi in [false, true]) {

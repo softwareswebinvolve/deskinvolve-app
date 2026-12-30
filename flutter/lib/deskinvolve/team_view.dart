@@ -55,11 +55,12 @@ class TeamHomeView extends StatefulWidget {
   final bool needsPermission;
 
   /// Always called with a checked, digits-only ID.
-  final void Function(String id) onConnect;
+  /// Until the answer is there, every other press on a Connect does nothing.
+  final Future<void> Function(String id) onConnect;
 
   /// The same, but the password is typed first instead of waiting for Accept.
-  final void Function(String id) onPassword;
-  final void Function(String id) onFiles;
+  final Future<void> Function(String id) onPassword;
+  final Future<void> Function(String id) onFiles;
 
   /// Asks before it removes anything.
   final void Function(RecentComputer computer) onRemove;
@@ -82,6 +83,7 @@ class _TeamHomeViewState extends State<TeamHomeView> {
   final _nameFocus = FocusNode();
   final _idFocus = FocusNode();
   var _wrong = false;
+  var _busy = false;
   String? _nameProblem;
 
   /// Once it is known, one line is enough.
@@ -117,15 +119,27 @@ class _TeamHomeViewState extends State<TeamHomeView> {
     }
   }
 
+  Future<void> _one(Future<void> Function() go) async {
+    if (_busy) return;
+    _busy = true;
+    try {
+      await go();
+    } finally {
+      _busy = false;
+    }
+  }
+
   void _connect({bool password = false}) {
-    if (widget.starting) return;
+    if (_busy || widget.starting) return;
     final id = typedComputerId(_id.text);
     setState(() => _wrong = id == null);
     if (id == null) {
       _idFocus.requestFocus();
       return;
     }
-    _withName(() => password ? widget.onPassword(id) : widget.onConnect(id));
+    _withName(
+      () => _one(() => password ? widget.onPassword(id) : widget.onConnect(id)),
+    );
   }
 
   @override
@@ -442,7 +456,8 @@ class _TeamHomeViewState extends State<TeamHomeView> {
             OutlinedButton(
               onPressed: widget.starting
                   ? null
-                  : () => _withName(() => widget.onConnect(computer.id)),
+                  : () => _withName(
+                      () => _one(() => widget.onConnect(computer.id))),
               child: Text(words.connect),
             ),
             PopupMenuButton<VoidCallback>(
@@ -452,7 +467,8 @@ class _TeamHomeViewState extends State<TeamHomeView> {
               onSelected: (action) => action(),
               itemBuilder: (_) => [
                 PopupMenuItem(
-                  value: () => _withName(() => widget.onFiles(computer.id)),
+                  value: () =>
+                      _withName(() => _one(() => widget.onFiles(computer.id))),
                   child: Text(words.files),
                 ),
                 PopupMenuItem(

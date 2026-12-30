@@ -74,21 +74,25 @@ class _TeamScreenState extends State<TeamScreen> with WindowListener {
 
   /// Asks first, so that the answer stands beside the button and not in another window. The core
   /// asks again before every connection (`src/give_help.rs`), so this is no guard.
-  Future<void> _go(void Function() connect) async {
-    if (_starting) return;
+  Future<void> _go(Future<void> Function() connect) async {
     setState(() => _refusal = '');
-    final refusal = await whyNotGiveHelp(
-      () => bind.mainGetCommon(key: 'why-not-give-help'),
-      onStarting: () {
-        if (mounted) setState(() => _starting = true);
-      },
-    );
-    if (!mounted) return;
-    setState(() {
-      _starting = false;
-      _refusal = refusal;
-    });
-    if (refusal.isEmpty) connect();
+    var refusal = '';
+    try {
+      refusal = await whyNotGiveHelp(
+        () => bind.mainGetCommon(key: 'why-not-give-help'),
+        onStarting: () {
+          if (mounted) setState(() => _starting = true);
+        },
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _starting = false;
+          _refusal = refusal;
+        });
+      }
+    }
+    if (mounted && refusal.isEmpty) await connect();
   }
 
   List<RecentComputer> _recent() => gFFI.recentPeersModel.peers
@@ -137,13 +141,13 @@ class _TeamScreenState extends State<TeamScreen> with WindowListener {
               _refusal.isEmpty ? null : words.session(_refusal) ?? words.failed,
           updateReady: stateGlobal.updateUrl.value.isNotEmpty,
           needsPermission: _allowed.values.contains(false),
-          onConnect: (id) => _go(() => connect(context, id)),
+          onConnect: (id) => _go(() async => connect(context, id)),
           onPassword: (id) => _go(() async {
             await askPasswordFirst();
-            if (mounted) connect(context, id);
+            if (mounted) await connect(context, id);
           }),
           onFiles: (id) =>
-              _go(() => connect(context, id, isFileTransfer: true)),
+              _go(() async => connect(context, id, isFileTransfer: true)),
           onRemove: _remove,
           nameAllowed: nameAllowed,
           onQuality: (quality) async {

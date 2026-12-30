@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'home.dart' show PermanentLine;
 import 'look.dart';
 import 'words.dart';
 
@@ -17,8 +18,27 @@ enum NoPassword {
   /// Somebody is connected. The password is hidden from them, and changed afterwards.
   connected,
 
-  /// "Get help" does not open yet: this computer gives help, or did just now.
+  /// This computer is still connected to another one, and "Get help" waits for that.
   helping,
+
+  /// It takes longer than it ever should.
+  slow,
+}
+
+/// After a session, or after giving help, the core gives no password for five seconds and a little
+/// more (`QUIET` in `src/role_lock.rs`, `QUIET_AFTER_SESSION` in `src/policy.rs`). Before that time
+/// is over there is nothing to say.
+NoPassword noPasswordReason({
+  required int sessions,
+  required Duration without,
+  required bool givesHelp,
+}) {
+  if (sessions > 0) return NoPassword.connected;
+  if (without < const Duration(seconds: 8)) return NoPassword.notYet;
+  if (givesHelp) return NoPassword.helping;
+  return without < const Duration(seconds: 20)
+      ? NoPassword.notYet
+      : NoPassword.slow;
 }
 
 /// Whether permanent access is on. `unknown` without an answer: never shown as off.
@@ -125,12 +145,14 @@ class _SupportHomeViewState extends State<SupportHomeView> {
   String get _id => _real ? widget.id : '';
   String get _password => _real ? widget.password : '';
 
-  bool get _helping =>
-      _password.isEmpty && widget.noPassword == NoPassword.helping;
   bool get _connected =>
       _password.isEmpty && widget.noPassword == NoPassword.connected;
 
-  bool get _ready => widget.reach == Reach.ready && _id.isNotEmpty && !_helping;
+  /// Never without a password, unless it is hidden from somebody who is connected.
+  bool get _ready =>
+      widget.reach == Reach.ready &&
+      _id.isNotEmpty &&
+      (_password.isNotEmpty || _connected);
 
   @override
   Widget build(BuildContext context) {
@@ -162,31 +184,19 @@ class _SupportHomeViewState extends State<SupportHomeView> {
                 alignment: WrapAlignment.spaceBetween,
                 children: [
                   Visibility(
-                    visible: widget.permanent != Permanent.checking,
+                    visible: widget.permanent == Permanent.off,
                     maintainSize: true,
                     maintainAnimation: true,
                     maintainState: true,
                     child: TextButton.icon(
-                      key: const Key('permanent'),
+                      key: const Key('permanent-allow'),
                       onPressed: widget.onPermanent,
-                      icon: Icon(
-                        switch (widget.permanent) {
-                          Permanent.on => Icons.check_circle,
-                          Permanent.unknown => Icons.help_outline,
-                          _ => Icons.lock_clock_outlined,
-                        },
+                      icon: const Icon(
+                        Icons.lock_clock_outlined,
                         size: 17,
-                        color: switch (widget.permanent) {
-                          Permanent.on => Look.green,
-                          Permanent.unknown => Look.amberText,
-                          _ => Look.blue,
-                        },
+                        color: Look.blue,
                       ),
-                      label: Text(switch (widget.permanent) {
-                        Permanent.on => words.permanentIsOn,
-                        Permanent.unknown => words.permanentUnknown,
-                        _ => words.permanent,
-                      }),
+                      label: Text(words.permanent),
                     ),
                   ),
                   TextButton(
@@ -211,14 +221,27 @@ class _SupportHomeViewState extends State<SupportHomeView> {
         ),
       ),
     );
-    // When not everything fits, a bar that stays says so.
-    return ScrollConfiguration(
-      behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
-      child: Scrollbar(
-        controller: _scroll,
-        thumbVisibility: true,
-        child: content,
-      ),
+    final permanent = PermanentLine.of(
+      widget.permanent,
+      words,
+      onChange: widget.onPermanent,
+    );
+    return Column(
+      children: [
+        Expanded(
+          // When not everything fits, a bar that stays says so.
+          child: ScrollConfiguration(
+            behavior:
+                ScrollConfiguration.of(context).copyWith(scrollbars: false),
+            child: Scrollbar(
+              controller: _scroll,
+              thumbVisibility: true,
+              child: content,
+            ),
+          ),
+        ),
+        if (permanent != null) permanent,
+      ],
     );
   }
 
@@ -302,11 +325,15 @@ class _SupportHomeViewState extends State<SupportHomeView> {
         ? null
         : _connected
             ? words.passwordLater
-            : _helping
-                ? words.passwordSoon
-                : _ready
-                    ? words.idIsEnough
-                    : words.notYet;
+            : _ready
+                ? words.idIsEnough
+                : widget.reach != Reach.ready
+                    ? words.notYet
+                    : switch (widget.noPassword) {
+                        NoPassword.helping => words.endHelpFirst,
+                        NoPassword.slow => words.slow,
+                        _ => null,
+                      };
     return Sheet(
       padding: EdgeInsets.symmetric(horizontal: 22, vertical: small ? 14 : 20),
       child: Column(
