@@ -157,12 +157,15 @@ class TTextMenu {
   Widget? trailingIcon;
   bool divider;
   final String? actionId;
+  // For the session bar, which picks entries and has its own words.
+  final String? name;
   TTextMenu(
       {required this.child,
       required this.onPressed,
       this.trailingIcon,
       this.divider = false,
-      this.actionId});
+      this.actionId,
+      this.name});
 
   Widget getChild() {
     if (trailingIcon != null) {
@@ -446,6 +449,7 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
     v.add(
       TTextMenu(
           child: Text(translate('Request Elevation')),
+          name: 'elevate',
           onPressed: () =>
               showRequestElevationDialog(sessionId, ffi.dialogManager)),
     );
@@ -547,6 +551,7 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
     v.add(
       TTextMenu(
           child: Text(translate('Transfer file')),
+          name: 'files',
           onPressed: () => connectWithToken(isFileTransfer: true)),
     );
     if (bind.mainGetBuildinOption(key: kOptionHideToolbarViewCamera) != 'Y' &&

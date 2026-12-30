@@ -622,6 +622,54 @@ class Words {
     return null;
   }
 
+  // The bar over the other person's screen
+  String get screens => _('Screens', 'स्क्रीन');
+  String get allScreens => _('All', 'सभी');
+  String get chat => _('Chat', 'चैट');
+  String get end => _('End', 'बंद करें');
+  String get showButtons => _('Show all buttons', 'सारे बटन दिखाएं');
+  String get linkGood => _('Good', 'अच्छा');
+  String get linkSlow => _('Slow', 'धीमा');
+  String get linkReconnecting => _('Reconnecting', 'फिर जुड़ रहा है');
+  String delay(String ms) => _('Delay: $ms ms', 'देरी: $ms ms');
+  String codec(String name) => _('Codec: $name', 'कोडेक: $name');
+  String get fit => _('Fit', 'विंडो में पूरा');
+  String get actualSize => _('Actual size', 'असली आकार');
+  String get fullScreen => _('Full screen', 'पूरी स्क्रीन');
+  String get leaveFullScreen =>
+      _('Leave full screen', 'पूरी स्क्रीन से बाहर आएं');
+  String get watchOnly => _('Watch only', 'सिर्फ़ देखें');
+  String get muteSound => _('Mute sound', 'आवाज़ बंद करें');
+  String get swapKeys => _('Swap Ctrl and Cmd', 'Ctrl और Cmd बदलें');
+  String get ctrlAltDel => _('Ctrl+Alt+Del', 'Ctrl+Alt+Del');
+  String get askAdmin =>
+      _('Ask for administrator rights', 'एडमिन की अनुमति मांगें');
+  String get pasteTyping => _('Paste as typing', 'टाइप करके पेस्ट करें');
+  String get refresh => _('Refresh', 'रिफ़्रेश करें');
+  String get restartTheirs => _('Restart computer', 'कंप्यूटर रीस्टार्ट करें');
+  String get restartAsk =>
+      _('Restart their computer now?', 'उनका कंप्यूटर अभी रीस्टार्ट करें?');
+  String get restart => _('Restart', 'रीस्टार्ट करें');
+
+  // Installing on Windows
+  String get installTitle =>
+      _('Install DeskInvolve', 'DeskInvolve इंस्टॉल करें');
+  String get installLine => _(
+        'Ready to open next time, without a new download.',
+        'अगली बार बिना नया डाउनलोड किए खुल जाएगा।',
+      );
+  String get runOnce => _('Just run it once', 'बस एक बार चलाएं');
+  String get desktopShortcut => _('Desktop shortcut', 'डेस्कटॉप पर शॉर्टकट');
+  String get options => _('Options', 'विकल्प');
+  String get folder => _('Folder', 'फ़ोल्डर');
+  String get startMenuShortcut =>
+      _('Start menu shortcut', 'स्टार्ट मेन्यू में शॉर्टकट');
+  String get installing => _('Installing…', 'इंस्टॉल हो रहा है…');
+  String get installFailed =>
+      _('It could not be installed.', 'इंस्टॉल नहीं हो पाया।');
+  String get licenceLink => _('Licence', 'लाइसेंस');
+  String get privacyLink => _('Privacy', 'प्राइवेसी');
+
   // Both
   String get update => _('A new version is ready.', 'नया वर्शन तैयार है।');
   String get download => _('Download', 'डाउनलोड करें');

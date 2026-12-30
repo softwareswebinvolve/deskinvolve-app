@@ -185,6 +185,10 @@ class OurScreen extends StatelessWidget {
           child: WordsScope(
             words: words,
             child: Material(
+              // A see-through screen must not swallow presses meant for what is behind it.
+              type: background == Colors.transparent
+                  ? MaterialType.transparency
+                  : MaterialType.canvas,
               color: background,
               textStyle: Look.body.copyWith(
                 fontFamily: Look.font,
