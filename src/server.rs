@@ -803,17 +803,25 @@ pub fn bring_back() {
         return;
     }
     if crate::common::is_server_running() {
-        // It is this process, and its socket was deleted.
         #[cfg(not(windows))]
-        allow_err!(crate::ipc::start(""));
+        listen_again();
     } else if !NO_SERVER.load(std::sync::atomic::Ordering::SeqCst) {
         start_server(false, false);
     }
 }
 
+/// This process is the server, and its socket was deleted. Another one can have started meanwhile.
+#[cfg(not(any(windows, target_os = "android", target_os = "ios")))]
+pub fn listen_again() {
+    new_role_lock();
+    crate::other_servers::watch();
+    allow_err!(crate::ipc::start(""));
+}
+
 #[cfg(windows)]
 async fn start_gui_ipc() -> ResultType<()> {
     let incoming = crate::ipc::new_listener("").await?;
+    new_role_lock();
     tokio::spawn(crate::ipc::start_with_listener("", incoming));
     Ok(())
 }

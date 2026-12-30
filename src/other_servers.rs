@@ -169,6 +169,11 @@ impl Others {
         self.seen.iter().map(|(_, last)| *last).max()
     }
 
+    fn is_there(&self, now: i64) -> bool {
+        let there = |(pid, last): &(Option<u32>, i64)| pid.is_some() && now - last <= 2_000;
+        self.seen.iter().any(there)
+    }
+
     /// One of them has been in the way for too long, and still is.
     fn too_long(&self, now: i64) -> bool {
         self.started.map_or(false, |start| now - start > TOO_LONG)
@@ -202,6 +207,12 @@ pub fn watch() {
 pub fn settled() -> bool {
     let others = OTHERS.lock().unwrap();
     others.started.is_none() || others.settled
+}
+
+/// Whether one of them runs now.
+pub fn is_there() -> bool {
+    let now = crate::click_clock::now_ms();
+    OTHERS.lock().unwrap().is_there(now)
 }
 
 pub fn last() -> Option<i64> {
@@ -421,7 +432,7 @@ mod tests {
         crate::server::reset_role_lock();
         assert_eq!(
             crate::server::give_help(1),
-            Err(crate::role_lock::No::Wait)
+            Err(crate::role_lock::No::SecondApp)
         );
         child.kill().unwrap();
         child.wait().unwrap();
@@ -429,10 +440,63 @@ mod tests {
         std::thread::sleep(Duration::from_millis(2_500));
         assert!(crate::click_clock::since_last_click() > ago);
         assert_eq!(find(), Some(vec![]));
+        assert_eq!(
+            crate::server::give_help(1),
+            Err(crate::role_lock::No::Wait),
+            "it could have let somebody in just before"
+        );
         std::thread::sleep(Duration::from_millis(3_000));
         assert_eq!(crate::server::give_help(1), Ok(()));
         crate::server::gave_help(1);
         // Nothing of this for the other tests.
         *OTHERS.lock().unwrap() = Others::default();
+    }
+
+    /// Our socket was deleted, and a second process took its place before we listen again.
+    #[test]
+    #[cfg(not(windows))]
+    fn a_server_that_listens_again_looks_for_others_again() {
+        use crate::{role_lock::No, server::give_help};
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::trusted_devices::tests::initialize_config();
+        // The listeners here never end, so they get names that no other test uses.
+        let name = |new: String| {
+            std::mem::replace(&mut *hbb_common::config::APP_NAME.write().unwrap(), new)
+        };
+        let before = name("ListensAgain1".into());
+        crate::server::reset_role_lock();
+        watch();
+        while !settled() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut second = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("stays_when_started_by_the_next_test")
+            .env(STAY, "1")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        assert_eq!(give_help(1), Ok(()), "nobody has looked again");
+        std::thread::spawn(crate::server::listen_again);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(give_help(1), Err(No::Starting));
+        for _ in 0..8 {
+            std::thread::sleep(Duration::from_secs(1));
+            assert!(give_help(1).is_err());
+        }
+        assert_eq!(give_help(1), Err(No::SecondApp));
+        second.kill().unwrap();
+        second.wait().unwrap();
+        *OTHERS.lock().unwrap() = Others::default();
+
+        // Whoever comes only when the listener is ready waits as long as with a new server.
+        name("ListensAgain2".into());
+        crate::server::reset_role_lock();
+        std::thread::spawn(|| crate::ipc::start(""));
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(give_help(1), Err(No::Starting));
+        name(before);
+        crate::server::reset_role_lock();
     }
 }

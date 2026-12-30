@@ -26,8 +26,12 @@ pub enum No {
     GettingHelp,
     /// This computer is connected to another one.
     GivingHelp,
-    /// The other side ended a moment ago, or this server has only just started.
+    /// The other side ended a moment ago.
     Wait,
+    /// This server has only just started.
+    Starting,
+    /// Another window or process of this app runs beside this server and may let callers in.
+    SecondApp,
 }
 
 pub struct RoleLock {
@@ -76,7 +80,7 @@ impl RoleLock {
             return Err(No::GivingHelp);
         }
         if self.just_started(now) {
-            return Err(No::Wait);
+            return Err(No::Starting);
         }
         self.getting.insert(id);
         Ok(())
@@ -99,7 +103,10 @@ impl RoleLock {
             let quiet = self
                 .got_until
                 .map_or(true, |end| now.saturating_duration_since(end) >= QUIET);
-            if self.just_started(now) || !quiet {
+            if self.just_started(now) {
+                return Err(No::Starting);
+            }
+            if !quiet {
                 return Err(No::Wait);
             }
         }
@@ -122,17 +129,22 @@ impl RoleLock {
 #[derive(Default)]
 pub struct Lease {
     /// When the request was *sent* that the server last said yes to. The server counts from when it
-    /// arrived, which is later, so this side always ends first.
+    /// arrived, which is later, so this side always ends first. `None` after a no.
     asked: Option<Instant>,
 }
 
 impl Lease {
-    pub fn answered(&mut self, asked: Instant, yes: bool) {
-        // A late yes cannot undo a no, nor bring back a lease that has run out.
-        if !yes {
+    pub fn begin(asked: Instant) -> Self {
+        Self { asked: Some(asked) }
+    }
+
+    /// The answer to a renewal that was sent at `asked`. A yes cannot undo a no, nor bring back a
+    /// lease that ran out before it came: its sessions are ending already.
+    pub fn renewed(&mut self, asked: Instant, yes: bool, now: Instant) {
+        if !yes || !self.holds(now) {
             self.asked = None;
-        } else if self.asked.map_or(true, |before| before < asked) {
-            self.asked = Some(asked);
+        } else {
+            self.asked = self.asked.max(Some(asked));
         }
     }
 
@@ -220,7 +232,9 @@ mod tests {
         let mut lease = Lease::default();
         assert!(!lease.holds(at(10_000)), "never asked");
         assert!(lock.give(7, at(10_400)).is_ok());
-        lease.answered(at(10_000), true);
+        lease.renewed(at(10_000), true, at(10_000));
+        assert!(!lease.holds(at(10_000)), "a renewal begins nothing");
+        lease = Lease::begin(at(10_000));
         // No answer from now on, whatever the reason.
         assert!(lease.holds(at(12_999)));
         assert!(!lease.holds(at(13_000)));
@@ -230,11 +244,18 @@ mod tests {
         assert_eq!(lock.give(7, at(15_500)), Err(No::GettingHelp));
 
         // An answer that was overtaken does not lengthen or shorten it.
-        lease.answered(at(20_000), true);
-        lease.answered(at(19_000), true);
+        lease = Lease::begin(at(20_000));
+        lease.renewed(at(19_000), true, at(20_500));
         assert!(lease.holds(at(22_999)));
-        lease.answered(at(21_000), false);
-        assert!(!lease.holds(at(21_000)));
+        lease.renewed(at(21_000), true, at(21_100));
+        assert!(lease.holds(at(23_999)));
+        // A yes that comes too late, and one after a no.
+        lease.renewed(at(23_900), true, at(24_000));
+        assert!(!lease.holds(at(24_000)));
+        lease = Lease::begin(at(30_000));
+        lease.renewed(at(30_100), false, at(30_200));
+        lease.renewed(at(30_200), true, at(30_300));
+        assert!(!lease.holds(at(30_300)));
     }
 
     #[test]
@@ -242,7 +263,7 @@ mod tests {
         let at = clock();
         let mut lock = RoleLock::new(at(0));
         assert!(lock.get(1, at(4_999)).is_err());
-        assert_eq!(lock.give(7, at(4_999)), Err(No::Wait));
+        assert_eq!(lock.give(7, at(4_999)), Err(No::Starting));
         assert!(lock.get(1, at(5_000)).is_ok());
     }
 }

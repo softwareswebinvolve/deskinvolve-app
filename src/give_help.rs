@@ -12,6 +12,10 @@ use std::{
 const GETTING_HELP: &str =
     "Somebody is connected to this computer, or wants to be. End that first, then connect.";
 const WAIT: &str = "Please wait a few seconds, then press Connect again.";
+const STARTING: &str =
+    "DeskInvolve is still starting. Please wait a few seconds, then press Connect again.";
+const SECOND_APP: &str =
+    "DeskInvolve is open twice on this computer. Close the other window first, then connect.";
 pub const LOST: &str =
     "A part of DeskInvolve on this computer stopped for a moment. Please connect again.";
 
@@ -23,7 +27,7 @@ const RENEW_LIMIT: u64 = GIVE_UP.as_millis() as u64 / 5;
 /// Whether an error is one of ours. Then nothing tries again by itself: the press on Connect could
 /// have come from somebody who controlled this computer, and must not work after they have gone.
 pub fn refused(err: &str) -> bool {
-    [GETTING_HELP, WAIT, LOST].contains(&err)
+    [GETTING_HELP, WAIT, STARTING, SECOND_APP, LOST].contains(&err)
 }
 
 #[derive(Default)]
@@ -63,6 +67,10 @@ impl Drop for Giving {
 
 impl Giving {
     pub fn holds(&self) -> bool {
+        #[cfg(test)]
+        if self.run == tests::ALWAYS {
+            return true;
+        }
         let helper = HELPER.lock().unwrap();
         helper.run == self.run && helper.lease.holds(Instant::now())
     }
@@ -102,6 +110,8 @@ pub async fn begin() -> ResultType<Giving> {
         Ok(Ok(())) => {}
         Ok(Err(No::GettingHelp)) => bail!(GETTING_HELP),
         Ok(Err(No::GivingHelp | No::Wait)) => bail!(WAIT),
+        Ok(Err(No::Starting)) => bail!(STARTING),
+        Ok(Err(No::SecondApp)) => bail!(SECOND_APP),
         Err(err) => {
             log::error!("Not connected, our own server does not answer: {err}");
             bring_back_server();
@@ -109,11 +119,13 @@ pub async fn begin() -> ResultType<Giving> {
         }
     }
     let mut helper = HELPER.lock().unwrap();
-    if !helper.lease.holds(Instant::now()) {
-        helper.lease = Default::default();
+    let now = Instant::now();
+    if helper.lease.holds(now) {
+        helper.lease.renewed(asked, true, now);
+    } else {
+        helper.lease = Lease::begin(asked);
         helper.run += 1;
     }
-    helper.lease.answered(asked, true);
     if !helper.lease.holds(Instant::now()) {
         bail!(WAIT);
     }
@@ -149,7 +161,8 @@ async fn renew() {
                 if let Err(no) = answer {
                     log::warn!("Connections to other computers end: {no:?}");
                 }
-                HELPER.lock().unwrap().lease.answered(asked, answer.is_ok());
+                let mut helper = HELPER.lock().unwrap();
+                helper.lease.renewed(asked, answer.is_ok(), Instant::now());
             }
             Err(err) => log::warn!("Our own server does not answer: {err}"),
         }
@@ -222,9 +235,17 @@ pub mod tests {
     /// As after a yes of the server just now.
     pub fn held() -> Giving {
         let mut helper = HELPER.lock().unwrap();
-        helper.lease.answered(Instant::now(), true);
+        helper.lease = Lease::begin(Instant::now());
         helper.sessions += 1;
         Giving { run: helper.run }
+    }
+
+    pub const ALWAYS: u64 = u64::MAX - 1;
+
+    /// For tests of something else.
+    pub fn always() -> Giving {
+        HELPER.lock().unwrap().sessions += 1;
+        Giving { run: ALWAYS }
     }
 
     pub fn lost() -> Giving {

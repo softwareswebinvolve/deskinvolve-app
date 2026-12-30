@@ -388,6 +388,12 @@ impl std::ops::DerefMut for Conns {
 /// A window of this computer wants to connect to another one, or still does.
 pub fn give_help(number: u64) -> Result<(), No> {
     // Another server beside this one can let callers in, and does not know what we say here.
+    if !crate::other_servers::settled() {
+        return Err(No::Starting);
+    }
+    if crate::other_servers::is_there() {
+        return Err(No::SecondApp);
+    }
     let quiet = crate::role_lock::QUIET.as_millis() as i64;
     let other = crate::other_servers::last();
     if other.map_or(false, |last| crate::click_clock::now_ms() - last < quiet) {
@@ -1477,7 +1483,8 @@ impl Connection<'_> {
                     raii::AuthedConnID::check_wake_lock_on_setting_changed();
                     let too_late =
                         conn.asked.map_or(false, |x| x.elapsed() > crate::policy::ACCEPT_LIMIT);
-                    let closed = conn.question
+                    // Also one that may not ask or try again for a while: it has the role as well.
+                    let closed = (conn.question || conn.getting.is_some())
                         && !conn.by_permanent_password
                         && !crate::policy::help_is_open();
                     if !conn.authorized && (too_late || closed) {
@@ -3043,7 +3050,7 @@ impl Connection<'_> {
                     return true;
                 }
                 // Only for the first seconds of a server.
-                Err(No::Wait) if start.elapsed() < crate::role_lock::QUIET => sleep(0.2).await,
+                Err(No::Starting) if start.elapsed() < crate::role_lock::QUIET => sleep(0.2).await,
                 Err(_) => {
                     self.send_login_error_before_close(crate::policy::NOT_NOW)
                         .await;
@@ -8211,6 +8218,27 @@ mod test {
         assert!(closed.elapsed() < Duration::from_secs(2), "{:?}", closed.elapsed());
         assert!(crate::policy::reachable() && is_in(9103), "permanent access goes on");
 
+        // Somebody who may not try again for a while leaves as well: no question was shown.
+        open_help();
+        let failures = || LOGIN_FAILURES[0].lock().unwrap();
+        let minute = (get_time() / 60_000) as i32;
+        failures().insert("127.0.0.1".into(), (minute, 40, 40));
+        let (mut blocked, error) = call(&server, 9120, 9, "wrong").await;
+        assert!(error.contains("wrong attempts"), "{error}");
+        assert!(!asked(9120));
+        app_window(false);
+        let closed = Instant::now();
+        let told = loop {
+            let frame = blocked.next_timeout(2_000).await.unwrap().unwrap();
+            let msg = Message::parse_from_bytes(&frame).unwrap();
+            if let Some(message::Union::LoginResponse(res)) = msg.union {
+                break res.error().to_owned();
+            }
+            assert!(closed.elapsed() < Duration::from_secs(2));
+        };
+        assert_eq!(told, crate::policy::NOBODY_ACCEPTED);
+        failures().remove("127.0.0.1");
+
         // Rule 3: no one-time password, no question, no return of an earlier session.
         let current = password::temporary_password();
         assert_eq!(shown_one_time_password(), "");
@@ -8354,7 +8382,7 @@ mod test {
         // Rule 9: a new server says no to both, and a caller only waits a little longer.
         new_role_lock();
         let start = Instant::now();
-        assert_eq!(give_help(3), Err(No::Wait));
+        assert_eq!(give_help(3), Err(No::Starting));
         assert!(let_in(9208).is_none());
         sleep(2.0).await;
         open_help();

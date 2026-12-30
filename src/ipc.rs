@@ -627,6 +627,11 @@ fn legacy_hot_measured() -> bool {
 #[tokio::main(flavor = "current_thread")]
 pub async fn start(postfix: &str) -> ResultType<()> {
     let incoming = new_listener(postfix).await?;
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if postfix.is_empty() {
+        // Until now another server could answer here.
+        crate::server::new_role_lock();
+    }
     start_with_listener(postfix, incoming).await;
     Ok(())
 }

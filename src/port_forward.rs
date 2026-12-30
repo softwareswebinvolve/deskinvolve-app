@@ -128,7 +128,7 @@ pub async fn listen(
                         let giving = giving.clone();
                         tokio::spawn(async move {
                             let _kcp = kcp;
-                            if let Err(err) = run_forward(forward, stream, giving).await {
+                            if let Err(err) = run_forward(forward, stream, vec![], giving).await {
                                 interface.msgbox("error", "Error", &err.to_string(), "");
                             }
                             log::info!("connection from {:?} closed", addr);
@@ -379,7 +379,7 @@ async fn establish_tunnel(
     let mut close_port_forward = false;
     match connect_and_login_mux(id, password, ui_receiver, interface.clone(), &mut forward, key, token, is_rdp, &mut close_port_forward, remote_host, remote_port, giving).await {
         Ok(Some(outcome)) if outcome.mux => {
-            let handle = tunnel.set_muxed(outcome.stream, outcome.kcp, interface.clone());
+            let handle = tunnel.set_muxed(outcome.stream, outcome.kcp, interface.clone(), giving.clone());
             if !outcome.local_eof {
                 let (socket, prebuf) = take_socket(forward, outcome.prebuf);
                 if let Err(e) = handle.open(remote_host, remote_port, socket, prebuf) {
@@ -551,10 +551,7 @@ fn run_legacy(
     tokio::spawn(async move {
         let _kcp = kcp;
         stream.set_raw();
-        if !prebuf.is_empty() {
-            allow_err!(stream.send_bytes(prebuf.into()).await);
-        }
-        if let Err(err) = run_forward(forward, stream, giving).await {
+        if let Err(err) = run_forward(forward, stream, prebuf, giving).await {
             interface.msgbox("error", "Error", &err.to_string(), "");
         }
         log::info!("connection from {:?} closed", addr);
@@ -613,12 +610,13 @@ pub async fn wait_for_tunnel_close_reasons() {
 async fn run_forward(
     forward: Framed<TcpStream, BytesCodec>,
     stream: Stream,
+    prebuf: Vec<u8>,
     giving: Giving,
 ) -> ResultType<()> {
     giving
         .cut_off(async {
             tokio::select! {
-                result = forward_bytes(forward, stream) => result,
+                result = forward_bytes(forward, stream, prebuf) => result,
                 _ = giving.lost() => Ok(()),
             }
         })
@@ -629,10 +627,14 @@ async fn run_forward(
 async fn forward_bytes(
     forward: Framed<TcpStream, BytesCodec>,
     stream: Stream,
+    prebuf: Vec<u8>,
 ) -> ResultType<()> {
     log::info!("new port forwarding connection started");
     let mut forward = forward;
     let mut stream = stream;
+    if !prebuf.is_empty() {
+        allow_err!(stream.send_bytes(prebuf.into()).await);
+    }
     loop {
         tokio::select! {
             res = forward.next() => {
@@ -652,6 +654,38 @@ async fn forward_bytes(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod role_tests {
+    use super::*;
+    use hbb_common::tcp::FramedStream;
+    use std::time::{Duration, Instant};
+
+    /// Rule 9, with bytes that never leave because the other side does not read.
+    #[tokio::test]
+    async fn a_stuck_connection_ends_with_the_permission() {
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut pairs = vec![];
+        for _ in 0..2 {
+            let near = TcpStream::connect(addr).await.unwrap();
+            pairs.push((near, listener.accept().await.unwrap().0));
+        }
+        let ((app, _app_end), (peer, _peer_end)) = (pairs.remove(0), pairs.remove(0));
+        let mut stream = Stream::Tcp(FramedStream::from(peer, addr));
+        stream.set_raw();
+        let start = Instant::now();
+        let giving = crate::give_help::tests::held();
+        let forward = Framed::new(app, BytesCodec::new());
+        let run = run_forward(forward, stream, vec![0; 64 << 20], giving);
+        let limit = Duration::from_millis(3_500);
+        tokio::time::timeout(limit, run).await.expect("it hangs").unwrap();
+        assert!(start.elapsed() > Duration::from_millis(2_900), "it was stuck");
+    }
 }
 
 #[cfg(test)]
