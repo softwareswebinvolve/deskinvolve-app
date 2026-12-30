@@ -2081,7 +2081,11 @@ async fn send_note(url: String, id: String, sid: u64, note: String) {
 #[cfg(all(test, feature = "flutter", not(any(target_os = "android", target_os = "ios"))))]
 mod role_tests {
     use super::*;
-    use crate::give_help::tests::{Server, STARTED};
+    use crate::client::MediaData;
+    use crate::give_help::{
+        tests::{self as role, Server, DECODERS, STARTED},
+        Giving,
+    };
     use std::{
         sync::atomic::Ordering,
         time::{Duration, Instant},
@@ -2175,5 +2179,66 @@ mod role_tests {
             .unwrap();
         assert!(!listens(), "{:?}", start.elapsed());
         drop(server);
+    }
+
+    /// One key frame, and what the thread of the screen does with it.
+    fn show_a_frame(giving: Giving) -> (crate::client::MediaSender, impl Fn() -> bool) {
+        use base::message_proto::{EncodedVideoFrame, EncodedVideoFrames, VideoFrame};
+        let mut frames = EncodedVideoFrames::new();
+        frames.frames.push(EncodedVideoFrame {
+            data: vec![1, 2, 3].into(),
+            key: true,
+            ..Default::default()
+        });
+        let mut frame = VideoFrame::new();
+        frame.set_vp9s(frames);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        // Dropped together with the thread.
+        let alive = std::sync::Arc::new(());
+        let thread = std::sync::Arc::downgrade(&alive);
+        crate::client::start_video_thread(
+            giving,
+            session(ConnType::DEFAULT_CONN),
+            0,
+            receiver,
+            Arc::new(RwLock::new(crossbeam_queue::ArrayQueue::new(1))),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            move |_, _, _, _| {
+                let _ = &alive;
+            },
+        );
+        sender.send(MediaData::VideoFrame(Box::new(frame))).unwrap();
+        (sender, move || thread.upgrade().is_some())
+    }
+
+    #[test]
+    fn rule_13_no_video_decoder_without_the_role() {
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let wait_for = |what: &dyn Fn() -> bool| {
+            let start = Instant::now();
+            while !what() && start.elapsed() < Duration::from_secs(6) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            what()
+        };
+        let made = || DECODERS.load(Ordering::SeqCst);
+        let before = made();
+        let (_sender, runs) = show_a_frame(role::lost());
+        assert!(wait_for(&|| !runs()), "the thread goes on without the role");
+        assert_eq!(made(), before);
+
+        // While it holds there is one, and it goes when the role goes.
+        let giving = role::held();
+        let (sender, runs) = show_a_frame(giving.clone());
+        assert!(wait_for(&|| made() == before + 1));
+        assert!(runs());
+        assert!(wait_for(&|| !giving.holds()));
+        sender.send(MediaData::Reset).unwrap();
+        assert!(wait_for(&|| !runs()));
+        assert_eq!(made(), before + 1);
     }
 }

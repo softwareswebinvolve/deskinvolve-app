@@ -26,6 +26,7 @@ use std::{
 use uuid::Uuid;
 
 use crate::{
+    give_help::Giving,
     check_port,
     common::input::{MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_TYPE_DOWN, MOUSE_TYPE_UP},
     create_symmetric_key_msg, decode_id_pk, decode_id_pk_dtls, dtls_fingerprint_bound, get_rs_pk,
@@ -377,7 +378,7 @@ impl Client {
         token: &str,
         conn_type: ConnType,
         interface: impl Interface,
-        giving: &crate::give_help::Giving,
+        giving: &Giving,
     ) -> ResultType<(
         (
             Stream,
@@ -2649,7 +2650,9 @@ impl VideoHandler {
     }
 
     /// Create a new video handler.
-    pub fn new(format: CodecFormat, _display: usize) -> Self {
+    pub fn new(format: CodecFormat, _display: usize, _giving: &Giving) -> Self {
+        #[cfg(test)]
+        crate::give_help::tests::DECODERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let luid = Self::get_adapter_luid();
         log::info!("new video handler for display #{_display}, format: {format:?}, luid: {luid:?}");
         let rgba_format =
@@ -3882,8 +3885,10 @@ pub type MediaSender = mpsc::Sender<MediaData>;
 ///
 /// # Arguments
 ///
+/// * `giving` - Nothing from the other computer is decoded without it.
 /// * `video_callback` - The callback for video frame. Being called when a video frame is ready.
 pub fn start_video_thread<F, T>(
+    giving: Giving,
     session: Session<T>,
     display: usize,
     video_receiver: mpsc::Receiver<MediaData>,
@@ -3910,6 +3915,9 @@ pub fn start_video_thread<F, T>(
         let mut skip_beginning = 0;
         loop {
             if let Ok(data) = video_receiver.recv() {
+                if !giving.holds() {
+                    break;
+                }
                 match data {
                     MediaData::VideoFrame(_) | MediaData::VideoQueue => {
                         let vf = match data {
@@ -3936,7 +3944,7 @@ pub fn start_video_thread<F, T>(
                         let start = std::time::Instant::now();
                         let format = CodecFormat::from(&vf);
                         if video_handler.is_none() {
-                            let mut handler = VideoHandler::new(format, display);
+                            let mut handler = VideoHandler::new(format, display, &giving);
                             let record_state = session.lc.read().unwrap().record_state;
                             let record_permission = session.lc.read().unwrap().record_permission;
                             let id = session.lc.read().unwrap().id.clone();

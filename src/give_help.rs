@@ -269,6 +269,8 @@ pub mod tests {
     pub static BROUGHT_BACK: AtomicUsize = AtomicUsize::new(0);
     /// How often `Client::start` went on with a permission.
     pub static STARTED: AtomicUsize = AtomicUsize::new(0);
+    /// How many video decoders were made for other computers' screens.
+    pub static DECODERS: AtomicUsize = AtomicUsize::new(0);
     pub static PERSON_IS_HERE: AtomicBool = AtomicBool::new(true);
 
     /// As after a yes of the server just now.
