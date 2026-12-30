@@ -417,7 +417,7 @@ class _GeneralState extends State<_General> {
         if (!isWeb) service(),
         _Card(title: 'Language', children: [language()]),
         if (!isWeb) hwcodec(),
-        if (!isWeb) record(context),
+        if (!isWeb && !isRecordingHidden()) record(context),
         if (!isWeb) WaylandCard(),
         other(),
         if (!bind.isIncomingOnly()) keyboardShortcuts(),

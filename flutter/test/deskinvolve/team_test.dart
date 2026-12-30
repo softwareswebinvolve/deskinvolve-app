@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart' show globalKey;
+import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/deskinvolve/about.dart';
 import 'package:flutter_hbb/deskinvolve/app.dart';
 import 'package:flutter_hbb/deskinvolve/home.dart' show Side, openSide;
@@ -600,6 +601,30 @@ void main() {
         expect(tester.takeException(), isNull);
       }
     }
+  });
+
+  test('camera, terminal, tunnel, voice and recording are in no menu', () {
+    // Next to `flutter`, also in the copy that the tests run in.
+    final brand = File('../libs/hbb_common/src/brand.rs').readAsStringSync();
+    for (final key in [
+      kOptionHideToolbarViewCamera,
+      kOptionHideToolbarTerminal,
+      kOptionHideToolbarTcpTunneling,
+      kOptionHideToolbarVoiceCall,
+      kOptionHideViewCameraMenu,
+      kOptionHideTerminalMenu,
+      kOptionHideTcpTunnelingMenu,
+      kOptionHideRecordingButton,
+    ]) {
+      expect(brand, contains('("$key", "Y")'));
+    }
+    // The desktop toolbar has had no voice call; it must not come back unnoticed.
+    final toolbar =
+        File('lib/desktop/widgets/remote_toolbar.dart').readAsStringSync();
+    expect(toolbar, isNot(contains('VoiceCall')));
+    final shortcuts = File('lib/models/shortcut_model.dart').readAsStringSync();
+    expect(shortcuts, contains('includeVoiceCallShortcut: false'));
+    expect(shortcuts, contains('!isRecordingHidden()'));
   });
 
   testWidgets('About: licence, origin and the exact source', (tester) async {

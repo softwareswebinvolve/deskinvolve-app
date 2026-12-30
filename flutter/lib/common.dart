@@ -3630,6 +3630,9 @@ setResizable(bool resizable) {
 
 isOptionFixed(String key) => bind.mainIsOptionFixed(key: key);
 
+bool isRecordingHidden() =>
+    bind.mainGetLocalOption(key: kOptionHideRecordingButton) == 'Y';
+
 bool isViewCameraMenuHidden() =>
     bind.mainGetBuildinOption(key: kOptionHideViewCameraMenu) == 'Y';
 

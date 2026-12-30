@@ -230,7 +230,7 @@ class ShortcutModel {
       includeToolbarShortcut: desktopLayout,
       includeCloseTabShortcut: isDesktop,
       includeSwitchSidesShortcut: false,
-      includeRecordingShortcut: !isWeb && !isIOS,
+      includeRecordingShortcut: !isWeb && !isIOS && !isRecordingHidden(),
       includeResetCanvasShortcut: isMobile,
       includePinToolbarShortcut: desktopLayout,
       includeViewModeShortcut: true,
@@ -345,7 +345,7 @@ void registerSessionShortcutActions(
   // Toggle Recording in settings and the press would have no handler.
   // `recordingModel.toggle()` itself short-circuits on iOS and on sessions
   // without recording permission.
-  if (isDesktop) {
+  if (isDesktop && !isRecordingHidden()) {
     ffi.shortcutModel.register(kShortcutActionToggleRecording, () {
       ffi.recordingModel.toggle();
     });

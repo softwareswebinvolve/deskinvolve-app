@@ -19,6 +19,9 @@ import 'package:flutter_hbb/models/shortcut_model.dart';
 import 'package:uuid/uuid.dart';
 
 class _ChatBinding extends Fake implements RustdeskImpl {
+  @override
+  String mainGetLocalOption({required String key, dynamic hint}) => '';
+
   final sent = <(SessionID, String)>[];
   final cmSent = <(int, String)>[];
 
