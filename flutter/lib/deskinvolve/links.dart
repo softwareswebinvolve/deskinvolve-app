@@ -14,8 +14,10 @@ String? linkComputerId(String link) {
   ).firstMatch(link)?.group(1);
 }
 
+/// A link, or `--connect <id>`; the portable Windows app puts `--noinstall` before that.
 String? argumentsComputerId(List<String> args) {
   if (args.length == 1) return linkComputerId(args[0]);
+  if (args.length == 3 && args[0] == '--noinstall') args = args.sublist(1);
   if (args.length == 2 && args[0] == '--connect') {
     return typedComputerId(args[1]);
   }

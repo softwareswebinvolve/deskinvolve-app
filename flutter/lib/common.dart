@@ -2167,7 +2167,6 @@ Future<bool> initUniLinks() async {
   // check cold boot
   try {
     final initialLink = await getInitialLink();
-    print("initialLink: $initialLink");
     if (initialLink == null || initialLink.isEmpty) {
       return false;
     }
@@ -2178,7 +2177,8 @@ Future<bool> initUniLinks() async {
       return handleUriLink(uriString: initialLink);
     }
   } catch (err) {
-    debugPrintStack(label: "$err");
+    // The error can repeat the link, which may hold anything.
+    debugPrint("Failed to read the first link: ${err.runtimeType}");
     return false;
   }
 }
@@ -2194,7 +2194,7 @@ StreamSubscription? listenUniLinks() {
   final sub = uriLinkStream.listen((Uri? uri) {
     if (uri != null) handleUriLink(uri: uri);
   }, onError: (err) {
-    print("uni links error: $err");
+    debugPrint("Failed to read a link: ${err.runtimeType}");
   });
   return sub;
 }

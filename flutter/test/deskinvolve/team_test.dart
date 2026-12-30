@@ -243,8 +243,19 @@ void main() {
     }
     expect(argumentsComputerId(['--connect', '123456789']), '123456789');
     expect(argumentsComputerId(['deskinvolve://123456789']), '123456789');
+    expect(
+      argumentsComputerId(['--noinstall', '--connect', '123456789']),
+      '123456789',
+    );
+    // The same lines as in `policy.rs`.
     for (final bad in [
       <String>[],
+      ['--noinstall', 'deskinvolve://123456789'],
+      ['--noinstall', '--connect', 'evil.example:21118'],
+      ['--noinstall', '--connect', '123456789', '--password', 'x'],
+      ['--noinstall', '--noinstall', '--connect', '123456789'],
+      ['--tray', '--connect', '123456789'],
+      ['--connect', '--noinstall', '123456789'],
       ['--connect'],
       ['--play', '123456789'],
       ['--connect', '123456789', '--password', 'x'],

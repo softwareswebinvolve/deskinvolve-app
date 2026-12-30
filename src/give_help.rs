@@ -54,6 +54,10 @@ lazy_static::lazy_static! {
 
 /// Whether the person who opened this window sits at the screen, and not another one who signed in
 /// meanwhile. A locked screen changes nothing.
+///
+/// Known limits: on Windows only one person counts, also when one sits at the computer and another
+/// one works in a Remote Desktop session at the same time. On a Mac somebody who is signed in
+/// through Screen Sharing as another user than the one at the screen never counts.
 fn person_is_here() -> bool {
     #[cfg(test)]
     return tests::PERSON_IS_HERE.load(std::sync::atomic::Ordering::SeqCst);
@@ -171,8 +175,11 @@ pub async fn begin() -> ResultType<Giving> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn renew() {
+    let mut away = 0;
     loop {
         tokio::time::sleep(RENEW_EVERY).await;
+        // Asks the system, so not under a lock. One wrong answer must not end a session.
+        away = if person_is_here() { 0 } else { away + 1 };
         let _talk = TALK.lock().await;
         let (number, over) = {
             let mut helper = HELPER.lock().unwrap();
@@ -180,7 +187,7 @@ async fn renew() {
             if over {
                 helper.renewing = false;
                 helper.lease = Default::default();
-            } else if helper.lease.holds(Instant::now()) && !person_is_here() {
+            } else if helper.lease.holds(Instant::now()) && away >= 2 {
                 log::info!("Connections to other computers end: another person signed in");
                 helper.lease = Default::default();
                 helper.away = true;
@@ -503,10 +510,17 @@ pub mod tests {
         crate::server::reset_role_lock();
         let server = Server::real().await;
         let giving = begin().await.unwrap();
+        // One wrong answer changes nothing: more than one round, less than two.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        PERSON_IS_HERE.store(false, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(1_000)).await;
+        PERSON_IS_HERE.store(true, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        assert!(giving.holds());
         PERSON_IS_HERE.store(false, Ordering::SeqCst);
         let start = Instant::now();
         ends(&giving).await;
-        assert!(start.elapsed() < Duration::from_millis(1_500), "{:?}", start.elapsed());
+        assert!(start.elapsed() < Duration::from_millis(2_500), "{:?}", start.elapsed());
         assert_eq!(why_lost(), AWAY);
         // Not by coming back, only by a new press.
         PERSON_IS_HERE.store(true, Ordering::SeqCst);

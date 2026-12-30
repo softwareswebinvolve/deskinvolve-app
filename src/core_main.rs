@@ -129,7 +129,11 @@ pub fn core_main() -> Option<CoreMainAction> {
     }
     #[cfg(feature = "flutter")]
     if _is_flutter_invoke_new_connection {
-        return core_main_invoke_new_connection(std::env::args()).map(CoreMainAction::StartUi);
+        let start = || {
+            hbb_common::init_log(false, "");
+            start_main_window(no_server);
+        };
+        return connect_from_here(std::env::args(), start).map(CoreMainAction::StartUi);
     }
     let click_setup = cfg!(windows) && args.is_empty() && crate::common::is_setup(&arg_exe);
     if click_setup && !config::is_disable_installation() {
@@ -202,11 +206,8 @@ pub fn core_main() -> Option<CoreMainAction> {
         crate::platform::elevate_or_run_as_system(click_setup, _is_elevate, _is_run_as_system);
         return None;
     }
-    if args.is_empty() || crate::common::is_empty_uni_link(&args[0]) {
-        #[cfg(windows)]
-        hbb_common::config::PeerConfig::preload_peers();
-        std::thread::spawn(hbb_common::config::PeerConfig::forget_passwords);
-        std::thread::spawn(move || crate::start_server(false, no_server));
+    if opens_main_window(&args) {
+        start_main_window(no_server);
     } else {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         // Root CLI management commands must talk to the user `--server` main IPC.
@@ -425,6 +426,32 @@ pub fn core_main() -> Option<CoreMainAction> {
     return Some(CoreMainAction::StartUi(args));
 }
 
+/// Without a command, or with a link: then the window asks before it connects.
+fn opens_main_window(args: &[String]) -> bool {
+    args.first().map_or(true, |first| {
+        crate::common::is_empty_uni_link(first) || crate::policy::link_computer_id(first).is_some()
+    })
+}
+
+/// What every main window needs behind it, however it was opened.
+fn start_main_window(no_server: bool) {
+    #[cfg(windows)]
+    hbb_common::config::PeerConfig::preload_peers();
+    std::thread::spawn(hbb_common::config::PeerConfig::forget_passwords);
+    std::thread::spawn(move || crate::start_server(false, no_server));
+}
+
+/// `--connect`: a window that is open already takes it, or this process opens one.
+#[cfg(feature = "flutter")]
+fn connect_from_here(
+    args: impl Iterator<Item = String>,
+    start: impl FnOnce(),
+) -> Option<Vec<String>> {
+    let ui_args = core_main_invoke_new_connection(args)?;
+    start();
+    Some(ui_args)
+}
+
 fn import_config(path: &str) {
     use hbb_common::{config::*, get_exe_time, get_modified_time};
     let path2 = path.replace(".toml", "2.toml");
@@ -475,6 +502,69 @@ mod import_tests {
     use hbb_common::toml;
 
     #[test]
+    fn a_link_opens_the_main_window_with_its_server() {
+        let opens = |line: &str| {
+            opens_main_window(&line.split_whitespace().map(str::to_owned).collect::<Vec<_>>())
+        };
+        assert!(opens(""));
+        assert_eq!(opens("deskinvolve://123456789"), hbb_common::brand::IS_TEAM);
+        assert_eq!(opens("deskinvolve://connect/123456789"), hbb_common::brand::IS_TEAM);
+        for other in ["--server", "--cm", "--tray", "--install", "deskinvolve://123456789?password=x"] {
+            assert!(!opens(other), "{other}");
+        }
+    }
+
+    #[cfg(all(feature = "flutter", target_os = "macos"))]
+    #[test]
+    fn connect_starts_the_server_only_with_an_own_window() {
+        use hbb_common::{futures::StreamExt, tokio};
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::trusted_devices::tests::initialize_config();
+        let line = || ["app", "--connect", "123456789"].map(str::to_owned).into_iter();
+        let mut started = 0;
+        assert!(connect_from_here(line(), || started += 1).is_some());
+        assert_eq!(started, 1, "nobody has a window yet");
+
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let mut window = runtime.block_on(crate::ipc::new_listener("_url")).unwrap();
+        let taken = runtime.spawn(async move {
+            let stream = window.next().await.unwrap().unwrap();
+            crate::ipc::Connection::new(stream).next().await.unwrap()
+        });
+        assert!(connect_from_here(line(), || started += 1).is_none());
+        assert_eq!(started, 1, "the other window has its own");
+        // The tests have their own name for the app.
+        let link = format!("{}connect/123456789", crate::get_uri_prefix());
+        assert!(matches!(
+            runtime.block_on(taken).unwrap(),
+            Some(crate::ipc::Data::UrlLink(taken)) if taken == link
+        ));
+    }
+
+    /// A link can hold a password that somebody has added to it.
+    #[test]
+    fn no_link_is_logged() {
+        let sources = [
+            include_str!("platform/delegate.rs"),
+            include_str!("platform/windows.rs"),
+            include_str!("common.rs"),
+            include_str!("server.rs"),
+            include_str!("../flutter/lib/main.dart"),
+            include_str!("../flutter/lib/common.dart"),
+        ];
+        for line in sources.iter().flat_map(|source| source.lines()) {
+            let logs = ["log::", "print!(", "println!(", "print(", "debugPrint", "NSLog"]
+                .iter()
+                .any(|log| line.contains(log));
+            for private in ["theurl", "url)", "{url}", "data_zero", "$args", "initialLink", "links error: $"] {
+                assert!(!(logs && line.contains(private)), "{line}");
+            }
+        }
+    }
+
+    #[test]
     fn permanent_access_is_never_imported_from_a_user() {
         let settings = |id: &str, password: &str| -> config::Config {
             toml::from_str(&format!(
@@ -511,7 +601,7 @@ mod import_tests {
 /// If it returns [`None`], then the process will terminate, and flutter gui will not be started.
 /// If it returns [`Some`], then the process will continue, and flutter gui will be started.
 #[cfg(feature = "flutter")]
-fn core_main_invoke_new_connection(mut args: std::env::Args) -> Option<Vec<String>> {
+fn core_main_invoke_new_connection(mut args: impl Iterator<Item = String>) -> Option<Vec<String>> {
     let mut authority = None;
     let mut id = None;
     while let Some(arg) = args.next() {
