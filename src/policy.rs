@@ -481,14 +481,17 @@ const TEAM_ONLY: &[&str] = &["--connect"];
 /// `--config`, `--option`, `--set-id`, `--assign`, `--deploy` and `--update` are in no list:
 /// they would allow shared passwords, another server or upstream's updater.
 pub fn command_line_allowed(args: &[String]) -> bool {
+    // `core_main` looks for this one anywhere in the line.
+    if let Some(at) = args.iter().position(|arg| arg == "--connect") {
+        // The portable app puts its own argument first.
+        let alone = at == 0 || (at == 1 && args[0] == "--noinstall");
+        return IS_TEAM && alone && args.len() == at + 2 && computer_id(&args[at + 1]).is_some();
+    }
     let Some(first) = args.first() else {
         return true;
     };
     if link_computer_id(first).is_some() {
         return args.len() == 1;
-    }
-    if first == "--connect" {
-        return IS_TEAM && args.len() == 2 && computer_id(&args[1]).is_some();
     }
     let extra = if IS_SUPPORT { SUPPORT_ONLY } else { TEAM_ONLY };
     BOTH.contains(&first.as_str())
@@ -953,6 +956,14 @@ pub mod tests {
             "--connect 123456789 --password x",
             "--connect 123456789 --switch_uuid x",
             "--connect evil.example:21118",
+            "--connect",
+            "--noinstall --connect evil.example:21118",
+            "--noinstall --connect 123456789 --password x",
+            "--noinstall --connect 123456789 --connect evil.example",
+            "--noinstall --noinstall --connect 123456789",
+            "--version --connect 123456789",
+            "--tray --connect 123456789",
+            "deskinvolve://123456789 --connect 987654321",
             "rustdesk://123456789",
         ] {
             assert!(!command_line_allowed(&args(line)), "{line}");
@@ -966,7 +977,11 @@ pub mod tests {
         for line in ["--server", "--service", "--install-service", "--cm", "--tray"] {
             assert_eq!(command_line_allowed(&args(line)), IS_SUPPORT, "{line}");
         }
-        for line in ["--connect 123456789", "deskinvolve://123456789"] {
+        for line in [
+            "--connect 123456789",
+            "--noinstall --connect 123456789",
+            "deskinvolve://123456789",
+        ] {
             assert_eq!(command_line_allowed(&args(line)), IS_TEAM, "{line}");
         }
         assert_eq!(require_support("listen").is_ok(), IS_SUPPORT);
