@@ -1615,7 +1615,10 @@ impl Connection<'_> {
             }
         }
         video_service::notify_video_frame_fetched_by_conn_id(id, None);
-        if let Err(err) = conn.try_port_forward_loop(&mut rx_from_cm).await {
+        if let Err(err) = conn
+            .try_port_forward_loop(&mut rx_from_cm, &mut rx_from_authed)
+            .await
+        {
             conn.on_close(&err.to_string(), false).await;
             raii::AuthedConnID::check_remove_session(conn.inner.id(), conn.session_key());
         }
@@ -1728,6 +1731,7 @@ impl Connection<'_> {
     async fn try_port_forward_loop(
         &mut self,
         rx_from_cm: &mut mpsc::UnboundedReceiver<Data>,
+        rx_from_authed: &mut mpsc::UnboundedReceiver<Data>,
     ) -> ResultType<()> {
         let mut last_recv_time = Instant::now();
         if let Some(mut forward) = self.port_forward_socket.take() {
@@ -1752,6 +1756,14 @@ impl Connection<'_> {
                                 log::error!("Connection manager error: {e}");
                                 bail!("{e}");
                             }
+                            _ => {}
+                        }
+                    }
+                    // The person here ended access (`end_sessions`, `end_help_sessions`).
+                    Some(data) = rx_from_authed.recv() => {
+                        match data {
+                            ipc::Data::CmErr(e) => bail!("{e}"),
+                            ipc::Data::Close => bail!("Closed for another connection"),
                             _ => {}
                         }
                     }
@@ -8286,6 +8298,62 @@ mod test {
                 _ => {}
             }
         }
+    }
+
+    /// A tunnel for one connection only runs in a loop of its own.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_tunnel_without_channels_ends_with_the_others() {
+        use crate::policy::{app_window, tests::open_help};
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::trusted_devices::tests::initialize_config();
+        Config::set_option("2fa".into(), "".into());
+        assert!(Config::set_permanent_password(""));
+        let server = crate::server::new_for_test();
+        let window = Window::default();
+        window.shown.store(true, Ordering::SeqCst);
+        let listener = window.open().await;
+        // What the tunnel leads to. It stays open.
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = target.local_addr().unwrap().port() as i32;
+        let ends: [(i32, fn()); 2] = [(9311, end_sessions), (9312, || end_help_sessions(true))];
+        for (id, end) in ends {
+            open_help();
+            let caller = {
+                let server = server.clone();
+                tokio::spawn(async move {
+                    let tunnel = |lr: &mut LoginRequest| {
+                        lr.set_port_forward(PortForward {
+                            host: "127.0.0.1".to_owned(),
+                            port,
+                            multiplex: false,
+                            ..Default::default()
+                        })
+                    };
+                    call_for(tunnel, &server, id, id as u64, "").await
+                })
+            };
+            until("the question is there", || {
+                window.rows.lock().unwrap().contains_key(&id)
+            })
+            .await;
+            window.rows.lock().unwrap()[&id].send(Data::Authorize).unwrap();
+            let (_caller, error) = caller.await.unwrap();
+            assert_eq!(error, "");
+            let (_target, _) = target.accept().await.unwrap();
+            until("the tunnel runs", || is_in(id)).await;
+            // It has left the ordinary loop.
+            sleep(0.3).await;
+            assert!(is_in(id));
+            end();
+            let start = Instant::now();
+            until("the tunnel ends", || !is_in(id)).await;
+            assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+        }
+        app_window(false);
+        until("all are gone", || AUTHED_CONNS.lock().unwrap().is_empty()).await;
+        listener.abort();
     }
 
     #[tokio::test(flavor = "multi_thread")]
