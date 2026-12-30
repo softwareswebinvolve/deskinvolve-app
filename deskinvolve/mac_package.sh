@@ -40,6 +40,16 @@ for part in Frameworks/liblibrustdesk.dylib Frameworks/App.framework/App MacOS/s
   done
 done
 rm -f "$slice"
+# Every half of our programs must run on macOS 12.3, and the app must say exactly that.
+for part in "MacOS/$name" Frameworks/liblibrustdesk.dylib Frameworks/App.framework/App MacOS/service; do
+  for arch in $archs; do
+    minos=$(vtool -arch "$arch" -show-build "$built/Contents/$part" 2>/dev/null | awk '$1 == "minos" || $1 == "version" {print $2; exit}')
+    [ -n "$minos" ] && [ "$(printf '%s\n12.3\n' "$minos" | sort -V | tail -1)" = 12.3 ] ||
+      { echo "$part ($arch) needs macOS ${minos:-unknown}, more than 12.3"; exit 1; }
+  done
+done
+minimum=$(plutil -extract LSMinimumSystemVersion raw "$built/Contents/Info.plist" 2>/dev/null) || minimum=missing
+[ "$minimum" = 12.3 ] || { echo "Info.plist says minimum macOS $minimum, not 12.3"; exit 1; }
 if [ "$label" = universal ]; then
   while IFS= read -r -d '' file; do
     file -b "$file" | grep -q 'Mach-O' || continue

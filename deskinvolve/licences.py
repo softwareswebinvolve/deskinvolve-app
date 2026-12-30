@@ -19,6 +19,7 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -26,6 +27,9 @@ TEXTS = ROOT / "deskinvolve" / "licence-texts"
 # The features of the released builds: release-commit.sh (Mac) and build.py --hwcodec --vram (Windows).
 MAC_FEATURES = "flutter,hwcodec,unix-file-copy-paste,screencapturekit"
 WINDOWS_FEATURES = "flutter,hwcodec,vram"
+# The folders of the program itself. Any other folder needs a licence like a library from outside.
+OURS = {"base", "clipboard", "hbb_common", "libxdo-sys", "remote_printer", "rustdesk-portable-packer",
+        "virtual_display", "dylib_virtual_display"}
 # Fonts of the app's own icons, part of RustDesk's source tree.
 OWN_FONTS = {"GestureIcons", "Tabbar", "PeerSearchbar", "AddressBook", "DeviceGroup", "More"}
 
@@ -104,28 +108,67 @@ def run(*command, cwd=ROOT):
 
 # --- Rust ---
 
+def source_folder(name, version, source, where):
+    """Where cargo keeps the sources of a package that it built from."""
+    cargo = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
+    if source.startswith("registry+"):
+        found = list(cargo.glob(f"registry/src/*/{name}-{version}/Cargo.toml"))
+    elif source.startswith("git+"):
+        address, _, commit = source[4:].partition("#")
+        repository = address.split("?")[0].rstrip("/").split("/")[-1].removesuffix(".git")
+        # Cargo may write the name of a GitHub repository in small letters.
+        checkouts = [c for c in cargo.glob("git/checkouts/*")
+                     if c.name.lower().rpartition("-")[0] == repository.lower()]
+        found = [f for c in checkouts for f in c.glob(f"{commit[:7]}/**/Cargo.toml")
+                 if tomllib.loads(read(f)).get("package", {}).get("name") == name]
+    else:
+        found = [Path(where) / "Cargo.toml"]
+    return found[0].parent if found and found[0].is_file() else None
+
+
+def authors_of(manifest):
+    """The package's authors, also where its workspace names them."""
+    authors = tomllib.loads(read(manifest)).get("package", {}).get("authors", [])
+    if isinstance(authors, dict):
+        authors = []
+        for parent in manifest.parent.parents:
+            if (parent / "Cargo.toml").is_file():
+                workspace = tomllib.loads(read(parent / "Cargo.toml")).get("workspace")
+                if workspace:
+                    authors = workspace.get("package", {}).get("authors", [])
+                    break
+    return authors
+
+
 def rust(targets, features, windows):
-    packages, used = {}, {}
+    """Everything from cargo tree: it needs only what a build fetched, unlike cargo metadata, which
+    also wants the sources of test tools."""
+    sources = {(p["name"], p["version"]): p.get("source") or ""
+               for p in tomllib.loads(read(ROOT / "Cargo.lock"))["package"]}
+    used = {}
     for target in targets:
-        meta = json.loads(run("cargo", "metadata", "--format-version", "1", "--locked", "--offline",
-                              "--filter-platform", target, "--features", features))
-        packages.update({(p["name"], p["version"]): p for p in meta["packages"]})
         # What is linked into the programs: no build tools, test tools or macros.
         # Windows also packs the single-file program and the virtual display library.
         extra = [["-p", "rustdesk-portable-packer"], ["-p", "dylib_virtual_display"]] if windows else []
-        selections = [["--features", features], *extra]
-        for selection in selections:
+        for selection in [["--features", features], *extra]:
             tree = run("cargo", "tree", "--locked", "--offline", "--target", target, *selection,
-                       "-e", "normal,no-proc-macro", "--prefix", "none", "-f", "{p}")
+                       "-e", "normal,no-proc-macro", "--prefix", "none", "-f", "{p}\t{l}\t{r}")
             for line in tree.splitlines():
-                words = line.split()
-                if words:
-                    used[(words[0], words[1].lstrip("v"))] = None
-    for key in sorted(used):
-        if key not in packages:
-            errors.append(f"Rust {key[0]} {key[1]}: not in cargo metadata")
+                words = line.removesuffix(" (*)").split("\t")
+                head = re.match(r"(\S+) v(\S+)(?: \(proc-macro\))?(?: \((.*)\))?$", words[0])
+                if head:
+                    used[(head[1], head[2])] = (head[3], words[1], words[2])
+    for (name, version), (where, licence, repository) in sorted(used.items()):
+        source = sources.get((name, version))
+        folder = None if source is None else source_folder(name, version, source, where)
+        if folder is None:
+            errors.append(f"Rust {name} {version}: its sources were not found")
             continue
-        crate(packages[key], windows)
+        manifest = folder / "Cargo.toml"
+        named = tomllib.loads(read(manifest)).get("package", {}).get("license-file")
+        crate({"name": name, "version": version, "license": licence, "repository": repository,
+               "source": source or None, "manifest_path": str(manifest), "authors": authors_of(manifest),
+               "license_file": named if isinstance(named, str) else None}, windows)
     sysroot = Path(run("rustc", "--print", "sysroot").strip()) / "share" / "doc" / "rust"
     for name in ("COPYRIGHT", "LICENSE-APACHE", "LICENSE-MIT"):
         if (sysroot / name).is_file():
@@ -155,8 +198,12 @@ def crate(package, windows):
         hwcodec_externals(component, folder)
     if any(is_licence(read(f)) for f in own):
         return
+    local = package["source"] is None and folder.is_relative_to(ROOT)
+    if local and name == "clipboard":
+        add(component, read(TEXTS / "clipboard-origin-freerdp.txt"))
+        add(component, read(TEXTS / "Apache-2.0.txt"))
     # Our own parts of the program are under the program's licence, LICENCE.
-    if package["source"] is None and folder.is_relative_to(ROOT):
+    if local and name in OURS:
         return
     supplied = TEXTS / f"{name}-{version}.txt"
     if supplied.is_file():
@@ -181,22 +228,29 @@ def crate(package, windows):
                        + (f", authors: {authors}" if authors else " and names no authors") + ".")
         add(component, read(TEXTS / "MIT.txt"))
         return
-    if not declared and exception(component, package):
+    if not declared and exception(component, package, windows):
         return
     errors.append(f"Rust {name} {version}: no licence text (declared: {declared or 'nothing'})")
 
 
-def exception(component, package):
+def exception(component, package, windows):
     """A reviewed entry for a library without any licence statement, good for one commit only."""
     commit = (package["source"] or "").partition("#")[2]
     for entry in json.loads(read(TEXTS / "EXCEPTIONS.json")):
-        if entry["name"] == package["name"] and entry["commit"] == commit:
-            add(component, f"No licence statement was found for {entry['name']}. It is published by the RustDesk "
-                           "project and used in its AGPL-3.0 app.\n"
-                           f"Source: {entry['address']}, commit {commit}\n{entry['note']}")
-            if entry["origin"]:
-                add(component, read(TEXTS / entry["origin"]))
-            return True
+        if entry["name"] != package["name"] or entry["commit"] != commit:
+            continue
+        add(component, f"No licence statement was found for {entry['name']}. It is published by the RustDesk "
+                       "project and used in its AGPL-3.0 app.\n"
+                       f"Source: {entry['address']}, commit {commit}\n{entry['note']}")
+        if entry["origin"]:
+            add(component, read(TEXTS / entry["origin"]))
+        # Code that its sources say they took from GPL projects, where this system compiles the file.
+        cited = [c for c in entry.get("cited", []) if windows or not c["windows_only"]]
+        for c in cited:
+            add(component, f"{c['file']} cites {c['project']} ({c['licence']}), by {c['authors']}:\n{c['address']}")
+        if cited:
+            add(component, read(TEXTS / "GPL-3.0.txt"))
+        return True
     return False
 
 

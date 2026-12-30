@@ -1,6 +1,6 @@
 Licence files for libraries whose published package holds none. Each is the unchanged file from the
 library's own repository, at the released commit where the package records one (HEAD otherwise).
-Apache-2.0.txt, BSL-1.0.txt, MIT.txt and MPL-2.0.txt are the standard texts.
+Apache-2.0.txt, BSL-1.0.txt, GPL-3.0.txt, MIT.txt and MPL-2.0.txt are the standard texts.
 Fetched on 30 December 2026:
 
 block-sys-0.1.0-beta.1.txt  https://raw.githubusercontent.com/madsmtm/objc2/9ccb3a4b7996a35d559fe23d567f1c451c6134b9/LICENSE.txt
@@ -29,3 +29,4 @@ block2-0.6.2.txt  https://raw.githubusercontent.com/madsmtm/objc2/b4167b582b2f75
     followed by https://raw.githubusercontent.com/madsmtm/objc2/4fc083f1c6d6784577e38b0ee8dbd344481e2fd2/LICENSE.txt: at tag block2-0.6.2 the repository holds no MIT text
 native-windows-gui-1.0.13.txt  https://raw.githubusercontent.com/gabdube/native-windows-gui/a6c96e8de5d01fe7bb566d737622dfead3cd1aed/LICENSE
     master: the repository has no tag for 1.0.13, and the commit the package names is not there
+GPL-3.0.txt  https://raw.githubusercontent.com/LizardByte/Sunshine/3e47cd3cc8fd37a7a88be82444ff4f3c0022856b/LICENSE
