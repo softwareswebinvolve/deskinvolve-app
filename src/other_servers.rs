@@ -172,9 +172,7 @@ fn may_serve(
     let same = own.iter().any(|own| own == path) || path.as_os_str().is_empty();
     match cmd.get(1).map(|arg| arg.as_str()) {
         Some("--server") => true,
-        Some("--elevate" | "--run-as-system" | "--noinstall") => {
-            same && windows_serve
-        }
+        Some("--elevate" | "--run-as-system" | "--noinstall") => same && windows_serve,
         Some(arg) if arg.starts_with("--") => false,
         // Hidden from us, so it can be anything.
         None if cmd.is_empty() => same,
@@ -463,7 +461,10 @@ pub mod tests {
             "/x/DeskInvolveSupport/readme.exe",
             "/x/DeskInvolve.exe",
         ] {
-            assert!(!is_old_app(Path::new(other), "DeskInvolveSupport"), "{other}");
+            assert!(
+                !is_old_app(Path::new(other), "DeskInvolveSupport"),
+                "{other}"
+            );
         }
         assert!(!is_old_app(Path::new(""), "DeskInvolve"));
         assert!(!is_old_app(Path::new(""), ""));
@@ -485,7 +486,11 @@ pub mod tests {
         let _alone = crate::click_clock::ONE_AT_A_TIME
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        assert_eq!(old_app(), OldApp::Gone, "quit DeskInvolveSupport for this test");
+        assert_eq!(
+            old_app(),
+            OldApp::Gone,
+            "quit DeskInvolveSupport for this test"
+        );
         let folder = std::env::temp_dir().join(format!("old-app-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let program = folder.join(if cfg!(windows) {
