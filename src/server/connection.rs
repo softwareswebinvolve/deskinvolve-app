@@ -1,7 +1,11 @@
 use super::login_failure_check::{
     evaluate_os_credential_policy, record_os_credential_failure, FailureScope,
 };
-use super::{input_service::*, *};
+use super::{
+    input_service::*,
+    session_end::{self, EndSignal},
+    *,
+};
 #[cfg(feature = "unix-file-copy-paste")]
 use crate::clipboard::try_empty_clipboard_files;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -661,6 +665,8 @@ pub struct Connection<'a> {
     by_permanent_password: bool,
     /// What `policy::help_takes_callers` said at the start of the latest login.
     help_takes_callers: bool,
+    /// The person here ends it.
+    ended: EndSignal,
     /// The person here sees a question about this connection.
     question: bool,
     getting: Option<Getting>,
@@ -742,6 +748,8 @@ const MILLI1: Duration = Duration::from_millis(1);
 const SEND_TIMEOUT_VIDEO: u64 = 12_000;
 const SEND_TIMEOUT_OTHER: u64 = SEND_TIMEOUT_VIDEO * 10;
 const SESSION_TIMEOUT: Duration = Duration::from_secs(30);
+/// Who reads nothing is not told why it ends.
+const CLOSE_REASON_TIMEOUT: u64 = 1_000;
 
 /// Whether the DRM backend can serve a Wayland login screen here.
 ///
@@ -822,11 +830,16 @@ pub fn person_ended_access(window_of: Option<i32>) {
     }
     // Who came back without being asked for could be the same caller.
     for conn in conns.iter().filter(|c| c.came_back) {
-        conn.sender.send(Data::CmErr(ACCESS_ENDED.into())).ok();
+        end_access(conn);
     }
 }
 
 const ACCESS_ENDED: &str = "access ended here";
+
+fn end_access(conn: &AuthedConn) {
+    session_end::end(conn.conn_id, session_end::ACCESS_ENDED);
+    conn.sender.send(Data::CmErr(ACCESS_ENDED.into())).ok();
+}
 
 /// "End and go back": every session, also with the permanent password. That goes on working for a
 /// new one.
@@ -837,7 +850,7 @@ pub fn end_sessions() {
     sessions.clear();
     *ended_here += 1;
     for conn in conns.iter() {
-        conn.sender.send(Data::CmErr(ACCESS_ENDED.into())).ok();
+        end_access(conn);
     }
 }
 
@@ -855,7 +868,7 @@ pub fn end_help_sessions(just_closed: bool) {
     sessions.clear();
     *ended_here += 1;
     for conn in left {
-        conn.sender.send(Data::CmErr(ACCESS_ENDED.into())).ok();
+        end_access(conn);
     }
 }
 
@@ -1013,6 +1026,7 @@ impl Connection<'_> {
             came_back: false,
             by_permanent_password: false,
             help_takes_callers: false,
+            ended: EndSignal::new(id),
             question: false,
             getting: None,
             asked: None,
@@ -1036,6 +1050,8 @@ impl Connection<'_> {
             conn_audit_primary_auth: ConnAuditPrimaryAuth::None,
             conn_audit_two_factor: ConnAuditTwoFactor::None,
         };
+        #[cfg(test)]
+        test::INNERS.lock().unwrap().insert(id, conn.inner.clone());
         let addr = hbb_common::try_into_v4(addr);
         if !conn.on_open(addr).await {
             conn.closed = true;
@@ -1110,7 +1126,26 @@ impl Connection<'_> {
 
         let mut manual_disconnect = false;
         loop {
+            // Before anything else that waits, so that nothing of the caller is handled any more.
+            if let Some(end) = conn.ended.get() {
+                if end.seen {
+                    conn.chat_unanswered = false;
+                    conn.file_transferred = false;
+                }
+                // A shell that outlives the connection is the caller's choice, not the person's.
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                if conn.terminal {
+                    conn.update_terminal_persistence(false).await;
+                }
+                manual_disconnect = end.tell;
+                if end.tell {
+                    conn.send_close_reason_no_retry("").await;
+                }
+                conn.on_close("ended here", end.lock).await;
+                break;
+            }
             tokio::select! {
+                _ = conn.ended.wait() => continue,
                 // biased; // video has higher priority // causing test_delay_timer failed while transferring big file
 
                 // Both end an unauthorized connection at once, not on the next timer tick:
@@ -1309,7 +1344,7 @@ impl Connection<'_> {
                             }
                         }
                         ipc::Data::RawMessage(bytes) => {
-                            allow_err!(conn.stream.send_raw(bytes).await);
+                            allow_err!(conn.ended.or(conn.stream.send_raw(bytes)).await);
                         }
                         #[cfg(target_os = "windows")]
                         ipc::Data::ClipboardFile(clip) => {
@@ -1334,7 +1369,7 @@ impl Connection<'_> {
                                     );
                                 }
                                 _ => {
-                                    allow_err!(conn.stream.send(&clip_2_msg(clip)).await);
+                                    allow_err!(conn.ended.or(conn.stream.send(&clip_2_msg(clip))).await);
                                 }
                             }
                         }
@@ -1414,6 +1449,9 @@ impl Connection<'_> {
                                 break;
                             },
                             Ok(bytes) => {
+                                if conn.ended.get().is_some() {
+                                    continue;
+                                }
                                 last_recv_time = Instant::now();
                                 conn.session_last_recv_time.as_mut().map(|t| *t.lock().unwrap() = Instant::now());
                                 if let Ok(msg_in) = Message::parse_from_bytes(&bytes) {
@@ -1438,7 +1476,14 @@ impl Connection<'_> {
                 _ = conn.file_timer.tick() => {
                     if !conn.read_jobs.is_empty() {
                         conn.send_to_cm(ipc::Data::FileTransferLog(("transfer".to_string(), fs::serialize_transfer_jobs(&conn.read_jobs))));
-                        match fs::handle_read_jobs(&mut conn.read_jobs, conn.stream).await {
+                        let sent = conn
+                            .ended
+                            .or(fs::handle_read_jobs(&mut conn.read_jobs, conn.stream))
+                            .await;
+                        if conn.ended.get().is_some() {
+                            continue;
+                        }
+                        match sent {
                             Ok(log) => {
                                 if !log.is_empty() {
                                     conn.send_to_cm(ipc::Data::FileTransferLog(("transfer".to_string(), log)));
@@ -1467,7 +1512,10 @@ impl Connection<'_> {
                             video_service::notify_video_frame_fetched(vf.display as usize, id, Some(instant.into()));
                         }
                     }
-                    if let Err(err) = conn.stream.send(&value as &Message).await {
+                    if let Err(err) = conn.ended.or(conn.stream.send(&value as &Message)).await {
+                        if conn.ended.get().is_some() {
+                            continue;
+                        }
                         conn.on_network_lost(&err.to_string(), false, &mut rx_from_cm, &mut rx).await;
                         break;
                     }
@@ -1517,7 +1565,10 @@ impl Connection<'_> {
                         Some(message::Union::MultiClipboards(_multi_clipboards)) => {
                             #[cfg(not(target_os = "ios"))]
                             if let Some(msg_out) = crate::clipboard::get_msg_if_not_support_multi_clip(&conn.lr.version, &conn.lr.my_platform, _multi_clipboards) {
-                                if let Err(err) = conn.stream.send(&msg_out).await {
+                                if let Err(err) = conn.ended.or(conn.stream.send(&msg_out)).await {
+                                    if conn.ended.get().is_some() {
+                                        continue;
+                                    }
                                     conn.on_network_lost(&err.to_string(), false, &mut rx_from_cm, &mut rx).await;
                                     break;
                                 }
@@ -1528,7 +1579,10 @@ impl Connection<'_> {
                     }
 
                     let msg: &Message = &msg;
-                    if let Err(err) = conn.stream.send(msg).await {
+                    if let Err(err) = conn.ended.or(conn.stream.send(msg)).await {
+                        if conn.ended.get().is_some() {
+                            continue;
+                        }
                         conn.on_network_lost(&err.to_string(), false, &mut rx_from_cm, &mut rx).await;
                         break;
                     }
@@ -2914,7 +2968,7 @@ impl Connection<'_> {
 
     /// For the last message before the connection closes, so WebRTC and KCP get to deliver it.
     async fn send_before_close(&mut self, msg: Message) {
-        match self.stream.send(&msg).await {
+        match self.ended.or(self.stream.send(&msg)).await {
             Ok(()) => self.sent_final_message = true,
             Err(err) => log::debug!("Failed to send the last message before closing: {err}"),
         }
@@ -3411,6 +3465,9 @@ impl Connection<'_> {
                     let was_in = || AUTHED_CONNS.lock().unwrap().iter().any(|c| c.conn_id == id);
                     if err.to_string() != "expected" && !over.load(Ordering::SeqCst) && was_in() {
                         person_ended_access(Some(id));
+                    }
+                    if err.to_string() != "expected" {
+                        session_end::end(id, session_end::WINDOW_LOST);
                     }
                     // A session is never hidden: without its window it ends, on every platform
                     // and without exceptions. Sending fails only when it is already over.
@@ -5730,7 +5787,8 @@ impl Connection<'_> {
         from_window: &mut mpsc::UnboundedReceiver<Data>,
         messages: &mut mpsc::UnboundedReceiver<(Instant, Arc<Message>)>,
     ) {
-        self.may_come_back = !ended_here(from_window, messages);
+        self.may_come_back =
+            self.ended.get().is_none() && !ended_here(from_window, messages);
         if !self.may_come_back {
             // The person has seen the window, so nothing of it stays open.
             self.chat_unanswered = false;
@@ -5798,9 +5856,14 @@ impl Connection<'_> {
         msg_out.set_misc(misc);
         // First, because the caller can hold up the send.
         raii::AuthedConnID::check_remove_session(self.inner.id(), self.session_key());
-        match self.stream.send(&msg_out).await {
-            Ok(()) => self.sent_final_message = true,
-            Err(err) => log::debug!("Failed to send CloseReason: {err}"),
+        // It would arrive as the rest of the message that was cut off.
+        if self.ended.cut_off() {
+            return;
+        }
+        match timeout(CLOSE_REASON_TIMEOUT, self.stream.send(&msg_out)).await {
+            Ok(Ok(())) => self.sent_final_message = true,
+            Ok(Err(err)) => log::debug!("Failed to send CloseReason: {err}"),
+            Err(_) => log::debug!("The caller did not take the CloseReason"),
         }
     }
 
@@ -6112,7 +6175,7 @@ impl Connection<'_> {
 
     #[inline]
     async fn send(&mut self, msg: Message) {
-        allow_err!(self.stream.send(&msg).await);
+        allow_err!(self.ended.or(self.stream.send(&msg)).await);
     }
 
     pub fn alive_conns() -> Vec<i32> {
@@ -6698,11 +6761,8 @@ impl Connection<'_> {
                 // If one way file transfer is enabled, don't send clipboard file to client
             } else {
                 // Maybe we should end the connection, because copy&paste files causes everything to wait.
-                allow_err!(
-                    self.stream
-                        .send(&crate::clipboard_file::clip_2_msg(clip))
-                        .await
-                );
+                let msg = crate::clipboard_file::clip_2_msg(clip);
+                allow_err!(self.ended.or(self.stream.send(&msg)).await);
             }
         }
     }
@@ -6910,12 +6970,15 @@ async fn start_ipc(
                             }
                             _ => {
                                 // The window sends these only when a person ends it.
-                                #[cfg(target_os = "linux")]
-                                let ended = matches!(data, Data::Close | Data::CmWindowClosed);
-                                #[cfg(not(target_os = "linux"))]
-                                let ended = matches!(data, Data::Close);
-                                if ended {
+                                let end = match data {
+                                    Data::Close => Some(session_end::DISCONNECT),
+                                    #[cfg(target_os = "linux")]
+                                    Data::CmWindowClosed => Some(session_end::WINDOW_CLOSED),
+                                    _ => None,
+                                };
+                                if let Some(end) = end {
                                     person_ended_access(Some(id));
+                                    session_end::end(id, end);
                                 }
                                 tx_from_cm.send(data)?;
                             }
@@ -7704,6 +7767,11 @@ mod test {
     #[allow(unused)]
     use super::*;
 
+    lazy_static::lazy_static! {
+        /// What the services send pictures and sound to, by connection.
+        pub static ref INNERS: Mutex<HashMap<i32, ConnInner>> = Default::default();
+    }
+
     #[test]
     fn the_system_helper_starts_only_for_a_caller_who_controls_the_screen() {
         let ask = HelperAsk {
@@ -8199,10 +8267,14 @@ mod test {
         rows: Arc<Mutex<HashMap<i32, mpsc::UnboundedSender<Data>>>>,
         /// Shown with Disconnect and no longer as a question.
         connected: Arc<Mutex<HashSet<i32>>>,
+        /// Folders that callers made.
+        made: Arc<Mutex<Vec<String>>>,
     }
 
     impl Window {
         async fn open(&self) -> tokio::task::JoinHandle<()> {
+            // A test before this one may have given help a moment ago.
+            reset_role_lock();
             let mut incoming = crate::ipc::new_listener("_cm").await.unwrap();
             let window = self.clone();
             tokio::spawn(async move {
@@ -8220,6 +8292,9 @@ mod test {
                                         if authorized {
                                             window.connected.lock().unwrap().insert(id);
                                         }
+                                    }
+                                    Ok(Some(Data::FS(ipc::FS::CreateDir { path, .. }))) => {
+                                        window.made.lock().unwrap().push(path);
                                     }
                                     Ok(_) => {}
                                     Err(_) => break,
@@ -8321,11 +8396,41 @@ mod test {
                 }
                 Some(message::Union::LoginResponse(res)) => {
                     let error = res.error().to_owned();
+                    println!("{id} was told: {error:?}");
                     return (caller, error);
                 }
                 _ => {}
             }
         }
+    }
+
+    /// The bar with their name and Disconnect hangs on what the window is told after Accept.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn after_accept_the_window_shows_them_and_disconnect_ends_it() {
+        use crate::policy::{app_window, tests::open_help};
+        crate::click_clock::alone();
+        crate::trusted_devices::tests::initialize_config();
+        Config::set_option("2fa".into(), "".into());
+        assert!(Config::set_permanent_password(""));
+        let server = crate::server::new_for_test();
+        let window = Window::default();
+        window.shown.store(true, Ordering::SeqCst);
+        let listener = window.open().await;
+        open_help();
+        let caller = tokio::spawn(async move { call(&server, 9305, 5, "").await });
+        until("the question is there", || {
+            window.rows.lock().unwrap().contains_key(&9305)
+        })
+        .await;
+        assert!(!is_in(9305) && window.connected.lock().unwrap().is_empty());
+        window.accept(9305).await;
+        let (_caller, error) = caller.await.unwrap();
+        assert_eq!(error, "");
+        assert!(is_in(9305));
+        window.disconnect(9305);
+        until("they are gone", || !is_in(9305)).await;
+        app_window(false);
+        listener.abort();
     }
 
     /// A tunnel for one connection only runs in a loop of its own.
@@ -8770,8 +8875,7 @@ mod test {
         stuck.send(&msg(|m| m.set_file_action(action))).await.unwrap();
         sleep(1.5).await;
         window.disconnect(9005);
-        until("the second one ends too", || !is_in(9006)).await;
-        assert!(is_in(9005), "it hangs in the send");
+        until("both end", || !is_in(9005) && !is_in(9006)).await;
         assert_eq!(call(&server, 9007, 1, &pw).await.1, wrong, "the same key");
         assert_eq!(call(&server, 9008, 2, &pw).await.1, wrong, "a second key");
         let mut told = String::new();
@@ -8783,7 +8887,6 @@ mod test {
         }
         assert_eq!(told, "Closed manually by the peer");
         drop(stuck);
-        until("the first one ends", || !is_in(9005)).await;
         std::fs::remove_file(&file).ok();
 
         // Access ends while a caller is coming back and the window is not on the screen yet.
@@ -8817,6 +8920,159 @@ mod test {
         assert_eq!(call(&server, 9013, 1, &pw).await.1, wrong, "after a lost window");
         assert_eq!(call(&server, 9014, 2, &pw).await.1, wrong, "nor with a second key");
         screen.abort();
+        listener.abort();
+    }
+
+    fn send_file(path: &std::path::Path) -> Message {
+        let mut action = FileAction::new();
+        action.set_send(FileTransferSendRequest {
+            id: 1,
+            path: path.to_string_lossy().into_owned(),
+            ..Default::default()
+        });
+        msg(|m| m.set_file_action(action))
+    }
+
+    /// `mb` megabytes that cannot be compressed: only within a block would a repetition be seen.
+    fn bytes(mb: usize) -> Vec<u8> {
+        let one: Vec<u8> = (0..1 << 20).map(|_| hbb_common::rand::random()).collect();
+        one.repeat(mb)
+    }
+
+    /// The loop hangs in a send of a file or of a picture, as in a session with the screen.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn disconnect_ends_a_session_whose_caller_reads_nothing() {
+        crate::click_clock::alone();
+        let bytes = bytes(32);
+        let file = std::env::temp_dir().join(format!("unread-{}", std::process::id()));
+        std::fs::write(&file, &bytes).unwrap();
+        crate::trusted_devices::tests::initialize_config();
+        Config::set_option("2fa".into(), "".into());
+        let server = crate::server::new_for_test();
+        let window = Window::default();
+        window.shown.store(true, Ordering::SeqCst);
+        let listener = window.open().await;
+        for (id, picture, reads_again) in [
+            (9331, false, true),
+            (9332, true, true),
+            (9333, false, false),
+            (9334, true, false),
+        ] {
+            until("nobody is in", || AUTHED_CONNS.lock().unwrap().is_empty()).await;
+            crate::policy::tests::open_help();
+            let pw = password::temporary_password();
+            let (mut caller, error) = call(&server, id, id as u64, &pw).await;
+            assert_eq!(error, "");
+            if picture {
+                let mut frames = EncodedVideoFrames::new();
+                frames.frames.push(EncodedVideoFrame {
+                    data: bytes.clone().into(),
+                    ..Default::default()
+                });
+                let mut picture = VideoFrame::new();
+                picture.set_vp9s(frames);
+                let mut inner = INNERS.lock().unwrap()[&id].clone();
+                inner.send(Arc::new(msg(|m| m.set_video_frame(picture))));
+            } else {
+                caller.send(&send_file(&file)).await.unwrap();
+            }
+            sleep(1.).await;
+            for i in 0..50 {
+                let mut action = FileAction::new();
+                action.set_create(FileDirCreate {
+                    id: i,
+                    path: format!("late-{i}"),
+                    ..Default::default()
+                });
+                caller.send(&msg(|m| m.set_file_action(action))).await.unwrap();
+            }
+            sleep(0.3).await;
+            assert!(window.made.lock().unwrap().is_empty(), "it hangs in the send");
+            let pressed = Instant::now();
+            window.disconnect(id);
+            // Some read again, from right after the press. The others never do.
+            let caller = tokio::spawn(async move {
+                sleep(0.05).await;
+                while reads_again && matches!(caller.next_timeout(3_000).await, Some(Ok(_))) {}
+                caller
+            });
+            until("it ends", || !is_in(id)).await;
+            assert!(pressed.elapsed() < Duration::from_secs(2), "{:?}", pressed.elapsed());
+            drop(caller.await.unwrap());
+            assert_eq!(*window.made.lock().unwrap(), Vec::<String>::new());
+            INNERS.lock().unwrap().remove(&id);
+        }
+        // The same for "End and go back".
+        until("nobody is in", || AUTHED_CONNS.lock().unwrap().is_empty()).await;
+        crate::policy::tests::open_help();
+        let pw = password::temporary_password();
+        let (mut caller, error) = call(&server, 9335, 35, &pw).await;
+        assert_eq!(error, "");
+        caller.send(&send_file(&file)).await.unwrap();
+        sleep(1.).await;
+        let pressed = Instant::now();
+        end_sessions();
+        until("it ends", || !is_in(9335)).await;
+        assert!(pressed.elapsed() < Duration::from_secs(2), "{:?}", pressed.elapsed());
+        drop(caller);
+        std::fs::remove_file(&file).ok();
+        crate::policy::app_window(false);
+        listener.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_slow_caller_still_gets_the_whole_file() {
+        crate::click_clock::alone();
+        let bytes = bytes(16);
+        let file = std::env::temp_dir().join(format!("slow-{}", std::process::id()));
+        std::fs::write(&file, &bytes).unwrap();
+        crate::trusted_devices::tests::initialize_config();
+        Config::set_option("2fa".into(), "".into());
+        crate::policy::tests::open_help();
+        let server = crate::server::new_for_test();
+        let window = Window::default();
+        window.shown.store(true, Ordering::SeqCst);
+        let listener = window.open().await;
+        let pw = password::temporary_password();
+        let (mut caller, error) = call(&server, 9341, 41, &pw).await;
+        assert_eq!(error, "");
+        caller.send(&send_file(&file)).await.unwrap();
+        // Nothing for a while, and then slowly.
+        sleep(4.).await;
+        let mut got = Vec::new();
+        loop {
+            let frame = caller.next_timeout(5_000).await.expect("goes on").unwrap();
+            let Some(message::Union::FileResponse(res)) =
+                Message::parse_from_bytes(&frame).unwrap().union
+            else {
+                continue;
+            };
+            match res.union {
+                Some(file_response::Union::Block(block)) if block.compressed => {
+                    got.extend(hbb_common::compress::decompress(&block.data));
+                }
+                Some(file_response::Union::Block(block)) => got.extend(block.data),
+                Some(file_response::Union::Done(_)) => break,
+                Some(file_response::Union::Error(err)) => panic!("{}", err.error),
+                _ => {}
+            }
+            sleep(0.005).await;
+        }
+        assert!(got == bytes, "{} of {}", got.len(), bytes.len());
+        assert!(is_in(9341));
+        // Someone who reads is told why it ends.
+        window.disconnect(9341);
+        let mut told = String::new();
+        while let Some(Ok(frame)) = caller.next_timeout(1_000).await {
+            let message = Message::parse_from_bytes(&frame).unwrap();
+            if !message.misc().close_reason().is_empty() {
+                told = message.misc().close_reason().to_owned();
+            }
+        }
+        assert_eq!(told, "Closed manually by the peer");
+        until("they are gone", || !is_in(9341)).await;
+        std::fs::remove_file(&file).ok();
+        crate::policy::app_window(false);
         listener.abort();
     }
 

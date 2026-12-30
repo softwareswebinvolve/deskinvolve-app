@@ -77,6 +77,7 @@ pub mod display_service;
 #[cfg(windows)]
 pub mod portable_service;
 mod service;
+mod session_end;
 mod video_qos;
 pub mod video_service;
 
@@ -500,6 +501,7 @@ impl Server {
     pub fn close_connections(&mut self) {
         let conn_inners: Vec<_> = self.connections.values_mut().collect();
         for c in conn_inners {
+            session_end::end(c.id(), session_end::TURNED_OFF);
             let mut misc = Misc::new();
             misc.set_stop_service(true);
             let mut msg = Message::new();
