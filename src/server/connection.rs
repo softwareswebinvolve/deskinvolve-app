@@ -659,6 +659,8 @@ pub struct Connection<'a> {
     came_back: bool,
     /// Let in by the permanent password, the only thing that works while "Get help" is closed.
     by_permanent_password: bool,
+    /// What `policy::help_takes_callers` said at the start of the latest login.
+    help_takes_callers: bool,
     /// The person here sees a question about this connection.
     question: bool,
     getting: Option<Getting>,
@@ -778,6 +780,31 @@ fn ended_here(
         }
     }
     false
+}
+
+/// Waits until a tunnel without channels has to end, and says why. `authed` tells that the person
+/// here ended access (`end_sessions`, `end_help_sessions`).
+async fn tunnel_ended(
+    from_window: &mut mpsc::UnboundedReceiver<Data>,
+    authed: &mut mpsc::UnboundedReceiver<Data>,
+) -> String {
+    loop {
+        let data = tokio::select! {
+            Some(data) = from_window.recv() => data,
+            Some(data) = authed.recv() => data,
+            // Neither can say anything any more. The network ends it.
+            else => std::future::pending().await,
+        };
+        match data {
+            Data::Close => return "Close requested on this side".to_owned(),
+            // A tunnel must not outlive the window either. A port forward carries no reason: the
+            // peer sees the tunnel drop and decides for itself.
+            #[cfg(target_os = "linux")]
+            Data::CmWindowClosed => return "Connection manager window closed".to_owned(),
+            Data::CmErr(e) => return e,
+            _ => {}
+        }
+    }
 }
 
 /// The person here ends access: nobody comes back without a new question or password, not even
@@ -985,6 +1012,7 @@ impl Connection<'_> {
             ended_before: 0,
             came_back: false,
             by_permanent_password: false,
+            help_takes_callers: false,
             question: false,
             getting: None,
             asked: None,
@@ -1107,6 +1135,12 @@ impl Connection<'_> {
                             conn.require_2fa.take();
                             if !conn.send_logon_response_and_keep_alive().await {
                                 break;
+                            }
+                            // The window shows who is connected, and Disconnect, only after this.
+                            // Before the break: a tunnel has a loop of its own.
+                            if conn.authorized {
+                                let (id, name) = (conn.lr.my_id.clone(), conn.lr.my_name.clone());
+                                conn.try_start_cm(id, name, true);
                             }
                             if conn.port_forward_socket.is_some() {
                                 break;
@@ -1740,37 +1774,15 @@ impl Connection<'_> {
             let mut hbbs_rx = crate::hbbs_http::sync::signal_receiver();
             loop {
                 tokio::select! {
-                    Some(data) = rx_from_cm.recv() => {
-                        match data {
-                            ipc::Data::Close => {
-                                bail!("Close requested from connection manager");
-                            }
-                            // Same end as above: a tunnel must not outlive the window either.
-                            // Only the reason differs, and a port forward carries none - the
-                            // peer sees the tunnel drop and decides for itself.
-                            #[cfg(target_os = "linux")]
-                            ipc::Data::CmWindowClosed => {
-                                bail!("Connection manager window closed");
-                            }
-                            ipc::Data::CmErr(e) => {
-                                log::error!("Connection manager error: {e}");
-                                bail!("{e}");
-                            }
-                            _ => {}
-                        }
-                    }
-                    // The person here ended access (`end_sessions`, `end_help_sessions`).
-                    Some(data) = rx_from_authed.recv() => {
-                        match data {
-                            ipc::Data::CmErr(e) => bail!("{e}"),
-                            ipc::Data::Close => bail!("Closed for another connection"),
-                            _ => {}
-                        }
-                    }
+                    why = tunnel_ended(rx_from_cm, rx_from_authed) => bail!("{why}"),
                     res = forward.next() => {
                         if let Some(res) = res {
                             last_recv_time = Instant::now();
-                            self.stream.send_bytes(res?.into()).await?;
+                            // A caller who reads nothing must not hold up its end.
+                            tokio::select! {
+                                why = tunnel_ended(rx_from_cm, rx_from_authed) => bail!("{why}"),
+                                sent = self.stream.send_bytes(res?.into()) => sent?,
+                            }
                         } else {
                             bail!("Forward reset by the peer");
                         }
@@ -1778,7 +1790,10 @@ impl Connection<'_> {
                     res = self.stream.next() => {
                         if let Some(res) = res {
                             last_recv_time = Instant::now();
-                            timeout(SEND_TIMEOUT_OTHER, forward.send(res?)).await??;
+                            tokio::select! {
+                                why = tunnel_ended(rx_from_cm, rx_from_authed) => bail!("{why}"),
+                                sent = timeout(SEND_TIMEOUT_OTHER, forward.send(res?)) => sent??,
+                            }
                         } else {
                             bail!("Stream reset by the peer");
                         }
@@ -3063,10 +3078,13 @@ impl Connection<'_> {
     }
 
     fn validate_password(&mut self, allow_permanent_password: bool) -> bool {
-        if password::temporary_enabled() && crate::policy::help_is_open() {
+        // Not beside the old Support app either: looked for once at the start of each login.
+        if password::temporary_enabled()
+            && crate::policy::help_is_open()
+            && (self.help_takes_callers || cfg!(target_os = "android"))
+        {
             let password = password::temporary_password();
-            // Not beside the old Support app either, which is only looked for with the right one.
-            if self.validate_password_plain(&password) && crate::policy::help_takes_callers() {
+            if self.validate_password_plain(&password) {
                 self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::TemporaryPassword);
                 raii::AuthedConnID::update_or_insert_session(
                     self.session_key(),
@@ -3538,7 +3556,11 @@ impl Connection<'_> {
             }
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            if !crate::policy::help_takes_callers() {
+            {
+                self.help_takes_callers = crate::policy::help_takes_callers().await;
+            }
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if !self.help_takes_callers {
                 return self.log_in_while_help_is_closed().await;
             }
             if !self.get_help().await {
@@ -7878,9 +7900,7 @@ mod test {
 
     #[test]
     fn the_one_time_password_is_hidden_during_a_session_and_new_after_it() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         let session = |id| {
             let (sender, _) = mpsc::unbounded_channel();
             raii::AuthedConnID::new(
@@ -7915,9 +7935,7 @@ mod test {
 
     #[test]
     fn nothing_can_switch_on_what_support_never_allows() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         use base::config::keys;
         // Everything enabled by the server between us, and "full access" in the settings.
         let all = Some(ControlPermissions {
@@ -7959,9 +7977,7 @@ mod test {
 
     #[test]
     fn test_unauthorized_admission_is_per_address() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         let a: IpAddr = "203.0.113.1".parse().unwrap();
         let b: IpAddr = "203.0.113.2".parse().unwrap();
         let held: Vec<_> = (0..MAX_UNAUTHORIZED_CONNS_PER_ADDR as i32)
@@ -7998,9 +8014,7 @@ mod test {
     // a timer tick, so the live count never exceeds the limit and a place opens only then.
     #[tokio::test]
     async fn test_unauthorized_limit_bounds_live_handshakes() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         crate::policy::tests::open_help();
         let server = crate::server::new_for_test();
         let mut controllers = Vec::new();
@@ -8063,9 +8077,7 @@ mod test {
     #[tokio::test]
     async fn test_unauthorized_frame_is_refused_on_its_header() {
         use hbb_common::tokio::io::AsyncWriteExt;
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         crate::policy::tests::open_help();
         let server = crate::server::new_for_test();
         let listener = hbb_common::tcp::new_listener("127.0.0.1:0", false)
@@ -8113,9 +8125,7 @@ mod test {
 
     #[test]
     fn only_a_lost_network_lets_a_caller_come_back_without_a_new_question() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         let key = |id: &str| SessionKey {
             peer_id: id.to_owned(),
             name: String::new(),
@@ -8151,9 +8161,7 @@ mod test {
 
     #[test]
     fn a_login_under_way_when_access_ends_is_not_let_in() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         let key = SessionKey {
             peer_id: "race-test".to_owned(),
             ..Default::default()
@@ -8189,6 +8197,8 @@ mod test {
         shown: Arc<AtomicBool>,
         gone: Arc<AtomicBool>,
         rows: Arc<Mutex<HashMap<i32, mpsc::UnboundedSender<Data>>>>,
+        /// Shown with Disconnect and no longer as a question.
+        connected: Arc<Mutex<HashSet<i32>>>,
     }
 
     impl Window {
@@ -8205,8 +8215,11 @@ mod test {
                         while !window.gone.load(Ordering::SeqCst) {
                             tokio::select! {
                                 data = stream.next() => match data {
-                                    Ok(Some(Data::Login { id, .. })) => {
+                                    Ok(Some(Data::Login { id, authorized, .. })) => {
                                         window.rows.lock().unwrap().insert(id, tx.clone());
+                                        if authorized {
+                                            window.connected.lock().unwrap().insert(id);
+                                        }
                                     }
                                     Ok(_) => {}
                                     Err(_) => break,
@@ -8220,6 +8233,20 @@ mod test {
                     });
                 }
             })
+        }
+
+        /// A press on Accept, when the question is there. Then the window shows them as connected.
+        async fn accept(&self, id: i32) {
+            until("the question is there", || {
+                self.rows.lock().unwrap().contains_key(&id)
+            })
+            .await;
+            assert!(!self.connected.lock().unwrap().contains(&id));
+            self.rows.lock().unwrap()[&id].send(Data::Authorize).unwrap();
+            until("the window shows who is connected", || {
+                self.connected.lock().unwrap().contains(&id)
+            })
+            .await;
         }
 
         fn disconnect(&self, id: i32) {
@@ -8305,9 +8332,8 @@ mod test {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_tunnel_without_channels_ends_with_the_others() {
         use crate::policy::{app_window, tests::open_help};
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        use hbb_common::tokio::io::AsyncWriteExt;
+        crate::click_clock::alone();
         crate::trusted_devices::tests::initialize_config();
         Config::set_option("2fa".into(), "".into());
         assert!(Config::set_permanent_password(""));
@@ -8315,6 +8341,18 @@ mod test {
         let window = Window::default();
         window.shown.store(true, Ordering::SeqCst);
         let listener = window.open().await;
+        // An ordinary session first: the window goes from the question to the bar as well.
+        open_help();
+        let caller = {
+            let server = server.clone();
+            tokio::spawn(async move { call(&server, 9310, 10, "").await })
+        };
+        window.accept(9310).await;
+        let (_caller, error) = caller.await.unwrap();
+        assert_eq!(error, "");
+        assert!(is_in(9310));
+        window.disconnect(9310);
+        until("they are gone", || !is_in(9310)).await;
         // What the tunnel leads to. It stays open.
         let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = target.local_addr().unwrap().port() as i32;
@@ -8335,14 +8373,15 @@ mod test {
                     call_for(tunnel, &server, id, id as u64, "").await
                 })
             };
-            until("the question is there", || {
-                window.rows.lock().unwrap().contains_key(&id)
-            })
-            .await;
-            window.rows.lock().unwrap()[&id].send(Data::Authorize).unwrap();
+            window.accept(id).await;
             let (_caller, error) = caller.await.unwrap();
             assert_eq!(error, "");
-            let (_target, _) = target.accept().await.unwrap();
+            let (mut answers, _) = target.accept().await.unwrap();
+            // The caller reads nothing, so sending to them stands still.
+            tokio::spawn(async move {
+                let much = vec![7u8; 1 << 20];
+                while answers.write_all(&much).await.is_ok() {}
+            });
             until("the tunnel runs", || is_in(id)).await;
             // It has left the ordinary loop.
             sleep(0.3).await;
@@ -8362,9 +8401,7 @@ mod test {
     async fn beside_the_old_app_only_the_permanent_password_works() {
         use crate::other_servers::{tests::old_app_is, OldApp};
         use crate::policy::{app_window, tests::open_help};
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         crate::trusted_devices::tests::initialize_config();
         Config::set_option("2fa".into(), "".into());
         let permanent = hbb_common::brand::generate_permanent_password();
@@ -8375,7 +8412,10 @@ mod test {
         let listener = window.open().await;
         open_help();
         let one_time = password::temporary_password();
+        // What an earlier login was told no longer counts.
+        let later = || sleep(1.05);
         old_app_is(OldApp::Runs);
+        later().await;
         let (_guest, error) = call(&server, 9321, 21, &one_time).await;
         assert_eq!(error, crate::client::LOGIN_MSG_PASSWORD_WRONG);
         let (_asks, error) = call(&server, 9322, 22, "").await;
@@ -8388,6 +8428,7 @@ mod test {
         old_app_is(OldApp::Gone);
         end_sessions();
         until("all are gone", || AUTHED_CONNS.lock().unwrap().is_empty()).await;
+        later().await;
         open_help();
         let one_time = password::temporary_password();
         let (_guest, error) = call(&server, 9324, 24, &one_time).await;
@@ -8402,9 +8443,7 @@ mod test {
     #[tokio::test(flavor = "multi_thread")]
     async fn rules_2_and_3_with_get_help_closed_only_the_permanent_password_works() {
         use crate::policy::{app_window, tests::open_help};
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         crate::trusted_devices::tests::initialize_config();
         Config::set_option("2fa".into(), "".into());
         assert!(Config::set_permanent_password(""));
@@ -8552,9 +8591,7 @@ mod test {
     #[tokio::test(flavor = "multi_thread")]
     async fn rules_5_6_and_9_this_computer_never_gets_and_gives_help_at_once() {
         use crate::policy::{app_window, tests::open_help, NOT_NOW};
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         crate::trusted_devices::tests::initialize_config();
         Config::set_option("2fa".into(), "".into());
         let permanent = hbb_common::brand::generate_permanent_password();
@@ -8635,9 +8672,7 @@ mod test {
 
     #[test]
     fn rule_7_both_at_the_same_moment_never_both() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         let start = Arc::new(std::sync::Barrier::new(2));
         for round in 0..1_000u64 {
             reset_role_lock();
@@ -8666,9 +8701,7 @@ mod test {
     /// Real connections, one after another: what lets a caller back in, and what does not.
     #[tokio::test(flavor = "multi_thread")]
     async fn after_the_person_ended_access_nobody_comes_back() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         let file = std::env::temp_dir().join(format!("stuck-{}", std::process::id()));
         // Random, because zeros are compressed to almost nothing. Before anybody calls: it takes a
         // debug build on a busy computer longer than the 30 s after which a silent caller is dropped.

@@ -1567,9 +1567,7 @@ pub mod client {
 
         #[test]
         fn a_press_counts_as_now_until_the_elevated_process_reports_it() {
-            let _alone = crate::click_clock::ONE_AT_A_TIME
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            crate::click_clock::alone();
             let since = || crate::click_clock::since_last_click();
             let key = || Ok(DataPortableService::Key(vec![]));
             let (tx, mut rx) = mpsc::unbounded_channel();

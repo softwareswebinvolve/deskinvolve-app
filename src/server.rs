@@ -1079,9 +1079,7 @@ mod windows_gui_startup_tests {
             std::process::exit(CHILD_SUCCESS_EXIT_CODE);
         }
 
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",

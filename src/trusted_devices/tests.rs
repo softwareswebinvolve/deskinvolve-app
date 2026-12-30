@@ -78,9 +78,7 @@ fn legacy_proof(hwid: &[u8], info: &DeviceInfo, supports_v2: bool) -> host::Logi
 
 #[hbb_common::tokio::test]
 async fn password_and_configuration_revocation_gate_real_persisted_grants() {
-    let _alone = crate::click_clock::ONE_AT_A_TIME
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    crate::click_clock::alone();
     let mut options = configure();
     #[cfg(windows)]
     crate::ipc::config_tests::ipc_preserves_reg_recovery()

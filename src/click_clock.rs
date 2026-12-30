@@ -93,8 +93,26 @@ pub fn forget_clicks() {
 /// For every test that looks at the last click, starts a copy of the program, listens like the
 /// server, or uses the passwords, the main settings or the list of connections: the whole process
 /// shares them, and a copy can look like another server.
+///
+/// Held until the thread of the test ends, and not only its body: a runtime ends after the body, and
+/// until then it can keep the app's listener open. On Windows the next test could not open its own,
+/// and on a Mac the old one can delete the socket of the new one.
 #[cfg(test)]
-pub static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub fn alone() {
+    use std::{
+        cell::RefCell,
+        sync::{Mutex, MutexGuard},
+    };
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    thread_local! {
+        static HELD: RefCell<Option<MutexGuard<'static, ()>>> = const { RefCell::new(None) };
+    }
+    HELD.with(|held| {
+        // With `--test-threads=1` all tests share one thread.
+        held.borrow_mut()
+            .get_or_insert_with(|| ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner()));
+    });
+}
 
 #[cfg(test)]
 mod tests {
@@ -102,7 +120,7 @@ mod tests {
 
     #[test]
     fn an_older_click_changes_nothing() {
-        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        alone();
         let before = now_ms();
         clicked();
         let first = LAST_CLICK.load(Ordering::SeqCst);

@@ -1,15 +1,18 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
-import 'package:flutter_hbb/common.dart' show isTest;
+import 'package:flutter_hbb/common.dart' show OverlayDialogManager, isTest;
 import 'package:flutter_hbb/deskinvolve/app.dart';
 import 'package:flutter_hbb/deskinvolve/window.dart';
+import 'package:flutter_hbb/deskinvolve/connection_screen.dart';
 import 'package:flutter_hbb/deskinvolve/connection_view.dart';
 import 'package:flutter_hbb/deskinvolve/look.dart';
 import 'package:flutter_hbb/deskinvolve/words.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
+import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
@@ -20,6 +23,9 @@ import 'screens.dart';
 class _Core extends Fake implements RustdeskImpl {
   var oldApp = 'no';
   final accepted = <int>[];
+
+  @override
+  bool isIncomingOnly({dynamic hint}) => false;
 
   @override
   String translate({
@@ -42,7 +48,17 @@ class _Core extends Fake implements RustdeskImpl {
       accepted.add(connId);
 }
 
+class _Chat extends Fake implements ChatModel {
+  @override
+  void updateConnIdOfKey(MessageKey key) {}
+}
+
 class _Session extends Fake implements FFI {
+  @override
+  final chatModel = _Chat();
+  @override
+  final dialogManager = OverlayDialogManager();
+
   @override
   Future<bool> invokeMethod(String method, [dynamic arguments]) async => true;
 }
@@ -191,6 +207,33 @@ void main() {
     model.sendLoginResponse(client, true);
     expect(core.accepted, [7]);
     expect(client.authorized, isFalse);
+  });
+
+  testWidgets('the bar with Disconnect comes when the core says so',
+      (tester) async {
+    isTest = true; // no timers in the model
+    addTearDown(() => isTest = false);
+    final core = _Core();
+    platformFFI.setBindingForTesting(core);
+    final session = _Session();
+    final model = ServerModel(WeakReference(session));
+    void fromCore({required bool authorized}) {
+      final client = Client(
+          7, authorized, true, false, 'Asha', '987654321', false, false, false);
+      model.addConnection({'client': jsonEncode(client)});
+    }
+
+    fromCore(authorized: false);
+    var state = Connections(model.clients);
+    expect(state.waiting?.id, 7);
+    expect(state.connected, isEmpty);
+    model.sendLoginResponse(state.waiting!, true);
+    expect(Connections(model.clients).waiting?.id, 7);
+    fromCore(authorized: true);
+    state = Connections(model.clients);
+    expect(state.waiting, isNull);
+    expect(state.connected.single.id, 7);
+    await tester.pump(const Duration(seconds: 1));
   });
 
   const question = Size(300, 490);

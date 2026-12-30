@@ -436,9 +436,7 @@ pub mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn rule_8_without_a_clear_yes_there_is_no_connection() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         crate::trusted_devices::tests::initialize_config();
         crate::server::reset_role_lock();
         let before = BROUGHT_BACK.load(Ordering::SeqCst);
@@ -475,9 +473,7 @@ pub mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn rule_9_a_lost_server_ends_the_sessions_in_time() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         crate::trusted_devices::tests::initialize_config();
         crate::server::reset_role_lock();
         let server = Server::real().await;
@@ -526,9 +522,7 @@ pub mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn rule_9_a_no_ends_the_sessions_at_once() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         crate::trusted_devices::tests::initialize_config();
         crate::server::reset_role_lock();
         let server = Server::real().await;
@@ -548,9 +542,7 @@ pub mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn rule_11_another_person_at_the_screen_ends_the_sessions() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         crate::trusted_devices::tests::initialize_config();
         crate::server::reset_role_lock();
         let server = Server::real().await;
@@ -587,9 +579,7 @@ pub mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn not_beside_the_old_app_and_the_button_hears_why() {
         use crate::other_servers::{tests::old_app_is, OldApp};
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         crate::trusted_devices::tests::initialize_config();
         crate::server::reset_role_lock();
         let server = Server::real().await;

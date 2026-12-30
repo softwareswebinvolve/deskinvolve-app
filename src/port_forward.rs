@@ -665,9 +665,7 @@ mod role_tests {
     /// Rule 9, with bytes that never leave because the other side does not read.
     #[tokio::test]
     async fn a_stuck_connection_ends_with_the_permission() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let mut pairs = vec![];

@@ -1006,9 +1006,7 @@ mod deskinvolve_tests {
 
     #[test]
     fn service_files_carry_our_names_only() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         // Some upstream tests leave another name behind. They get it back below, because under
         // our own name they would use the settings and the sockets of the real app.
         let name = std::mem::replace(

@@ -1047,9 +1047,7 @@ mod tests {
         /// Rule 9, with a peer that does not read.
         #[test]
         fn a_stuck_tunnel_ends_with_the_permission() {
-            let _alone = crate::click_clock::ONE_AT_A_TIME
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            crate::click_clock::alone();
             rt().block_on(async {
                 use std::time::{Duration, Instant};
                 let (ours, _peer) = stream_pair().await;

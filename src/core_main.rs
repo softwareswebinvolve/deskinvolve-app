@@ -494,9 +494,7 @@ mod import_tests {
     #[test]
     fn connect_starts_the_server_only_with_an_own_window() {
         use hbb_common::tokio;
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         crate::trusted_devices::tests::initialize_config();
         let line = || ["app", "--connect", "123456789"].map(str::to_owned).into_iter();
         let mut started = 0;

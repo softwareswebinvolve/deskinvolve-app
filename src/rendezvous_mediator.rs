@@ -1864,9 +1864,7 @@ pub mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn rule_1_after_the_start_our_server_hears_nothing_and_nobody_gets_in() {
         use hbb_common::config::Config;
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         assert!(Config::set_permanent_password(""));
         crate::policy::app_window(false);
         CONTACTS.lock().unwrap().clear();
@@ -1910,9 +1908,7 @@ pub mod tests {
     #[tokio::test]
     async fn while_nobody_may_connect_nothing_registers_or_listens() {
         use hbb_common::config::Config;
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         assert!(Config::set_permanent_password(""));
         crate::policy::app_window(false);
         CONTACTS.lock().unwrap().clear();

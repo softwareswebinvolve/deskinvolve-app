@@ -1953,9 +1953,7 @@ mod tests {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn nobody_is_accepted_beside_the_old_app_but_no_always_works() {
         use crate::other_servers::{tests::old_app_is, OldApp};
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         let (tx, mut rx) = unbounded_channel();
         let id = 987_001;
         let client = Client {

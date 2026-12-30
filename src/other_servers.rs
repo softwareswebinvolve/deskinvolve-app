@@ -543,9 +543,7 @@ pub mod tests {
     /// With a real process of that name.
     #[test]
     fn a_running_old_app_is_found_until_it_has_ended() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         struct Back;
         impl Drop for Back {
             fn drop(&mut self) {
@@ -605,9 +603,7 @@ pub mod tests {
     /// With real processes, as the server does it.
     #[test]
     fn a_real_start_alone_and_beside_another_process() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         let wait = || {
             let start = std::time::Instant::now();
             while !settled() {
@@ -676,9 +672,7 @@ pub mod tests {
     #[cfg(not(windows))]
     fn a_server_that_listens_again_looks_for_others_again() {
         use crate::{role_lock::No, server::give_help};
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         crate::trusted_devices::tests::initialize_config();
         // The listeners here never end, so they get names that no other test uses.
         let name = |new: String| {

@@ -5210,9 +5210,7 @@ pub mod peer_online {
             use crate::client::{ConnType, Interface};
             use crate::give_help::{tests as role, Giving};
             type Session = crate::ui_session_interface::Session<crate::flutter::FlutterHandler>;
-            let _alone = crate::click_clock::ONE_AT_A_TIME
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            crate::click_clock::alone();
             let connect_with = |id: &'static str, giving: Giving| async move {
                 let session = Session::default();
                 session.get_lch().write().unwrap().initialize(

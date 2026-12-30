@@ -2131,9 +2131,7 @@ mod role_tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn rule_10_sessions_reconnects_and_tunnels_need_the_role() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         crate::trusted_devices::tests::initialize_config();
         crate::server::reset_role_lock();
         let server = Server::real().await;
@@ -2215,9 +2213,7 @@ mod role_tests {
 
     #[test]
     fn rule_13_no_video_decoder_without_the_role() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         let wait_for = |what: &dyn Fn() -> bool| {
             let start = Instant::now();
             while !what() && start.elapsed() < Duration::from_secs(6) {

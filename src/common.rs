@@ -777,9 +777,7 @@ mod nat_test_tests {
     #[test]
     fn also_while_this_computer_gives_help_and_only_then() {
         use crate::{rendezvous_mediator::tests::CONTACTS, server};
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         assert!(hbb_common::config::Config::set_permanent_password(""));
         crate::policy::app_window(false);
         server::reset_role_lock();
@@ -2702,9 +2700,7 @@ mod tests {
     #[test]
     fn the_picture_fills_the_window_unless_the_person_chose_otherwise() {
         use hbb_common::config::{PeerConfig, UserDefaultConfig};
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         assert!(global_init());
         let user = |settings| serde_json::from_value::<UserDefaultConfig>(settings).unwrap();
         let nothing = user(json!({}));

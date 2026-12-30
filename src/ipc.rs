@@ -1857,6 +1857,10 @@ async fn store_permanent_password(value: String) -> bool {
     }
     let affected = crate::trusted_devices::config::changes_password(&value);
     match crate::trusted_devices::config::update_auth(affected, move || {
+        // Turning it off only takes something away from a caller, so that is always possible.
+        if value.is_empty() {
+            return crate::trusted_devices::config::set_password(&value);
+        }
         // One step: nobody can get in between the check and the change.
         crate::server::without_session(|| crate::trusted_devices::config::set_password(&value))
             .unwrap_or_else(|| {
@@ -2625,10 +2629,8 @@ mod test {
     }
 
     #[tokio::test]
-    async fn permanent_password_never_changes_during_a_session() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+    async fn permanent_password_is_only_turned_off_during_a_session() {
+        crate::click_clock::alone();
         use crate::server::{AuthConnType, AuthedConn, AUTHED_CONNS};
         let (sender, _keep) = hbb_common::tokio::sync::mpsc::unbounded_channel();
         AUTHED_CONNS.lock().unwrap().push(AuthedConn {
@@ -2649,7 +2651,7 @@ mod test {
             .lock()
             .unwrap()
             .retain(|c| c.conn_id != i32::MAX);
-        assert_eq!(during, (false, false));
+        assert_eq!(during, (false, true), "only off");
         assert!(store_permanent_password(new.clone()).await);
         assert!(store_permanent_password("".to_owned()).await);
 

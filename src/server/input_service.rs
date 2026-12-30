@@ -923,9 +923,7 @@ mod by_caller_tests {
 
     #[test]
     fn a_delayed_click_counts_when_it_is_carried_out() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         let waiting = by_caller(true, || std::thread::sleep(time::Duration::from_millis(30)));
         let other = by_caller(false, || {});
         // What happened on receipt.

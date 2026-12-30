@@ -7,6 +7,7 @@ use hbb_common::{
     brand::SERVER,
     config::RELAY_PORT,
     socket_client::check_port,
+    tokio,
     ResultType,
 };
 use base::message_proto::{login_request, LoginRequest};
@@ -176,10 +177,28 @@ pub fn help_is_open() -> bool {
     window_is_open(Instant::now())
 }
 
-/// Whether somebody may come in by a question or the one-time password at this moment. Looks for the
-/// old Support app, so only for a login.
-pub fn help_takes_callers() -> bool {
-    help_is_open() && !old_app_runs()
+/// Whether somebody may come in by a question or the one-time password at this moment. For a login:
+/// looks for the old Support app, but not more than once a second, however many callers knock.
+pub async fn help_takes_callers() -> bool {
+    const SHARED: Duration = Duration::from_secs(1);
+    lazy_static::lazy_static! {
+        /// When it was looked for, and whether it ran.
+        static ref LOOKED: tokio::sync::Mutex<Option<(Instant, bool)>> = Default::default();
+    }
+    if !help_is_open() {
+        return false;
+    }
+    let mut looked = LOOKED.lock().await;
+    let runs = match *looked {
+        Some((at, runs)) if at.elapsed() < SHARED => runs,
+        _ => {
+            // Without an answer nobody comes in.
+            let runs = tokio::task::spawn_blocking(old_app_runs).await.unwrap_or(true);
+            *looked = Some((Instant::now(), runs));
+            runs
+        }
+    };
+    !runs
 }
 
 fn window_is_open(now: Instant) -> bool {
@@ -529,9 +548,7 @@ pub mod tests {
 
     #[test]
     fn rule_4_get_help_cannot_open_during_a_session_or_shortly_after() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
         let closed = || {
@@ -571,27 +588,30 @@ pub mod tests {
     }
 
     /// With the real server side, as after Quit of the window beside an installed service.
-    #[test]
+    #[tokio::test(flavor = "multi_thread")]
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    fn get_help_opens_by_itself_once_the_old_app_is_gone() {
+    async fn get_help_opens_by_itself_once_the_old_app_is_gone() {
         use crate::other_servers::{tests::old_app_is, OldApp};
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         *LEASE.lock().unwrap() = Default::default();
         *LAST_SESSION_END.lock().unwrap() = None;
         let mut window = WindowConnection::default();
+        // What an earlier login was told no longer counts.
+        let later = || tokio::time::sleep(Duration::from_millis(1_050));
+        later().await;
         for is in [OldApp::Runs, OldApp::Unknown] {
             old_app_is(is);
             window.said(true);
-            assert!(!help_is_open() && !help_takes_callers(), "{is:?}");
+            assert!(!help_is_open() && !help_takes_callers().await, "{is:?}");
         }
         old_app_is(OldApp::Gone);
         window.said(true);
-        assert!(help_is_open() && help_takes_callers());
-        // It starts while nobody is connected. A login sees it at once, the window soon.
+        assert!(help_is_open() && help_takes_callers().await);
+        // It starts while nobody is connected. A login sees it after a second, the window soon.
         old_app_is(OldApp::Runs);
-        assert!(!help_takes_callers());
+        assert!(help_takes_callers().await, "not looked for at every login");
+        later().await;
+        assert!(!help_takes_callers().await);
         window.said(true);
         assert!(help_is_open(), "not looked for every second");
         let now = Instant::now();
@@ -600,6 +620,7 @@ pub mod tests {
         window.said(true);
         assert!(!help_is_open());
         old_app_is(OldApp::Gone);
+        later().await;
         drop(window);
     }
 
@@ -607,9 +628,7 @@ pub mod tests {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     async fn rule_2_a_window_that_was_quit_is_closed_at_once() {
         use crate::ipc::{connect, new_listener, start_with_listener, Data};
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         crate::trusted_devices::tests::initialize_config();
         *LEASE.lock().unwrap() = Default::default();
         *LAST_SESSION_END.lock().unwrap() = None;
@@ -679,9 +698,7 @@ pub mod tests {
 
     #[test]
     fn waking_up_gives_the_window_its_time_again() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         let start = Instant::now();
         let at = |s| start + Duration::from_secs(s);
         let open_since = |s| {
@@ -861,9 +878,7 @@ pub mod tests {
 
     #[test]
     fn only_an_open_window_or_permanent_access_lets_anyone_in() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         use hbb_common::config::Config;
         Config::set_permanent_password("");
         // Started, but no window yet.

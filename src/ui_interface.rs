@@ -872,18 +872,14 @@ mod click_question_tests {
     /// Nothing listens in the tests.
     #[test]
     fn no_server_gives_no_answer_about_permanent_access() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         assert_eq!(ipc::permanent_password_answer(), None);
     }
 
     /// The first press on "Install", with the real thread that looks for a server.
     #[test]
     fn on_a_fresh_computer_the_first_press_counts_at_once() {
-        let _alone = crate::click_clock::ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        crate::click_clock::alone();
         crate::click_clock::forget_clicks();
         use crate::other_servers::{tests::old_app_is, OldApp};
         for (is, counts) in [
