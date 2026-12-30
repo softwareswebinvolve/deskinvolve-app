@@ -165,8 +165,8 @@ class _InstallPageBodyState extends State<_InstallPageBody>
       btnEnabled.value = false;
       failed.value = false;
       showProgress.value = true;
-      // Today `install_me` returns at once, shows its own box on failure and ends the program.
-      // "Try again" appears only once this call ends with an error instead.
+      // Comes back only when it failed, also when the question of Windows was refused. After a
+      // success the program has ended.
       final asked = await askToInstall(
         (options) =>
             bind.installInstallMe(options: options, path: installPath),
