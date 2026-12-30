@@ -1,10 +1,25 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/deskinvolve/picture.dart';
+import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('the picture that fills the window grows and shrinks in proportion', () {
+    double scale(double width, double height) => ViewStyle(
+          style: kRemoteViewStyleAdaptive,
+          width: width,
+          height: height,
+          displayWidth: 1920,
+          displayHeight: 1080,
+        ).scale;
+    expect(scale(960, 1080), 0.5);
+    expect(scale(1920, 540), 0.5);
+    expect(scale(3840, 2160), 2);
+  });
+
   test('the old picture is gone until a new frame of a new session', () {
     var forgotten = 0;
     final guard = PictureGuard(() => forgotten++);

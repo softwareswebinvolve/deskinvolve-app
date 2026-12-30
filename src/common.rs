@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     future::Future,
     net::SocketAddr,
     sync::{Arc, Mutex, RwLock},
@@ -128,6 +129,10 @@ pub fn init_sodium() {
 
 pub fn global_init() -> bool {
     init_sodium();
+    config::DEFAULT_DISPLAY_SETTINGS
+        .write()
+        .unwrap()
+        .extend(our_display_defaults());
     #[cfg(all(target_os = "linux", feature = "drm"))]
     crate::platform::linux::dispatch_wayland_display_probe();
     #[cfg(target_os = "linux")]
@@ -137,6 +142,12 @@ pub fn global_init() -> bool {
         }
     }
     true
+}
+
+/// Only where the person has chosen nothing. Upstream's "original" shows the picture of a Windows
+/// computer at half its size on a Retina screen; "adaptive" fills the window.
+fn our_display_defaults() -> HashMap<String, String> {
+    HashMap::from([(keys::OPTION_VIEW_STYLE.into(), "adaptive".into())])
 }
 
 pub fn global_clean() {}
@@ -2614,6 +2625,25 @@ mod tests {
         self,
         time::{interval, interval_at, sleep, Duration, Instant, Interval},
     };
+
+    #[test]
+    fn the_picture_fills_the_window_unless_the_person_chose_otherwise() {
+        use hbb_common::config::{PeerConfig, UserDefaultConfig};
+        let _alone = crate::click_clock::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        assert!(global_init());
+        let user = |settings| serde_json::from_value::<UserDefaultConfig>(settings).unwrap();
+        let nothing = user(json!({}));
+        assert_eq!(nothing.get(keys::OPTION_VIEW_STYLE), "adaptive");
+        assert_eq!(PeerConfig::default().view_style, "adaptive");
+        // Chosen in the settings for every computer.
+        let chosen = user(json!({"options": {"view_style": "original"}}));
+        assert_eq!(chosen.get(keys::OPTION_VIEW_STYLE), "original");
+        // Chosen in the toolbar for one computer.
+        let peer: PeerConfig = serde_json::from_value(json!({"view_style": "original"})).unwrap();
+        assert_eq!(peer.view_style, "original");
+    }
 
     #[test]
     fn relay_uuid_rejects_control_bytes_but_not_other_id_formats() {
