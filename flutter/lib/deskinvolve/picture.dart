@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/consts.dart';
 import 'package:get/get.dart';
+
+import 'look.dart';
 
 /// Keeps the other computer's picture off the screen from the moment a session ends until the
 /// first frame of the next one. What was on that screen is private.
@@ -33,12 +34,28 @@ class PictureGuard {
   }
 }
 
-/// The picture, or a plain background over all of it. Messages are shown above this.
+/// The picture, or our light background over all of it. Messages are shown above this.
 class CoveredPicture extends StatelessWidget {
-  const CoveredPicture({super.key, required this.hidden, required this.child});
+  const CoveredPicture({
+    super.key,
+    required this.hidden,
+    this.waiting,
+    required this.child,
+  });
 
   final RxBool hidden;
+
+  /// The first frame is still to come, so there is nothing but black below.
+  final RxBool? waiting;
   final Widget child;
+
+  static const fade = Duration(milliseconds: 150);
+
+  /// Both are read, so that an `Obx` around this notices a change of either.
+  static bool covered(RxBool hidden, RxBool? waiting) {
+    final over = hidden.value;
+    return (waiting?.value ?? false) || over;
+  }
 
   @override
   Widget build(BuildContext context) => Stack(
@@ -46,14 +63,35 @@ class CoveredPicture extends StatelessWidget {
         children: [
           child,
           Positioned.fill(
-            child: Obx(
-              () => hidden.value
-                  ? const ColoredBox(
-                      key: Key('cover'),
-                      color: kColorCanvas,
-                    )
-                  : const SizedBox.shrink(),
-            ),
+            child: Obx(() {
+              final covered = CoveredPicture.covered(hidden, waiting);
+              return Stack(
+                fit: StackFit.expand,
+                children: [
+                  // Only softens the change to the first frame, which may take a moment to be drawn.
+                  // The session window builds all of this anew at that frame, so it starts light.
+                  TweenAnimationBuilder<double>(
+                    tween: Tween(
+                      begin: covered || waiting != null ? 1 : 0,
+                      end: covered ? 1 : 0,
+                    ),
+                    duration: fade,
+                    builder: (_, light, __) => light == 0
+                        ? const SizedBox.shrink()
+                        : IgnorePointer(
+                            child: Opacity(
+                              key: const Key('cover-fade'),
+                              opacity: light,
+                              child: const ColoredBox(color: Look.section),
+                            ),
+                          ),
+                  ),
+                  // Covers at once: what was on that screen is private.
+                  if (covered)
+                    const ColoredBox(key: Key('cover'), color: Look.section),
+                ],
+              );
+            }),
           ),
         ],
       );

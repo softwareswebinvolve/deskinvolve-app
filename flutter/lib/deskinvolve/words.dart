@@ -131,14 +131,31 @@ class Words {
       );
   String get paused => _('DeskInvolve is turned off.', 'DeskInvolve बंद है।');
   String get turnOn => _('Turn on', 'चालू करें');
-  String get needsPermission => _(
-        'Your Mac needs your OK for two things',
-        'आपके Mac को दो चीज़ों के लिए आपकी हां चाहिए',
-      );
-  String get needsPermissionMore => _(
-        'Then the person helping you can see your screen and use the mouse. You only do this once.',
-        'फिर मदद करने वाला आपकी स्क्रीन देख सकेगा और माउस चला सकेगा। यह बस एक बार करना है।',
-      );
+  String needsPermission({required bool screen, required bool control}) =>
+      screen && control
+          ? _(
+              'Your Mac needs your OK for two things',
+              'आपके Mac को दो चीज़ों के लिए आपकी हां चाहिए',
+            )
+          : _(
+              'Your Mac needs your OK for one thing',
+              'आपके Mac को एक चीज़ के लिए आपकी हां चाहिए',
+            );
+  String needsPermissionMore({required bool screen, required bool control}) =>
+      screen && control
+          ? _(
+              'Then the person helping you can see your screen and use the mouse. You only do this once.',
+              'फिर मदद करने वाला आपकी स्क्रीन देख सकेगा और माउस चला सकेगा। यह बस एक बार करना है।',
+            )
+          : screen
+              ? _(
+                  'Then the person helping you can see your screen. You only do this once.',
+                  'फिर मदद करने वाला आपकी स्क्रीन देख सकेगा। यह बस एक बार करना है।',
+                )
+              : _(
+                  'Then the person helping you can use the mouse. You only do this once.',
+                  'फिर मदद करने वाला माउस चला सकेगा। यह बस एक बार करना है।',
+                );
   String get notYet => _(
         'This works as soon as your computer is ready.',
         'आपका कंप्यूटर तैयार होते ही यह काम करेगा।',

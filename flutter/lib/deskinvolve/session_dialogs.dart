@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:get/get.dart';
 
 import 'look.dart';
+import 'picture.dart';
 import 'words.dart';
 
 /// What the connecting person sees until the other screen appears: they wait for Accept, and can
@@ -109,6 +111,62 @@ class _AskInViewState extends State<AskInView> {
         ],
         TextButton(onPressed: widget.onCancel, child: Text(words.cancel)),
       ],
+    );
+  }
+}
+
+/// Our fonts, colours and buttons for upstream's dialogs in a session window. The rest of their
+/// theme stays, because they read their own extensions from it.
+class SessionDialogLook extends StatelessWidget {
+  const SessionDialogLook({
+    super.key,
+    required this.hidden,
+    required this.waiting,
+    required this.child,
+  });
+
+  /// As in [CoveredPicture]. A shade would make our light background grey, so there is one only
+  /// over a picture.
+  final RxBool hidden;
+  final RxBool waiting;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Theme(
+      data: theme.copyWith(
+        textTheme: theme.textTheme.apply(
+          fontFamily: Look.font,
+          fontFamilyFallback: Look.fallback,
+          bodyColor: Look.heading,
+          displayColor: Look.heading,
+        ),
+        colorScheme: theme.colorScheme.copyWith(
+          primary: Look.blue,
+          secondary: Look.blue,
+        ),
+        elevatedButtonTheme: Look.theme.elevatedButtonTheme,
+        outlinedButtonTheme: Look.theme.outlinedButtonTheme,
+        textButtonTheme: Look.theme.textButtonTheme,
+        inputDecorationTheme: Look.theme.inputDecorationTheme,
+      ),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          IgnorePointer(
+            child: Obx(
+              () => ColoredBox(
+                key: const Key('shade'),
+                color: CoveredPicture.covered(hidden, waiting)
+                    ? Colors.transparent
+                    : Colors.black12,
+              ),
+            ),
+          ),
+          child,
+        ],
+      ),
     );
   }
 }

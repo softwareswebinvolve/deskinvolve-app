@@ -788,6 +788,9 @@ class OverlayKeyState {
 
 class OverlayDialogManager {
   final Map<String, Dialog> _dialogs = {};
+
+  /// DeskInvolve: puts the dialogs of a session window into our style.
+  Widget Function(Widget dialog)? look;
   var _overlayKeyState = OverlayKeyState();
   int _tagCount = 0;
 
@@ -871,13 +874,17 @@ class OverlayDialogManager {
             innerClicked = false;
           },
           child: Container(
-              color: Theme.of(context).brightness == Brightness.light
-                  ? Colors.black12
-                  : Colors.black45,
+              // [look] draws its own shade. This still takes the clicks.
+              color: look != null
+                  ? Colors.transparent
+                  : Theme.of(context).brightness == Brightness.light
+                      ? Colors.black12
+                      : Colors.black45,
               child: StatefulBuilder(builder: (context, setState) {
+                final box = builder(setState, close, overlayState.context);
                 return Listener(
                   onPointerUp: (_) => innerClicked = true,
-                  child: builder(setState, close, overlayState.context),
+                  child: look?.call(box) ?? box,
                 );
               })));
     });
@@ -1347,7 +1354,7 @@ Widget msgboxContent(String type, String title, String text) {
           children: [
             Text(
               translate(title),
-              style: TextStyle(fontSize: 21),
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
             ).marginOnly(bottom: 10),
             createDialogContent(translateText(text)),
           ],
@@ -1363,7 +1370,7 @@ void msgBoxCommon(OverlayDialogManager dialogManager, String title,
   dialogManager.show((setState, close, context) => CustomAlertDialog(
         title: Text(
           translate(title),
-          style: TextStyle(fontSize: 21),
+          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
         ),
         content: content,
         actions: buttons,
