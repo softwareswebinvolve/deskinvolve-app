@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/consts.dart';
 import 'package:get/get.dart';
+
+import 'look.dart';
 
 /// Keeps the other computer's picture off the screen from the moment a session ends until the
 /// first frame of the next one. What was on that screen is private.
@@ -33,12 +34,22 @@ class PictureGuard {
   }
 }
 
-/// The picture, or a plain background over all of it. Messages are shown above this.
+/// The picture, or our light background over all of it. Messages are shown above this.
 class CoveredPicture extends StatelessWidget {
-  const CoveredPicture({super.key, required this.hidden, required this.child});
+  const CoveredPicture({
+    super.key,
+    required this.hidden,
+    this.waiting,
+    required this.child,
+  });
 
   final RxBool hidden;
+
+  /// The first frame is still to come, so there is nothing but black below.
+  final RxBool? waiting;
   final Widget child;
+
+  static const fade = Duration(milliseconds: 150);
 
   @override
   Widget build(BuildContext context) => Stack(
@@ -46,14 +57,28 @@ class CoveredPicture extends StatelessWidget {
         children: [
           child,
           Positioned.fill(
-            child: Obx(
-              () => hidden.value
-                  ? const ColoredBox(
-                      key: Key('cover'),
-                      color: kColorCanvas,
-                    )
-                  : const SizedBox.shrink(),
-            ),
+            child: Obx(() {
+              // Both are read, so that a change of either is noticed.
+              final over = hidden.value;
+              final covered = (waiting?.value ?? false) || over;
+              return Stack(
+                fit: StackFit.expand,
+                children: [
+                  // Only softens the change to the first frame, which may take a moment to be drawn.
+                  IgnorePointer(
+                    child: AnimatedOpacity(
+                      key: const Key('cover-fade'),
+                      opacity: covered ? 1 : 0,
+                      duration: fade,
+                      child: const ColoredBox(color: Look.section),
+                    ),
+                  ),
+                  // Covers at once: what was on that screen is private.
+                  if (covered)
+                    const ColoredBox(key: Key('cover'), color: Look.section),
+                ],
+              );
+            }),
           ),
         ],
       );

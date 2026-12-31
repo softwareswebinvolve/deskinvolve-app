@@ -112,3 +112,35 @@ class _AskInViewState extends State<AskInView> {
     );
   }
 }
+
+/// Our fonts, colours and buttons for upstream's dialogs in a session window. The rest of their
+/// theme stays, because they read their own extensions from it.
+class SessionDialogLook extends StatelessWidget {
+  const SessionDialogLook({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Theme(
+      data: theme.copyWith(
+        textTheme: theme.textTheme.apply(
+          fontFamily: Look.font,
+          fontFamilyFallback: Look.fallback,
+          bodyColor: Look.heading,
+          displayColor: Look.heading,
+        ),
+        colorScheme: theme.colorScheme.copyWith(
+          primary: Look.blue,
+          secondary: Look.blue,
+        ),
+        elevatedButtonTheme: Look.theme.elevatedButtonTheme,
+        outlinedButtonTheme: Look.theme.outlinedButtonTheme,
+        textButtonTheme: Look.theme.textButtonTheme,
+        inputDecorationTheme: Look.theme.inputDecorationTheme,
+      ),
+      child: child,
+    );
+  }
+}

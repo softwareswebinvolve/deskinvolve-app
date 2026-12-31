@@ -24,6 +24,7 @@ import '../../utils/image.dart';
 import '../widgets/remote_toolbar.dart';
 import '../../deskinvolve/session_bar_screen.dart';
 import '../../deskinvolve/session_bar_view.dart';
+import '../../deskinvolve/session_dialogs.dart';
 import '../widgets/kb_layout_type_chooser.dart';
 import '../widgets/tabbar_widget.dart';
 import 'macos_full_screen_focus_recovery.dart';
@@ -149,6 +150,7 @@ class _RemotePageState extends State<RemotePage>
   void initState() {
     super.initState();
     _ffi = FFI(widget.sessionId);
+    _ffi.dialogManager.look = (dialog) => SessionDialogLook(child: dialog);
     if (isMacOS) {
       // SchedulerBinding.instance.lifecycleState is null in the first connection in a new window.
       _macOSLifecycleState = SchedulerBinding.instance.lifecycleState;
@@ -747,6 +749,7 @@ class _RemotePageState extends State<RemotePage>
                   inputModel: _ffi.inputModel,
                   child: CoveredPicture(
                       hidden: _ffi.ffiModel.picture.hidden,
+                      waiting: _ffi.ffiModel.waitForFirstImage,
                       child: getBodyForDesktop(context)))),
           Stack(
             children: [
