@@ -51,6 +51,12 @@ class CoveredPicture extends StatelessWidget {
 
   static const fade = Duration(milliseconds: 150);
 
+  /// Both are read, so that an `Obx` around this notices a change of either.
+  static bool covered(RxBool hidden, RxBool? waiting) {
+    final over = hidden.value;
+    return (waiting?.value ?? false) || over;
+  }
+
   @override
   Widget build(BuildContext context) => Stack(
         fit: StackFit.passthrough,
@@ -58,20 +64,27 @@ class CoveredPicture extends StatelessWidget {
           child,
           Positioned.fill(
             child: Obx(() {
-              // Both are read, so that a change of either is noticed.
-              final over = hidden.value;
-              final covered = (waiting?.value ?? false) || over;
+              final covered = CoveredPicture.covered(hidden, waiting);
               return Stack(
                 fit: StackFit.expand,
                 children: [
                   // Only softens the change to the first frame, which may take a moment to be drawn.
-                  IgnorePointer(
-                    child: AnimatedOpacity(
-                      key: const Key('cover-fade'),
-                      opacity: covered ? 1 : 0,
-                      duration: fade,
-                      child: const ColoredBox(color: Look.section),
+                  // The session window builds all of this anew at that frame, so it starts light.
+                  TweenAnimationBuilder<double>(
+                    tween: Tween(
+                      begin: covered || waiting != null ? 1 : 0,
+                      end: covered ? 1 : 0,
                     ),
+                    duration: fade,
+                    builder: (_, light, __) => light == 0
+                        ? const SizedBox.shrink()
+                        : IgnorePointer(
+                            child: Opacity(
+                              key: const Key('cover-fade'),
+                              opacity: light,
+                              child: const ColoredBox(color: Look.section),
+                            ),
+                          ),
                   ),
                   // Covers at once: what was on that screen is private.
                   if (covered)

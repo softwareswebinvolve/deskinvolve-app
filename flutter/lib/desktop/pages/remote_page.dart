@@ -150,7 +150,11 @@ class _RemotePageState extends State<RemotePage>
   void initState() {
     super.initState();
     _ffi = FFI(widget.sessionId);
-    _ffi.dialogManager.look = (dialog) => SessionDialogLook(child: dialog);
+    _ffi.dialogManager.look = (dialog) => SessionDialogLook(
+          hidden: _ffi.ffiModel.picture.hidden,
+          waiting: _ffi.ffiModel.waitForFirstImage,
+          child: dialog,
+        );
     if (isMacOS) {
       // SchedulerBinding.instance.lifecycleState is null in the first connection in a new window.
       _macOSLifecycleState = SchedulerBinding.instance.lifecycleState;

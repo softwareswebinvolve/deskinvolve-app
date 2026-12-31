@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:get/get.dart';
 
 import 'look.dart';
+import 'picture.dart';
 import 'words.dart';
 
 /// What the connecting person sees until the other screen appears: they wait for Accept, and can
@@ -116,8 +118,17 @@ class _AskInViewState extends State<AskInView> {
 /// Our fonts, colours and buttons for upstream's dialogs in a session window. The rest of their
 /// theme stays, because they read their own extensions from it.
 class SessionDialogLook extends StatelessWidget {
-  const SessionDialogLook({super.key, required this.child});
+  const SessionDialogLook({
+    super.key,
+    required this.hidden,
+    required this.waiting,
+    required this.child,
+  });
 
+  /// As in [CoveredPicture]. A shade would make our light background grey, so there is one only
+  /// over a picture.
+  final RxBool hidden;
+  final RxBool waiting;
   final Widget child;
 
   @override
@@ -140,7 +151,22 @@ class SessionDialogLook extends StatelessWidget {
         textButtonTheme: Look.theme.textButtonTheme,
         inputDecorationTheme: Look.theme.inputDecorationTheme,
       ),
-      child: child,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          IgnorePointer(
+            child: Obx(
+              () => ColoredBox(
+                key: const Key('shade'),
+                color: CoveredPicture.covered(hidden, waiting)
+                    ? Colors.transparent
+                    : Colors.black12,
+              ),
+            ),
+          ),
+          child,
+        ],
+      ),
     );
   }
 }

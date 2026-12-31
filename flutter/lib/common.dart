@@ -874,7 +874,7 @@ class OverlayDialogManager {
             innerClicked = false;
           },
           child: Container(
-              // Our background is light, and a shade would make it grey. Still takes the clicks.
+              // [look] draws its own shade. This still takes the clicks.
               color: look != null
                   ? Colors.transparent
                   : Theme.of(context).brightness == Brightness.light
@@ -1370,7 +1370,7 @@ void msgBoxCommon(OverlayDialogManager dialogManager, String title,
   dialogManager.show((setState, close, context) => CustomAlertDialog(
         title: Text(
           translate(title),
-          style: TextStyle(fontSize: 21),
+          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
         ),
         content: content,
         actions: buttons,

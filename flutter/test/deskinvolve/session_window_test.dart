@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/widgets/overlay.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/deskinvolve/look.dart';
 import 'package:flutter_hbb/deskinvolve/picture.dart';
@@ -44,6 +45,13 @@ void main() {
   final cover = find.byKey(const Key('cover'));
   Color behind(WidgetTester tester) => tester.widget<ColoredBox>(cover).color;
 
+  Widget Function(Widget) look(RxBool hidden, RxBool waiting) =>
+      (dialog) => SessionDialogLook(
+            hidden: hidden,
+            waiting: waiting,
+            child: dialog,
+          );
+
   var clicks = 0;
 
   /// As in the session window: black, the picture, our cover, and the dialogs above it.
@@ -82,34 +90,42 @@ void main() {
     );
   }
 
-  testWidgets('light until the first frame, then the picture without a jump', (
+  final fading = find.byKey(const Key('cover-fade'));
+  double fade(WidgetTester tester) => tester.widget<Opacity>(fading).opacity;
+
+  /// As `buildBody` in the session window: the first frame puts everything under another parent.
+  Widget body(RxBool hidden, RxBool waiting) => Obx(() {
+        Widget inside() => CoveredPicture(
+              hidden: hidden,
+              waiting: waiting,
+              child: const ColoredBox(color: kColorCanvas),
+            );
+        return waiting.isTrue
+            ? inside()
+            : BlockableOverlay(
+                state: BlockableOverlayState(),
+                underlying: inside(),
+              );
+      });
+
+  testWidgets('light until the first frame, then it fades to the picture', (
     tester,
   ) async {
     final hidden = false.obs;
     final waiting = true.obs;
-    await show(
-      tester,
-      window(OverlayDialogManager(), hidden: hidden, waiting: waiting),
-    );
-    double fade() => tester
-        .widget<FadeTransition>(
-          find.descendant(
-            of: find.byKey(const Key('cover-fade')),
-            matching: find.byType(FadeTransition),
-          ),
-        )
-        .opacity
-        .value;
+    await show(tester, body(hidden, waiting));
     expect(behind(tester), Look.section);
+    final before = tester.element(find.byType(CoveredPicture));
 
     waiting.value = false;
     await tester.pump();
+    expect(before.mounted, isFalse, reason: 'built anew, as in the window');
     expect(cover, findsNothing);
-    expect(fade(), 1, reason: 'black is not seen before the picture is drawn');
+    expect(fade(tester), 1, reason: 'no black before the picture is drawn');
     await tester.pump(CoveredPicture.fade ~/ 2);
-    expect(fade(), inExclusiveRange(0, 1));
+    expect(fade(tester), inExclusiveRange(0, 1));
     await tester.pump(CoveredPicture.fade);
-    expect(fade(), 0);
+    expect(fading, findsNothing);
 
     // The session ends: covered in the very next frame, not faded.
     hidden.value = true;
@@ -125,6 +141,80 @@ void main() {
     waiting.value = false;
     await tester.pump();
     expect(cover, findsNothing);
+    expect(fade(tester), 1);
+    await tester.pumpAndSettle();
+    expect(fading, findsNothing);
+  });
+
+  testWidgets('the light always goes, whatever happens during the fade', (
+    tester,
+  ) async {
+    final hidden = false.obs;
+    final waiting = false.obs;
+    // A tab from another window: the picture is there from the start.
+    await show(tester, body(hidden, waiting));
+    expect(cover, findsNothing);
+    await tester.pump(CoveredPicture.fade ~/ 2);
+    // Built again half-way, by the same parent and by a new one.
+    (tester.element(find.byType(CoveredPicture)) as StatelessElement)
+        .markNeedsBuild();
+    await tester.pump(CoveredPicture.fade ~/ 4);
+    expect(fade(tester), lessThan(0.5), reason: 'goes on, not from the start');
+    await show(tester, body(hidden, waiting));
+    await tester.pump(CoveredPicture.fade ~/ 2);
+    // And the session ends and comes back half-way.
+    hidden.value = true;
+    await tester.pump();
+    expect(cover, findsOneWidget);
+    hidden.value = false;
+    await tester.pump();
+    await tester.pump(CoveredPicture.fade);
+    await tester.pump(CoveredPicture.fade);
+    expect(cover, findsNothing);
+    expect(fading, findsNothing);
+    expect(tester.hasRunningAnimations, isFalse);
+  });
+
+  testWidgets('a shade behind a dialog only over a live picture', (
+    tester,
+  ) async {
+    core.hindi = false;
+    final hidden = false.obs;
+    final waiting = true.obs;
+    final manager = OverlayDialogManager()..look = look(hidden, waiting);
+    await show(tester, window(manager, hidden: hidden, waiting: waiting));
+    msgBoxCommon(manager, 'Question', const Text('Sure?'), []);
+    await tester.pump();
+    Color shade() =>
+        tester.widget<ColoredBox>(find.byKey(const Key('shade'))).color;
+    expect(shade(), Colors.transparent, reason: 'no picture yet');
+    waiting.value = false;
+    await tester.pumpAndSettle();
+    expect(shade(), Colors.black12);
+    expect(tester.getRect(find.byKey(const Key('shade'))),
+        tester.getRect(find.byType(CoveredPicture)));
+    hidden.value = true;
+    await tester.pump();
+    expect(shade(), Colors.transparent, reason: 'the session is over');
+
+    final title = tester.widget<Text>(find.text('Question')).style!;
+    expect((title.fontSize, title.fontWeight), (18, FontWeight.w700));
+    manager.dismissAll();
+    await tester.pump();
+
+    // A click beside the dialog still closes it where that was asked for.
+    hidden.value = false;
+    manager.show(
+      (_, __, ___) => const CustomAlertDialog(content: Text('Beside')),
+      clickMaskDismiss: true,
+    );
+    await tester.pump();
+    await tester.tapAt(tester.getCenter(find.text('Beside')));
+    await tester.pump();
+    expect(find.text('Beside'), findsOneWidget);
+    await tester.tapAt(const Offset(10, 300));
+    await tester.pump();
+    expect(find.text('Beside'), findsNothing);
     await tester.pumpAndSettle();
   });
 
@@ -144,8 +234,7 @@ void main() {
       for (final MapEntry(key: name, value: (text, english))
           in sentences.entries) {
         final waiting = true.obs;
-        final manager = OverlayDialogManager()
-          ..look = (dialog) => SessionDialogLook(child: dialog);
+        final manager = OverlayDialogManager()..look = look(false.obs, waiting);
         await tester.pumpWidget(const SizedBox());
         await show(
           tester,
@@ -192,16 +281,7 @@ void main() {
         );
         expect(button.color, Look.blue);
 
-        // No shade over our background, and still nothing goes through to the other computer.
-        final shade = tester.widget<Container>(
-          find
-              .ancestor(
-                of: find.byType(SessionDialogLook),
-                matching: find.byType(Container),
-              )
-              .first,
-        );
-        expect(shade.color, Colors.transparent);
+        // Nothing goes through to the other computer.
         waiting.value = false;
         await tester.pumpAndSettle();
         clicks = 0;
@@ -221,8 +301,7 @@ void main() {
       tester,
     ) async {
       core.hindi = hindi;
-      final manager = OverlayDialogManager()
-        ..look = (dialog) => SessionDialogLook(child: dialog);
+      final manager = OverlayDialogManager()..look = look(false.obs, true.obs);
       await show(
         tester,
         window(manager, hidden: false.obs, waiting: true.obs),
@@ -250,7 +329,12 @@ void main() {
 
   test('the session window uses both', () {
     final page = File('lib/desktop/pages/remote_page.dart').readAsStringSync();
-    expect(page, contains('waiting: _ffi.ffiModel.waitForFirstImage'));
-    expect(page, contains('SessionDialogLook(child: dialog)'));
+    for (final part in ['CoveredPicture(', 'SessionDialogLook(']) {
+      expect(
+        page.replaceAll(RegExp(r'\s+'), ''),
+        contains('${part}hidden:_ffi.ffiModel.picture.hidden,'
+            'waiting:_ffi.ffiModel.waitForFirstImage,'),
+      );
+    }
   });
 }
