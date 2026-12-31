@@ -63,6 +63,7 @@ void main() {
         password: 'k7m2qp',
         help: Help.idle,
         reach: Reach.ready,
+        permissions: const {},
         permanent: permanent,
         updateReady: false,
         pressedHere: () async => true,

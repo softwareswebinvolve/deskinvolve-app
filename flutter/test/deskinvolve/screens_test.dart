@@ -45,6 +45,10 @@ void main() {
         noPassword: without ?? NoPassword.notYet,
         help: help,
         reach: reach,
+        permissions: const {
+          MacPermission.screen: false,
+          MacPermission.control: false,
+        },
         permanent: permanent,
         updateReady: false,
         pressedHere: () async => true,

@@ -12,6 +12,7 @@ import 'package:window_manager/window_manager.dart';
 
 import 'app.dart';
 import 'look.dart';
+import 'mac_permissions.dart';
 import 'open_lease.dart';
 import 'support_view.dart';
 import 'words.dart';
@@ -31,6 +32,7 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
   );
   var _help = Help.idle;
   var _reach = Reach.starting;
+  var _permissions = const <MacPermission, bool>{};
   var _permanent = Permanent.checking;
   final _open = Stopwatch()..start();
   var _reading = false;
@@ -91,9 +93,10 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
         key: 'permanent-access',
       );
       final paused = await mainGetBoolOption(kOptionStopService);
+      final permissions = readMacPermissions(support: true);
       final reach = supportReach(
         paused: paused,
-        permissions: readMacPermissions(support: true).values,
+        permissions: permissions.values,
         service: stateGlobal.svcStatus.value,
       );
       final oldApp = await whatIsInTheWay(
@@ -126,6 +129,7 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
         );
         _permanent = permanentAfter(permanent, _open.elapsed);
         _reach = reach;
+        _permissions = permissions;
       });
     } catch (e) {
       debugPrint('Cannot read the state of the app: $e');
@@ -199,6 +203,7 @@ class _SupportScreenState extends State<SupportScreen> with WindowListener {
             pressedHere: pressedHere,
             help: _help,
             reach: _reach,
+            permissions: _permissions,
             noPassword: _noPassword,
             permanent: _permanent,
             updateReady: stateGlobal.updateUrl.value.isNotEmpty,

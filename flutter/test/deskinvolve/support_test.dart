@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart' show isTest;
+import 'package:flutter_hbb/deskinvolve/mac_permissions.dart';
 import 'package:flutter_hbb/deskinvolve/app.dart' hide mayTurnOff;
 import 'package:flutter_hbb/deskinvolve/app.dart' as app;
 import 'package:flutter_hbb/deskinvolve/support_screen.dart';
@@ -78,6 +79,10 @@ void main() {
     String password = 'k7m2qp',
     Help help = Help.idle,
     Reach reach = Reach.ready,
+    Map<MacPermission, bool> permissions = const {
+      MacPermission.screen: false,
+      MacPermission.control: false,
+    },
     NoPassword noPassword = NoPassword.notYet,
     Permanent permanent = Permanent.off,
     bool updateReady = false,
@@ -87,6 +92,7 @@ void main() {
         password: password,
         help: help,
         reach: reach,
+        permissions: permissions,
         noPassword: noPassword,
         permanent: permanent,
         updateReady: updateReady,
@@ -236,6 +242,47 @@ void main() {
       expect(calls, ['fix']);
     },
   );
+
+  testWidgets('the Mac card says what is missing now, and changes with it', (
+    tester,
+  ) async {
+    for (final hindi in [false, true]) {
+      final two = hindi ? 'दो चीज़ों' : 'two things';
+      final one = hindi ? 'एक चीज़' : 'one thing';
+      final see = hindi ? 'स्क्रीन देख' : 'see your screen';
+      final use = hindi ? 'माउस चला' : 'use the mouse';
+      Finder text(String part) => find.textContaining(part);
+      for (final (screen, control) in [
+        (false, false),
+        (true, false),
+        (false, true),
+      ]) {
+        final both = !screen && !control;
+        await show(
+          tester,
+          home(
+            reach: Reach.needsPermission,
+            permissions: {
+              MacPermission.screen: screen,
+              MacPermission.control: control,
+            },
+          ),
+          hindi: hindi,
+        );
+        final reason = '$hindi $screen $control';
+        expect(text(two), both ? findsOneWidget : findsNothing, reason: reason);
+        expect(text(one), both ? findsNothing : findsOneWidget, reason: reason);
+        expect(text(see), screen ? findsNothing : findsOneWidget,
+            reason: reason);
+        expect(text(use), control ? findsNothing : findsOneWidget,
+            reason: reason);
+        await shot(
+          tester,
+          'support-mac-$screen-$control${hindi ? '-hi' : ''}',
+        );
+      }
+    }
+  });
 
   testWidgets('an invented ID and password are never shown', (tester) async {
     await show(tester, home(reach: Reach.unreadable));

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'home.dart' show PermanentLine;
 import 'look.dart';
+import 'mac_permissions.dart';
 import 'words.dart';
 
 /// How the one-click request is doing (`State` in `src/help_request.rs`).
@@ -77,6 +78,7 @@ class SupportHomeView extends StatefulWidget {
     required this.password,
     required this.help,
     required this.reach,
+    required this.permissions,
     this.noPassword = NoPassword.notYet,
     required this.permanent,
     required this.updateReady,
@@ -102,6 +104,9 @@ class SupportHomeView extends StatefulWidget {
   final String password;
   final Help help;
   final Reach reach;
+
+  /// What the Mac allows, for [Reach.needsPermission]. Empty on Windows.
+  final Map<MacPermission, bool> permissions;
 
   /// Only counts without a password.
   final NoPassword noPassword;
@@ -281,14 +286,29 @@ class _SupportHomeViewState extends State<SupportHomeView> {
     );
   }
 
+  bool _missing(MacPermission permission) =>
+      widget.permissions[permission] == false;
+
   /// Only on a Mac, and only here: the other side needs neither.
   Widget _macFirst(Words words) => Sheet(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(words.needsPermission, style: Look.title),
+            Text(
+              words.needsPermission(
+                screen: _missing(MacPermission.screen),
+                control: _missing(MacPermission.control),
+              ),
+              style: Look.title,
+            ),
             const SizedBox(height: 6),
-            Text(words.needsPermissionMore, key: const Key('mac-first')),
+            Text(
+              words.needsPermissionMore(
+                screen: _missing(MacPermission.screen),
+                control: _missing(MacPermission.control),
+              ),
+              key: const Key('mac-first'),
+            ),
             const SizedBox(height: 14),
             ElevatedButton(
               key: const Key('allow'),
